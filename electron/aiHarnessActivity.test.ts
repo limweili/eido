@@ -38,6 +38,13 @@ describe('native CLI activity boundary', () => {
     expect(activityDetail('one\u202etwo\u0007')).toBe('onetwo')
   })
 
+  it('shortens progress text that has few letters but too many bytes', () => {
+    const activity = progressActivity('報'.repeat(4000) + ' newest')!
+    expect(Buffer.byteLength(activity.detail!)).toBeLessThanOrEqual(AI_HARNESS_DETAIL_MAX)
+    expect(activity.detail).toMatch(/^…報+ newest$/)
+    expect(assertAiHarnessEvent({ version: 1, requestId: 'r1', kind: 'activity', activity })).toMatchObject({ activity })
+  })
+
   it('adds only a workspace-relative file reference for file operations', () => {
     expect(activityForTool('Edit', { file_path: '/project/report.md', old_string: 'private old text', new_string: 'private new text' }, '/project')).toEqual({ kind: 'edit', label: 'Editing a file', path: 'report.md' })
     expect(activityForTool('Read', { file_path: '/outside/private.txt' }, '/project')).toEqual({ kind: 'file', label: 'Reading a file' })

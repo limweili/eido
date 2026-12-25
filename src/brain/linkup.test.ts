@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { WebToolError, fetchPage, searchWeb } from './linkup'
+import { WebToolError, fetchPage, resumeResearch, searchWeb } from './linkup'
 
 type Call = { url: string; init: RequestInit }
 
@@ -224,6 +224,36 @@ describe('the run reach boundary', () => {
         throw new Error('network down')
       })
       await expect(fetchPage('https://example.com', key)).rejects.toMatchObject({ code: 'unreachable' })
+    })
+  })
+
+  describe('waiting for a paid report', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    async function waitForReport(polls: readonly ('lost' | 'processing' | 'completed')[]) {
+      vi.useFakeTimers()
+      let poll = 0
+      const calls = stubFetch(() => {
+        const answer = polls[poll++]
+        if (answer === 'lost') throw new Error('network down')
+        return jsonResponse({ status: answer, output: { answer: 'The finished report', sources: [] } })
+      })
+      const outcome = resumeResearch('job-1', key).then((report) => report.answer, (error) => error.code)
+      await vi.runAllTimersAsync()
+      return { outcome: await outcome, polls: calls.length }
+    }
+
+    it('keeps waiting through separate network drops when the job answers in between', async () => {
+      expect(await waitForReport([
+        'lost', 'lost', 'processing', 'lost', 'lost', 'processing', 'lost', 'lost', 'completed',
+      ])).toEqual({ outcome: 'The finished report', polls: 9 })
+    })
+
+    it('gives up after five network drops in a row', async () => {
+      expect(await waitForReport(['processing', 'lost', 'lost', 'lost', 'lost', 'lost', 'completed']))
+        .toEqual({ outcome: 'unreachable', polls: 6 })
     })
   })
 
