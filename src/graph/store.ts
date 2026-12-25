@@ -11,6 +11,7 @@ import {
 import { isAiProvider, type AiProvider } from '../brain/aiProviderTypes'
 import { CARD_CLI_REASONING_SETTING, cardAiProvider } from '../brain/cardAiSettings'
 import { withConversationProviders } from '../brain/conversationProviderIdentity'
+import { settleInterruptedGroupDigestRuns } from '../brain/groupDigestFreshness'
 import { flattenTranscript } from '../brain/transcript'
 import type { SettingsEnvelope } from '../persistence/settingsEnvelope'
 import { foreignBoardAiSettings } from './boardAiSettings'
@@ -331,7 +332,10 @@ export const useGraph = create<GraphState>((set, get) => {
 
   const replaceBoard = (board: SavedBoard) => {
     stopCurrentBoardFollowUps()
-    const normalized = normalizeBoardForRuntime(board)
+    // Loading a Board is the only point where a Group compression with no live
+    // controller can be told apart from one still running in this process.
+    const liveRunIds = new Set(get().runs.filter((run) => run.status === 'running').map((run) => run.id))
+    const normalized = settleInterruptedGroupDigestRuns(normalizeBoardForRuntime(board), liveRunIds)
     const highlightTags = normalized.highlightTags ?? []
     return {
       cards: normalized.cards,

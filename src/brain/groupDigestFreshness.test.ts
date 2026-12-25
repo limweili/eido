@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Card, Connection, Output, SavedBoard } from '../graph/types'
+import type { Card, Connection, Output, RunRecord, SavedBoard } from '../graph/types'
 import { createSeedMod } from '../mods/seeds'
 import {
   buildGroupDigestInstruction,
@@ -11,6 +11,7 @@ import {
   groupRelationshipText,
   isDigestCurrent,
   isGroupDigestCurrent,
+  settleInterruptedGroupDigestRuns,
   withoutUnsettledGroupDigests,
 } from './groupDigestFreshness'
 
@@ -801,6 +802,70 @@ describe('digest keys stored under the older automatic Mod treatments', () => {
         expect(currentUnder(FIRST_KEYS[name], fixture(kind, `${CUSTOM_PROMPT} Also dates.`)), `${name}: prompt`).toBe(false)
       }
     }
+  })
+})
+
+describe('settleInterruptedGroupDigestRuns', () => {
+  const runningCompaction = (overrides: Partial<RunRecord> = {}): RunRecord => ({
+    id: 'run-compact',
+    startedAt: '2026-09-01T00:00:00.000Z',
+    askAiCardId: 'group-1',
+    model: 'default/model',
+    usedCardIds: ['note-a', 'note-b'],
+    usedConnectionIds: [],
+    modIds: [],
+    appliedMods: [],
+    compiledInstruction: '',
+    status: 'running',
+    producedVersionId: 'ver-1',
+    kind: 'groupDigest',
+    ...overrides,
+  })
+
+  const unfinishedOutput = (): Output => ({
+    id: 'out-1',
+    resultCardId: 'group-1',
+    chosenVersionId: 'ver-1',
+    versions: [{
+      id: 'ver-1',
+      number: 1,
+      text: '',
+      createdAt: '2026-09-01T00:00:00.000Z',
+      fromRunId: 'run-compact',
+    }],
+  })
+
+  const members = [note('note-a', 'Be plain.'), note('note-b', 'Avoid hype.')]
+  const boardWithRuns = (runs: RunRecord[], outputs: Output[] = [unfinishedOutput()]): SavedBoard => ({
+    ...board(members, outputs),
+    runs,
+  })
+
+  it('settles a Group compression left running by a restart', () => {
+    const saved = boardWithRuns([runningCompaction()])
+    const settledAt = '2026-09-02T00:00:00.000Z'
+
+    const settled = settleInterruptedGroupDigestRuns(saved, new Set(), settledAt)
+
+    expect(settled.runs[0]).toMatchObject({ id: 'run-compact', status: 'failed', finishedAt: settledAt })
+    expect(settled.runs[0]!.errorMessage).toBeTruthy()
+    expect(settled.outputs[0]!.versions[0]).toMatchObject({ provisional: true, provisionalReason: 'failed' })
+    expect(groupDigestFreshness(settled, group())).toBe('stale')
+    expect(saved.runs[0]!.status).toBe('running')
+  })
+
+  it('leaves a Group compression that is still running in this process alone', () => {
+    const saved = boardWithRuns([runningCompaction()])
+
+    expect(settleInterruptedGroupDigestRuns(saved, new Set(['run-compact']))).toBe(saved)
+  })
+
+  it('leaves settled runs and other kinds of run untouched', () => {
+    const done = boardWithRuns([runningCompaction({ status: 'done' })])
+    expect(settleInterruptedGroupDigestRuns(done)).toBe(done)
+
+    const ask = boardWithRuns([runningCompaction({ kind: 'ask' })])
+    expect(settleInterruptedGroupDigestRuns(ask)).toBe(ask)
   })
 })
 
