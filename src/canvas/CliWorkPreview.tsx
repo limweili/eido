@@ -1,0 +1,402 @@
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useReactFlow } from '@xyflow/react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronLeft, ChevronRight, CodeXml, Copy, Download, FileText, FolderOpen, ImageOff, Minus, Plus, X } from 'lucide-react'
+import { writeTextToClipboard } from '../shared/clipboardText'
+import { useOverlayContract } from '../ui/overlays'
+import { Button, IconButton, Tooltip } from '../ui/primitives'
+import { MarkdownPreview } from './MarkdownPreview'
+import {
+  cliPreviewHtml,
+  cliPreviewNeedsBrowser,
+  cliPreviewState,
+  cliWorkFileName,
+  saveCliWorkDocument,
+  type CliWorkDocument,
+} from './cliWorkDocuments'
+import type { WorkspaceOpenMode } from '../../electron/workspaceBridgeContract'
+import '../styles/128-cli-preview.css'
+
+type FileChoice = Readonly<{ id: string; name: string }>
+type PreviewProps = {
+  name: string
+  document?: CliWorkDocument
+  loading: boolean
+  choices?: readonly FileChoice[]
+  activeId?: string
+  onSelect?: (id: string) => void
+  onClose: () => void
+  onRetry?: () => void
+  onOpenFile?: (mode: WorkspaceOpenMode) => Promise<boolean>
+  returnFocusRef?: RefObject<HTMLElement | null>
+}
+
+type ReadingPosition = {
+  source: boolean
+  zoom: number
+  previewTop: number
+  sourceTop: number
+  left: number
+}
+
+const narrowQuery = '(max-width: 960px)'
+
+function KeepSourceVisible({ node }: { node: Element }) {
+  const { getViewport, setViewport } = useReactFlow()
+  useLayoutEffect(() => {
+    const board = node.closest('.board-wrap')
+    if (!board) return
+    const initial = getViewport()
+    let applied = initial
+    const unchanged = () => {
+      const view = getViewport()
+      return Math.abs(view.x - applied.x) < 0.5 && Math.abs(view.y - applied.y) < 0.5 && Math.abs(view.zoom - applied.zoom) < 0.0001
+    }
+    const adjust = () => {
+      if (!unchanged()) return
+      const card = node.getBoundingClientRect()
+      const area = board.getBoundingClientRect()
+      if (area.width <= 40 || !card.width) return
+      const scale = Math.min(1, (area.width - 40) / card.width)
+      const left = card.left - area.left
+      const x = Math.max(20, Math.min(left, area.width - 20 - card.width * scale))
+      if (scale === 1 && Math.abs(x - left) < 0.5) return
+      const center = card.top - area.top + card.height / 2
+      applied = {
+        zoom: applied.zoom * scale,
+        x: x - (left - applied.x) * scale,
+        y: center - (center - applied.y) * scale,
+      }
+      void setViewport(applied)
+    }
+    const observer = new ResizeObserver(adjust)
+    observer.observe(board)
+    return () => {
+      observer.disconnect()
+      if (applied !== initial && unchanged() && node.isConnected) void setViewport(initial)
+    }
+  }, [node, getViewport, setViewport])
+  return null
+}
+
+function FileTabs({ choices, activeId, onSelect, panelId }: {
+  choices: readonly FileChoice[]
+  activeId: string
+  onSelect: (id: string) => void
+  panelId: string
+}) {
+  const strip = useRef<HTMLDivElement>(null)
+  const [overflow, setOverflow] = useState(false)
+  const selected = choices.findIndex(file => file.id === activeId)
+  useLayoutEffect(() => {
+    const list = strip.current
+    if (!list || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => setOverflow(list.scrollWidth > list.clientWidth + 1))
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [choices.length])
+  const labels = useMemo(() => {
+    const counts = new Map<string, number>()
+    return choices.map(({ name }) => {
+      const label = cliWorkFileName(name)
+      const count = (counts.get(label) ?? 0) + 1
+      counts.set(label, count)
+      return count === 1 ? label : label + ' (' + count + ')'
+    })
+  }, [choices])
+
+  useLayoutEffect(() => {
+    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activeId, overflow])
+
+  return <>
+    {overflow && <IconButton label="Previous file" icon={<ChevronLeft />} variant="ghost" size="compact"
+      onClick={() => onSelect(choices[(selected - 1 + choices.length) % choices.length].id)} />}
+    <div className="cli-preview__tabs" ref={strip} role="tablist" aria-label="Files">
+      {choices.map(({ id }, index) => (
+        <Tooltip key={id} content={labels[index]}>
+          <Button
+            variant="ghost" size="compact" role="tab" aria-controls={panelId}
+            aria-selected={id === activeId} tabIndex={id === activeId ? 0 : -1}
+            onClick={() => { if (id !== activeId) onSelect(id) }}
+            onKeyDown={event => {
+              const { key } = event
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+              event.preventDefault()
+              event.stopPropagation()
+              const n = choices.length
+              const next = key === 'Home' ? 0 : key === 'End' ? n - 1
+                : (index + (key === 'ArrowLeft' ? -1 : 1) + n) % n
+              strip.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus({ preventScroll: true })
+              if (choices[next].id !== activeId) onSelect(choices[next].id)
+            }}
+          >
+            <span>{labels[index]}</span>
+          </Button>
+        </Tooltip>
+      ))}
+    </div>
+    {overflow && <IconButton label="Next file" icon={<ChevronRight />} variant="ghost" size="compact"
+      onClick={() => onSelect(choices[(selected + 1) % choices.length].id)} />}
+  </>
+}
+
+function EmptyFile({ onRetry, onOpenFile }: Pick<PreviewProps, 'onRetry' | 'onOpenFile'>) {
+  const [missing, setMissing] = useState(false)
+  return <div className="cli-preview__empty t-prose-s" role="status">
+    <ImageOff size={20} aria-hidden="true" />
+    <p>{missing ? 'This file is no longer in its folder.' : 'This file may have moved, or Eido can’t preview it.'}</p>
+    {onRetry && <Button size="compact" onClick={onRetry}>Try again</Button>}
+    {onOpenFile && !missing && <Button variant="quiet" size="compact"
+      onClick={async () => setMissing(!await onOpenFile('folder'))}>Show in folder</Button>}
+  </div>
+}
+
+type ActionStatus = 'idle' | 'copied' | 'copy-error' | 'save-error' | 'open-error'
+
+const actionErrors: Partial<Record<ActionStatus, string>> = {
+  'copy-error': 'Couldn’t copy. Select the text and copy it manually.',
+  'save-error': 'Couldn’t save this file. Try again.',
+  'open-error': 'Couldn’t open this file. It may have moved.',
+}
+
+function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pick<PreviewProps, 'onRetry' | 'onOpenFile'> & {
+  file: CliWorkDocument
+  name: string
+  fileId: string
+  positions: Map<string, ReadingPosition>
+}) {
+  const { kind, content, rendered } = file
+  const body = useRef<HTMLDivElement>(null)
+  const [place] = useState<ReadingPosition>(() => positions.get(fileId)
+    ?? { source: false, zoom: 1, previewTop: 0, sourceTop: 0, left: 0 })
+  const [source, setSource] = useState(place.source)
+  const [zoom, setZoom] = useState(place.zoom)
+  const lastZoom = useRef(zoom)
+  const [imageFailed, setImageFailed] = useState(false)
+  const [action, setAction] = useState<ActionStatus>('idle')
+  const canSwitch = kind === 'markdown' || kind === 'html'
+  const showSource = canSwitch && source
+  const image = kind === 'image'
+  const empty = !content.trim()
+  const code = showSource || /^Code \d+$/.test(name) || /\.(?:[cm]?[jt]sx?|json|css|scss|py|rb|rs|go|sh|sql|ya?ml|toml|xml)$/i.test(name)
+  const html = useMemo(() => kind === 'html' && !empty ? cliPreviewHtml(rendered ?? content) : '', [kind, empty, content, rendered])
+
+  useLayoutEffect(() => {
+    const node = body.current
+    if (!node) return
+    positions.set(fileId, place)
+    place.source = showSource
+    node.scrollTop = showSource ? place.sourceTop : place.previewTop
+    node.scrollLeft = place.left
+  }, [fileId, place, positions, showSource])
+
+  useLayoutEffect(() => {
+    const node = body.current
+    if (!node || !image || zoom === lastZoom.current) return
+    const ratio = zoom / lastZoom.current
+    node.scrollLeft = (node.scrollLeft + node.clientWidth / 2) * ratio - node.clientWidth / 2
+    node.scrollTop = (node.scrollTop + node.clientHeight / 2) * ratio - node.clientHeight / 2
+    lastZoom.current = zoom
+  }, [image, zoom])
+
+  useEffect(() => {
+    if (!html || showSource) return
+    const frame = body.current?.querySelector('iframe')
+    if (!frame) return
+    let timer: number | undefined
+    const keepFocus = () => {
+      timer = window.setTimeout(() => {
+        if (document.activeElement === frame) body.current?.focus({ preventScroll: true })
+      }, 0)
+    }
+    window.addEventListener('blur', keepFocus)
+    return () => {
+      window.removeEventListener('blur', keepFocus)
+      window.clearTimeout(timer)
+    }
+  }, [html, showSource])
+
+  useEffect(() => {
+    if (action !== 'copied') return
+    const timer = window.setTimeout(() => setAction('idle'), 1600)
+    return () => window.clearTimeout(timer)
+  }, [action])
+
+  const save = () => {
+    try {
+      saveCliWorkDocument(file)
+      setAction('idle')
+    } catch {
+      setAction('save-error')
+    }
+  }
+  const openFile = async (mode: WorkspaceOpenMode) => setAction(await onOpenFile?.(mode) ? 'idle' : 'open-error')
+  const changeZoom = (value: number) => {
+    place.zoom = value
+    setZoom(value)
+  }
+  const sourceLabel = showSource ? 'Back to preview' : kind === 'html' ? 'View code' : 'View text'
+  const copyLabel = action === 'copied' ? 'Copied' : 'Copy'
+  if (imageFailed) return <EmptyFile onRetry={onRetry} onOpenFile={onOpenFile} />
+  return <>
+    <div
+      ref={body}
+      className={'cli-preview__body' + (image ? ' is-image' : '') + (html && !showSource ? ' is-page' : '')}
+      tabIndex={0} aria-label="File contents"
+      onScroll={event => {
+        const node = event.currentTarget
+        if (showSource) place.sourceTop = node.scrollTop
+        else place.previewTop = node.scrollTop
+        place.left = node.scrollLeft
+      }}
+    >
+      {empty ? <p className="cli-preview__empty t-prose-s">This file is empty.</p>
+        : showSource || kind === 'text' ? <pre className={'cli-preview__text t-prose-s' + (code ? ' cli-preview__text--code' : '')}>{content}</pre>
+        : kind === 'markdown' ? <MarkdownPreview text={content} emptyText="This file is empty." />
+        : image ? (
+          <div className="cli-preview__canvas" style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}>
+            <img
+              src={content} alt={name} draggable={false} onError={() => setImageFailed(true)}
+              onLoad={() => {
+                if (!body.current) return
+                body.current.scrollTop = place.previewTop
+                body.current.scrollLeft = place.left
+              }}
+            />
+          </div>
+        )
+        : kind === 'pdf' ? <p className="cli-preview__empty t-prose-s">Save this PDF to open it in your PDF reader.</p>
+        : null}
+      {html && <iframe className="cli-preview__frame" title={name} tabIndex={-1} hidden={showSource} sandbox="" referrerPolicy="no-referrer" srcDoc={html} />}
+    </div>
+    {html && !showSource && !actionErrors[action] && cliPreviewNeedsBrowser(file) && <p className="cli-preview__notice t-hint" role="status">
+      Parts of this page only show in a browser.{onOpenFile ? '' : ' Save it, then open it there.'}
+    </p>}
+    {actionErrors[action] && <p className="cli-preview__notice t-hint" role="alert">{actionErrors[action]}</p>}
+    <footer className="cli-preview__footer">
+      {canSwitch && !empty &&
+        <Button variant="ghost" size="compact" onClick={() => setSource(!source)}>
+          {showSource ? <FileText size={14} aria-hidden="true" /> : <CodeXml size={14} aria-hidden="true" />}
+          {sourceLabel}
+        </Button>}
+      {image && <div role="group" aria-label="Image zoom" className="cli-preview__zoom">
+        <IconButton variant="ghost" size="compact" label="Zoom out" disabled={zoom === 1}
+          icon={<Minus />} onClick={() => changeZoom(zoom - 0.5)} />
+        <Button variant="ghost" size="compact" disabled={zoom === 1} onClick={() => changeZoom(1)}>Fit</Button>
+        <IconButton variant="ghost" size="compact" label="Zoom in" disabled={zoom === 4}
+          icon={<Plus />} onClick={() => changeZoom(zoom + 0.5)} />
+      </div>}
+      <div className="cli-preview__actions">
+        {onOpenFile && <IconButton variant="ghost" size="compact" label="Show in folder" tooltip="Show in folder"
+          icon={<FolderOpen />} onClick={() => void openFile('folder')} />}
+        {!empty && !image && kind !== 'pdf' && <IconButton variant="ghost" size="compact" label={copyLabel}
+          icon={action === 'copied' ? <Check /> : <Copy />}
+          onClick={async () => setAction(await writeTextToClipboard(content) ? 'copied' : 'copy-error')} />}
+        {onOpenFile && kind === 'html' ? <>
+          <IconButton variant="ghost" size="compact" label="Save" tooltip="Save" icon={<Download />} onClick={save} />
+          <Button variant="quiet" size="compact" onClick={() => void openFile('browser')}>Open in browser</Button>
+        </> : <Button variant="quiet" size="compact" onClick={save}>
+          <Download size={14} aria-hidden="true" />Save
+        </Button>}
+      </div>
+    </footer>
+  </>
+}
+
+export function CliWorkPreview({
+  name, document, loading, onClose, onRetry, onOpenFile, returnFocusRef, choices = [], activeId, onSelect,
+}: PreviewProps) {
+  const panelId = useId()
+  const [positions] = useState(() => new Map<string, ReadingPosition>())
+  const state = cliPreviewState(loading, document)
+  const label = cliWorkFileName(name)
+  const fileId = activeId ?? name
+  const tabs = onSelect && choices.length > 1 && choices.some(c => c.id === fileId)
+  return <BoardReadingPane label={label} onClose={onClose} returnFocusRef={returnFocusRef}
+    heading={tabs && onSelect && activeId && <FileTabs choices={choices} activeId={activeId} onSelect={onSelect} panelId={panelId} />}>
+    <div id={panelId} role={tabs ? 'tabpanel' : undefined} aria-label={tabs ? label : undefined}
+      className="cli-preview__panel" aria-busy={loading}>
+      {state.kind === 'loading' ? <p className="cli-preview__empty t-hint" role="status">Opening…</p>
+        : state.kind === 'unavailable' ? <EmptyFile key={fileId} onRetry={onRetry} onOpenFile={onOpenFile} />
+        : <DocumentView key={fileId} fileId={fileId} file={state.document} name={label} positions={positions} onRetry={onRetry} onOpenFile={onOpenFile} />}
+    </div>
+  </BoardReadingPane>
+}
+
+export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, returnFocusRef, children, thread }: {
+  label: string
+  heading?: ReactNode
+  children: ReactNode
+  thread?: boolean
+  onClose: () => void
+  onEscape?: () => void
+  returnFocusRef?: RefObject<HTMLElement | null>
+}) {
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(narrowQuery).matches ?? false)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef(true)
+  useEffect(() => {
+    const media = window.matchMedia?.(narrowQuery)
+    if (!media) return
+    const update = () => setNarrow(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  const contract = useOverlayContract({
+    modal: narrow,
+    dismissOnBackdrop: true,
+    initialFocusRef: closeRef,
+    returnFocusRef,
+    shouldReturnFocus: () => restoreFocus.current,
+    preventScroll: true,
+    onDismiss: reason => reason === 'escape' ? onEscape() : onClose(),
+  })
+  const { isTopmost, surfaceRef } = contract
+  useEffect(() => {
+    if (!isTopmost || narrow) return
+    const outside = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || surfaceRef.current?.contains(event.target)
+        || event.target.closest('#eido-overlay-root, a[download]')
+        || (!thread && event.target.closest('.cli-work, .ask-composer, a[href^="#ai-file="]'))
+        || event.target.closest('.cli-skill-menu, .e-picker__listbox')) return
+      restoreFocus.current = false
+      onClose()
+    }
+    window.document.addEventListener('click', outside, true)
+    return () => window.document.removeEventListener('click', outside, true)
+  }, [isTopmost, narrow, onClose, surfaceRef, thread])
+
+  if (!contract.overlayRoot) return null
+  const source = !narrow && returnFocusRef?.current?.closest('.react-flow__node')
+  return createPortal(
+    <div
+      ref={element => { contract.scopeRef.current = element }}
+      className={'cli-preview-layer' + (narrow ? ' is-sheet' : '')}
+      onPointerDown={contract.onBackdropPointerDown}
+    >
+      {source && <KeepSourceVisible node={source} />}
+      <aside
+        className="cli-preview nodrag nopan nowheel"
+        ref={element => { contract.surfaceRef.current = element }}
+        role="dialog" aria-modal={narrow || undefined}
+        aria-label={label} aria-hidden={contract.isCoveredByModal || undefined}
+        {...(contract.isCoveredByModal ? { inert: true } : {})}
+        tabIndex={-1}
+        onPointerDown={event => event.stopPropagation()}
+        onPointerUp={event => event.stopPropagation()}
+        onClick={event => event.stopPropagation()}
+      >
+        <header className="cli-preview__header">
+          {heading || <Tooltip content={label}><h2 className="t-title">{label}</h2></Tooltip>}
+          <IconButton ref={closeRef} variant="ghost" size="compact" label={thread ? 'Close thread' : 'Close preview'}
+            icon={<X />} onClick={onClose} />
+        </header>
+        {children}
+      </aside>
+    </div>,
+    contract.overlayRoot,
+  )
+}

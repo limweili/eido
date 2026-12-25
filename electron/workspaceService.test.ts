@@ -1,0 +1,540 @@
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BOARD_FILES_ID } from './workspaceBridgeContract'
+import { createWorkspaceService, isProtectedWorkspacePath } from './workspaceService'
+
+describe('native workspace binding and preview', () => {
+  let root: string
+  let workspace: string
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'eido-workspace-test-'))
+    workspace = path.join(root, 'chosen-project')
+    await mkdir(workspace)
+  })
+  afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+  function service() {
+    return createWorkspaceService({ root: path.join(root, 'device-cache'), chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home') })
+  }
+
+  it('grants only picker-selected folders, persists opaque identity and reopens it', async () => {
+    const first = service()
+    await expect(first.resolveWorkspaceRoots('unknown', 'board-a')).rejects.toThrow('Choose')
+    const selected = await first.addBoardFolder('board-a')
+    expect(selected).toEqual({ workspaceId: expect.any(String), folders: [{ id: expect.any(String), name: 'chosen-project' }] })
+    expect(JSON.stringify(selected)).not.toContain(root)
+    first.close()
+    const reopened = service()
+    await expect(reopened.boardFolders('board-a')).resolves.toEqual(selected)
+    await expect(reopened.resolveWorkspaceRoots(selected.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    expect(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8')).toContain(selected.workspaceId!)
+    reopened.close()
+  })
+
+  it('revokes a missing or replaced folder rather than silently accepting a path match', async () => {
+    const instance = service()
+    const selected = await instance.addBoardFolder('board-a')
+    await rename(workspace, `${workspace}-old`)
+    await mkdir(workspace)
+    await expect(instance.describe(selected.workspaceId!)).resolves.toBeNull()
+    await expect(instance.resolveWorkspaceRoots(selected.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+  })
+
+  it('hands out no folder when Eido closes while the folder is still being checked', async () => {
+    const instance = service()
+    const selected = await instance.addBoardFolder('board-a')
+    const pending = instance.resolveWorkspaceRoots(selected.workspaceId!, 'board-a')
+    instance.close()
+    await expect(pending).rejects.toThrow('Choose')
+  })
+
+  it('checks active work at commit and leaves the selected set intact when a change is refused', async () => {
+    let busy = false
+    const current = createWorkspaceService({
+      root: path.join(root, 'device-cache'), homeDirectory: path.join(root, 'home'),
+      chooseDirectory: async () => workspace,
+      beforeFolderChange(ideaId, deleting) {
+        if (busy && ideaId === 'a' && !deleting) throw new Error('Busy')
+      },
+    })
+    const selected = await current.addBoardFolder('a')
+    busy = true
+    await expect(current.removeBoardFolder('a', selected.folders[0].id)).rejects.toThrow('Busy')
+    expect(await current.boardFolders('a')).toEqual(selected)
+    const other = await current.addBoardFolder('b')
+    expect(other.folders).toHaveLength(1)
+    await expect(current.forgetBoardFolders('a')).resolves.toEqual({ folders: [] })
+    current.close()
+  })
+
+  it('forgets only the deleted Board and invalidates an outstanding picker for it', async () => {
+    const initial = service()
+    const removed = await initial.addBoardFolder('a')
+    const kept = await initial.addBoardFolder('b')
+    initial.close()
+    let choose!: (folder: string) => void
+    const current = createWorkspaceService({
+      root: path.join(root, 'device-cache'), homeDirectory: path.join(root, 'home'),
+      chooseDirectory: () => new Promise(resolve => { choose = resolve }),
+    })
+    const pending = current.addBoardFolder('a')
+    await current.forgetBoardFolders('a')
+    choose(workspace)
+    await expect(pending).resolves.toEqual({ folders: [] })
+    await expect(current.resolveWorkspaceRoots(removed.workspaceId, 'a')).rejects.toThrow()
+    current.close()
+    const reopened = service()
+    await expect(reopened.boardFolders('a')).resolves.toEqual({ folders: [] })
+    await expect(reopened.boardFolders('b')).resolves.toEqual(kept)
+  })
+
+  it('ignores legacy per-Card manifests and rejects individual folder IDs everywhere', async () => {
+    const first = service()
+    const selected = await first.addBoardFolder('board-a')
+    const saved = JSON.parse(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8'))
+    const folder = saved.boards[0].folders[0]
+    expect('choose' in first).toBe(false)
+    await expect(first.describe(folder.id)).resolves.toBeNull()
+    await expect(first.preview(folder.id, 'report.md', folder.id)).resolves.toBeNull()
+    await expect(first.skills('codex', folder.id)).resolves.toEqual([])
+    first.close()
+    await writeFile(path.join(root, 'device-cache', 'bindings.json'), JSON.stringify([folder]))
+    await rm(path.join(root, 'device-cache', 'boards.json'))
+    const reopened = service()
+    await expect(reopened.boardFolders('board-a')).resolves.toEqual({ folders: [] })
+    await expect(reopened.resolveWorkspaceRoots(folder.id, 'board-a')).rejects.toThrow('Choose')
+    await expect(reopened.resolveWorkspaceRoots(folder.id, 'board-a')).rejects.toThrow('Choose')
+    await expect(reopened.describe(selected.workspaceId!)).resolves.toBeNull()
+    await expect(reopened.describe(folder.id)).resolves.toBeNull()
+    await expect(reopened.preview(folder.id, 'report.md', folder.id)).resolves.toBeNull()
+    await expect(reopened.skills('codex', folder.id)).resolves.toEqual([])
+  })
+
+  it('keeps ordered Board folders local, rotates authority, and restores them after restart', async () => {
+    const instance = service()
+    await expect(instance.resolveWorkspaceRoots(undefined, 'board-a')).resolves.toEqual([])
+    await expect(instance.boardFolders('board-a')).resolves.toEqual({ folders: [] })
+    const first = await instance.addBoardFolder('board-a')
+    expect(first.folders).toEqual([{ id: expect.any(String), name: 'chosen-project' }])
+    expect(first.workspaceId).not.toBe(first.folders[0].id)
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-b')).rejects.toThrow('Choose')
+    await expect(instance.resolveWorkspaceRoots(undefined, 'board-a')).rejects.toThrow('Choose')
+    await expect(instance.resolveWorkspaceRoots(undefined, 'board-b')).resolves.toEqual([])
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    await expect(instance.addBoardFolder('board-a')).resolves.toEqual(first)
+    const primary = workspace
+    workspace = path.join(root, 'second project')
+    await mkdir(workspace)
+    const second = await instance.addBoardFolder('board-a')
+    expect(second.workspaceId).not.toBe(first.workspaceId)
+    expect(second.folders.map(folder => folder.name)).toEqual(['chosen-project', 'second project'])
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+    await expect(instance.resolveWorkspaceRoots(second.workspaceId!, 'board-a')).resolves.toEqual([await realpath(primary), await realpath(workspace)])
+    await expect(instance.boardFolders('copied-board')).resolves.toEqual({ folders: [] })
+    const other = await instance.addBoardFolder('board-b')
+    expect(other.workspaceId).not.toBe(second.workspaceId)
+    instance.close()
+    const reopened = service()
+    await expect(reopened.boardFolders('board-a')).resolves.toEqual(second)
+    await expect(reopened.boardFolders('board-b')).resolves.toEqual(other)
+    const removed = await reopened.removeBoardFolder('board-a', first.folders[0].id)
+    expect(removed.folders).toEqual([second.folders[1]])
+    expect(removed.workspaceId).not.toBe(second.workspaceId)
+    await expect(reopened.resolveWorkspaceRoots(second.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+    await expect(reopened.resolveWorkspaceRoots(removed.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    await expect(reopened.boardFolders('board-b')).resolves.toEqual(other)
+    await expect(reopened.removeBoardFolder('board-a', removed.folders[0].id)).resolves.toEqual({ folders: [] })
+    await expect(reopened.resolveWorkspaceRoots(removed.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+  })
+
+  it('keeps cancellation and missing-folder removal safe without redirecting to replacements', async () => {
+    let selection: string | null = workspace
+    const instance = createWorkspaceService({ root: path.join(root, 'device-cache'), chooseDirectory: async () => selection,
+      homeDirectory: path.join(root, 'home') })
+    const first = await instance.addBoardFolder('board-a')
+    selection = null
+    await expect(instance.addBoardFolder('board-a')).resolves.toEqual(first)
+    await rename(workspace, `${workspace}-old`)
+    await mkdir(workspace)
+    await expect(instance.boardFolders('board-a')).resolves.toEqual({
+      workspaceId: first.workspaceId, folders: [{ ...first.folders[0], unavailable: true }],
+    })
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+    await expect(instance.describe(first.workspaceId!)).resolves.toBeNull()
+    await expect(instance.removeBoardFolder('board-a', first.folders[0].id)).resolves.toEqual({ folders: [] })
+  })
+
+  it('previews explicit extra-root outputs but never searches extra folders for a relative filename', async () => {
+    const instance = service()
+    const primary = workspace
+    await instance.addBoardFolder('board-a')
+    workspace = path.join(root, 'extra')
+    await mkdir(workspace)
+    await writeFile(path.join(workspace, 'extra.md'), '# Extra output')
+    await writeFile(path.join(workspace, 'report.md'), '# Extra report')
+    await writeFile(path.join(primary, 'report.md'), '# Primary report')
+    await mkdir(path.join(workspace, '.agents', 'skills', 'extra-skill'), { recursive: true })
+    await writeFile(path.join(workspace, '.agents', 'skills', 'extra-skill', 'SKILL.md'), '---\nname: extra-skill\ndescription: Extra skill\n---\nPrivate instruction')
+    const selected = await instance.addBoardFolder('board-a')
+    await expect(instance.describe(selected.workspaceId!)).resolves.toEqual({ id: selected.workspaceId, name: 'chosen-project' })
+    await expect(instance.preview(selected.workspaceId!, 'extra.md', selected.folders[0].id)).resolves.toBeNull()
+    await expect(instance.preview(selected.workspaceId!, 'report.md', selected.folders[0].id)).resolves.toMatchObject({ content: '# Primary report' })
+    await expect(instance.preview(selected.workspaceId!, 'report.md', selected.folders[1].id)).resolves.toMatchObject({ content: '# Extra report' })
+    await expect(instance.preview(selected.workspaceId!, path.join(await realpath(primary), 'report.md'), selected.folders[1].id)).resolves.toBeNull()
+    await expect(instance.preview(selected.workspaceId!, path.join(await realpath(workspace), 'extra.md'), selected.folders[1].id)).resolves.toMatchObject({ content: '# Extra output' })
+    await expect(instance.preview(selected.workspaceId!, '../extra/extra.md', selected.folders[0].id)).resolves.toBeNull()
+    await expect(instance.skills('codex', selected.workspaceId!)).resolves.toEqual([{ name: 'extra-skill', description: 'Extra skill' }])
+    const next = await instance.removeBoardFolder('board-a', selected.folders[1].id)
+    await expect(instance.preview(next.workspaceId!, path.join(workspace, 'extra.md'), selected.folders[1].id)).resolves.toBeNull()
+    await expect(instance.preview(selected.workspaceId!, 'report.md', selected.folders[0].id)).resolves.toBeNull()
+  })
+
+  it('keeps deliverables bound to their folder when the next folder becomes cwd', async () => {
+    const instance = service()
+    await writeFile(path.join(workspace, 'report.md'), '# Original')
+    const first = await instance.addBoardFolder('board-a')
+    workspace = path.join(root, 'next project')
+    await mkdir(workspace)
+    await writeFile(path.join(workspace, 'report.md'), '# Different')
+    const both = await instance.addBoardFolder('board-a')
+    const promoted = await instance.removeBoardFolder('board-a', first.folders[0].id)
+    await expect(instance.preview(promoted.workspaceId!, 'report.md', first.folders[0].id)).resolves.toBeNull()
+    await expect(instance.preview(promoted.workspaceId!, 'report.md', both.folders[1].id)).resolves.toMatchObject({ content: '# Different' })
+    await expect(instance.preview(both.workspaceId!, 'report.md', both.folders[1].id)).resolves.toBeNull()
+  })
+
+  it('deduplicates Board folder aliases and explicitly renews a replaced directory', async () => {
+    const instance = service()
+    const original = workspace
+    const first = await instance.addBoardFolder('board-a')
+    workspace = path.join(root, 'alias')
+    await symlink(original, workspace, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(instance.addBoardFolder('board-a')).resolves.toEqual(first)
+    workspace = original
+    await rename(workspace, `${workspace}-old`)
+    await mkdir(workspace)
+    const renewed = await instance.addBoardFolder('board-a')
+    expect(renewed.folders).toHaveLength(1)
+    expect(renewed.folders[0].id).not.toBe(first.folders[0].id)
+    expect(renewed.workspaceId).not.toBe(first.workspaceId)
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+    await expect(instance.resolveWorkspaceRoots(renewed.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+  })
+
+  it('refuses home, home ancestors, volume roots and all Eido app-data overlaps', async () => {
+    const home = path.join(root, 'home')
+    const appData = path.join(root, 'app-data', 'Eido')
+    const inside = path.join(appData, 'profiles')
+    await mkdir(home)
+    await mkdir(inside, { recursive: true })
+    for (const selected of [home, root, path.parse(root).root, appData, inside, path.dirname(appData)]) {
+      const instance = createWorkspaceService({
+        chooseDirectory: async () => selected,
+        homeDirectory: home,
+        protectedDirectories: [appData],
+      })
+      await expect(instance.addBoardFolder('board-a')).rejects.toThrow('Choose a project folder outside Eido app data')
+    }
+  })
+
+  it('revalidates older bindings against current home and protected application directories', async () => {
+    const first = service()
+    const selected = await first.addBoardFolder('board-a')
+    first.close()
+    for (const boundaries of [
+      { homeDirectory: workspace },
+      { homeDirectory: path.join(workspace, 'future-home') },
+      { protectedDirectories: [workspace] },
+      { protectedDirectories: [root] },
+      { protectedDirectories: [path.join(workspace, 'future-app-data')] },
+    ]) {
+      const reopened = createWorkspaceService({
+        root: path.join(root, 'device-cache'), chooseDirectory: async () => workspace,
+        homeDirectory: path.join(root, 'home'), ...boundaries,
+      })
+      await expect(reopened.resolveWorkspaceRoots(selected.workspaceId!, 'board-a')).rejects.toThrow('Choose a project folder')
+      await expect(reopened.describe(selected.workspaceId!)).resolves.toBeNull()
+      reopened.close()
+    }
+  })
+
+  it('keeps independent Board grants usable beyond 128 Boards', async () => {
+    const instance = service()
+    const first = await instance.addBoardFolder('board-a')
+    for (let index = 0; index < 128; index++) await instance.addBoardFolder(`board-${index}`)
+    await expect(instance.boardFolders('board-a')).resolves.toEqual(first)
+    instance.close()
+    const reopened = service()
+    await expect(reopened.boardFolders('board-a')).resolves.toEqual(first)
+    expect(JSON.parse(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8')).boards).toHaveLength(129)
+  })
+
+  it('reuses canonical folder identity when the picker selects an alias', async () => {
+    const instance = service()
+    const original = workspace
+    const first = await instance.addBoardFolder('board-a')
+    workspace = path.join(root, 'project-alias')
+    await symlink(original, workspace, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(instance.addBoardFolder('board-a')).resolves.toEqual(first)
+    expect(JSON.parse(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8')).boards).toHaveLength(1)
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).resolves.toEqual([await realpath(original)])
+  })
+
+  it('canonicalizes picker and protected-directory aliases before checking the boundary', async () => {
+    const home = path.join(root, 'home')
+    const appData = path.join(root, 'app-data')
+    const inside = path.join(appData, 'profiles')
+    const homeAlias = path.join(root, 'home-alias')
+    const appDataAlias = path.join(root, 'app-data-alias')
+    await mkdir(home)
+    await mkdir(inside, { recursive: true })
+    await symlink(home, homeAlias, process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(appData, appDataAlias, process.platform === 'win32' ? 'junction' : 'dir')
+    for (const selected of [homeAlias, appDataAlias, inside]) {
+      const instance = createWorkspaceService({
+        chooseDirectory: async () => selected, homeDirectory: home,
+        protectedDirectories: [appDataAlias],
+      })
+      await expect(instance.addBoardFolder('board-a')).rejects.toThrow('Choose a project folder outside Eido app data')
+    }
+  })
+
+  it('does not turn a canceled or closed picker into authority', async () => {
+    let finish: (value: string | null) => void = () => undefined
+    const picker = vi.fn(() => new Promise<string | null>((resolve) => { finish = resolve }))
+    const instance = createWorkspaceService({ chooseDirectory: picker })
+    const choosing = instance.addBoardFolder('board-a')
+    await expect(instance.addBoardFolder('board-a')).resolves.toEqual({ folders: [] })
+    expect(picker).toHaveBeenCalledTimes(1)
+    instance.close()
+    finish(workspace)
+    await expect(choosing).rejects.toThrow('unavailable')
+    const canceled = createWorkspaceService({ chooseDirectory: async () => null })
+    await expect(canceled.addBoardFolder('board-a')).resolves.toEqual({ folders: [] })
+  })
+
+  it('previews only explicitly requested bounded project content', async () => {
+    const instance = service()
+    const selected = await instance.addBoardFolder('board-a')
+    await writeFile(path.join(workspace, 'notes.md'), '# Synthetic note')
+    await writeFile(path.join(workspace, 'page.html'), '<h1>Local page</h1>')
+    await writeFile(path.join(workspace, 'code.ts'), 'export const value = 1')
+    await expect(instance.preview(selected.workspaceId!, 'notes.md', selected.folders[0].id)).resolves.toEqual({ kind: 'markdown', content: '# Synthetic note', name: 'notes.md' })
+    await expect(instance.preview(selected.workspaceId!, path.join(await realpath(workspace), 'page.html'), selected.folders[0].id)).resolves.toEqual({ kind: 'html', content: '<h1>Local page</h1>', name: 'page.html' })
+    await expect(instance.preview(selected.workspaceId!, 'code.ts', selected.folders[0].id)).resolves.toMatchObject({ kind: 'text' })
+  })
+
+  describe('private Board files', () => {
+    const files = () => createWorkspaceService({
+      root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'),
+      chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home'),
+    })
+
+    it('keeps each Board apart and removes only the deleted Board’s files', async () => {
+      const current = files()
+      const a = (await current.boardFilesDirectory('../../a'))!
+      const b = (await current.boardFilesDirectory('b'))!
+      expect(path.dirname(a)).toBe(await realpath(path.join(root, 'ai-files')))
+      expect(a).not.toBe(b)
+      if (process.platform !== 'win32') expect((await stat(a)).mode & 0o777).toBe(0o700)
+      await writeFile(path.join(a, 'report.html'), '<h1>A</h1>')
+      await writeFile(path.join(b, 'report.html'), '<h1>B</h1>')
+      await expect(current.previewBoardFile('../../a', 'report.html')).resolves.toMatchObject({ name: 'report.html', content: '<h1>A</h1>' })
+      await expect(current.previewBoardFile('never-used', 'report.html')).resolves.toBeNull()
+      await current.forgetBoardFolders('../../a')
+      await expect(current.previewBoardFile('../../a', 'report.html')).resolves.toBeNull()
+      await expect(current.previewBoardFile('b', 'report.html')).resolves.toMatchObject({ content: '<h1>B</h1>' })
+    })
+
+    it('draws only pages that need a script, and shows the page as written when that fails', async () => {
+      const renderPage = vi.fn(async (html: string): Promise<string | undefined> => html.replace(/<script>.*<\/script>/, '<svg></svg>'))
+      const current = createWorkspaceService({
+        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), renderPage,
+        chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home'),
+      })
+      const own = (await current.boardFilesDirectory('a'))!
+      const chart = '<h1>A</h1><script>draw()</script>'
+      await writeFile(path.join(own, 'chart.html'), chart)
+      await writeFile(path.join(own, 'plain.html'), '<h1>A</h1>')
+      await writeFile(path.join(own, 'notes.md'), 'Use <script> here')
+      const chartPage = { kind: 'html', name: 'chart.html', content: chart }
+      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual({ ...chartPage, rendered: '<h1>A</h1><svg></svg>' })
+      for (const file of ['plain.html', 'notes.md']) await expect(current.previewBoardFile('a', file)).resolves.not.toHaveProperty('rendered')
+      expect(renderPage).toHaveBeenCalledTimes(1)
+      renderPage.mockResolvedValueOnce(undefined)
+      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(chartPage)
+      renderPage.mockRejectedValueOnce(Error('closed'))
+      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(chartPage)
+    })
+
+    it('finds linked files only inside this Board’s own folders', async () => {
+      const current = files()
+      const own = (await current.boardFilesDirectory('a'))!
+      const other = (await current.boardFilesDirectory('b'))!
+      const chosen = await current.addBoardFolder('a')
+      await writeFile(path.join(own, 'my report.html'), 'ok')
+      await writeFile(path.join(own, '.env'), 'secret')
+      await writeFile(path.join(other, 'other.md'), 'other')
+      await writeFile(path.join(root, 'outside.md'), 'outside')
+      await writeFile(path.join(workspace, 'plan.md'), '# Plan')
+      const own_ = { folderId: BOARD_FILES_ID, path: 'my report.html' }
+      for (const target of ['my report.html', './my%20report.html', path.join(own, 'my report.html'), pathToFileURL(path.join(own, 'my report.html')).href]) {
+        await expect(current.locate('a', target)).resolves.toEqual(own_)
+      }
+      await expect(current.locate('a', 'plan.md:12')).resolves.toEqual({ folderId: chosen.folders[0]!.id, path: 'plan.md' })
+      if (process.platform !== 'win32') await symlink(path.join(root, 'outside.md'), path.join(own, 'link.md'))
+      for (const target of ['../outside.md', path.join(root, 'outside.md'), path.join(other, 'other.md'), 'other.md', '.env', 'link.md', 'missing.md', 'https://example.org/plan.md', '%E0%A4%A',
+        '/' + path.join(own, 'my report.html'), 'file:////' + path.join(own, 'my report.html').slice(1).replaceAll(' ', '%20'), '\\\\host\\share\\a.md', 'file://host/share/a.md']) {
+        await expect(current.locate('a', target), target).resolves.toBeNull()
+      }
+      for (const target of ['../outside.md', path.join(root, 'outside.md'), '.env', 'link.md']) {
+        await expect(current.previewBoardFile('a', target), target).resolves.toBeNull()
+      }
+    })
+
+    it('opens only an ordinary file inside this Board’s own folders, and only pages in a browser', async () => {
+      const openFile = vi.fn()
+      const current = createWorkspaceService({
+        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), openFile,
+        chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home'),
+      })
+      const own = (await current.boardFilesDirectory('a'))!
+      const chosen = (await current.addBoardFolder('a')).folders[0]!.id
+      await mkdir(path.join(own, 'folder.html'))
+      for (const file of ['report.html', 'OLD.HTM', 'run.command', 'link.webloc', 'notes.md', '.env']) await writeFile(path.join(own, file), 'ok')
+      await writeFile(path.join(workspace, 'plan.html'), 'ok')
+      await writeFile(path.join(root, 'outside.html'), 'outside')
+      if (process.platform !== 'win32') await symlink(path.join(root, 'outside.html'), path.join(own, 'link.html'))
+      await symlink(root, path.join(own, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+      const open = (file: string, mode: 'browser' | 'folder', folderId: string = BOARD_FILES_ID, board = 'a') =>
+        current.openFile(board, { folderId, path: file }, mode)
+
+      await expect(open('report.html', 'browser')).resolves.toBe(true)
+      await expect(open('OLD.HTM', 'browser')).resolves.toBe(true)
+      await expect(open('run.command', 'folder')).resolves.toBe(true)
+      await expect(open('plan.html', 'folder', chosen)).resolves.toBe(true)
+      await expect(open('plan.html', 'browser', chosen)).resolves.toBe(true)
+      const plan = path.join(await realpath(workspace), 'plan.html')
+      expect(openFile.mock.calls).toEqual([
+        [path.join(own, 'report.html'), 'browser'], [path.join(own, 'OLD.HTM'), 'browser'],
+        [path.join(own, 'run.command'), 'folder'], [plan, 'folder'], [plan, 'browser'],
+      ])
+
+      openFile.mockClear()
+      for (const file of ['run.command', 'link.webloc', 'notes.md']) await expect(open(file, 'browser'), file).resolves.toBe(false)
+      for (const file of ['../outside.html', path.join(root, 'outside.html'), 'link.html', 'escape/outside.html', 'folder.html', '.env', 'missing.html']) {
+        for (const mode of ['browser', 'folder'] as const) await expect(open(file, mode), file).resolves.toBe(false)
+      }
+      await expect(open('plan.html', 'folder', chosen, 'b')).resolves.toBe(false)
+      await current.removeBoardFolder('a', chosen)
+      await expect(open('plan.html', 'folder', chosen)).resolves.toBe(false)
+      expect(openFile).not.toHaveBeenCalled()
+      openFile.mockRejectedValueOnce(new Error('No browser'))
+      await expect(open('report.html', 'browser')).resolves.toBe(false)
+      current.close()
+      await expect(open('report.html', 'folder')).resolves.toBe(false)
+    })
+
+    it('waits for cancelled work before deleting its files', async () => {
+      let finish!: () => void
+      const current = createWorkspaceService({ filesRoot: path.join(root, 'ai-files'), chooseDirectory: async () => null,
+        beforeFolderChange: () => new Promise<void>(resolve => { finish = resolve }) })
+      const own = (await current.boardFilesDirectory('a'))!
+      const deleting = current.forgetBoardFolders('a')
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+      await expect(current.resolveWorkspaceRoots(undefined, 'a')).resolves.toEqual([])
+      await writeFile(path.join(own, 'late.md'), 'late')
+      finish()
+      await deleting
+      await expect(stat(own)).rejects.toThrow()
+    })
+
+    it('refuses a private folder that was replaced by a link', async () => {
+      if (process.platform === 'win32') return
+      const current = files()
+      const own = (await current.boardFilesDirectory('a'))!
+      await rm(own, { recursive: true })
+      await symlink(workspace, own)
+      await writeFile(path.join(workspace, 'plan.md'), '# Plan')
+      await expect(current.boardFilesDirectory('a')).resolves.toBeUndefined()
+      await expect(current.previewBoardFile('a', 'plan.md')).resolves.toBeNull()
+      await expect(current.locate('a', 'plan.md')).resolves.toBeNull()
+    })
+  })
+
+  it('denies traversal, private names, symlinks, binary text and oversized files', async () => {
+    const instance = service()
+    const selected = await instance.addBoardFolder('board-a')
+    await writeFile(path.join(root, 'outside.txt'), 'Outside')
+    await writeFile(path.join(workspace, '.env'), 'Secret')
+    await writeFile(path.join(workspace, 'credentials.json'), '{}')
+    await writeFile(path.join(workspace, 'binary.txt'), Buffer.from([0, 1, 2]))
+    await writeFile(path.join(workspace, 'huge.txt'), 'a'.repeat(1024 * 1024 + 1))
+    if (process.platform !== 'win32') await symlink(path.join(root, 'outside.txt'), path.join(workspace, 'link.txt'))
+    await symlink(root, path.join(workspace, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    for (const file of ['../outside.txt', path.join(root, 'outside.txt'), '.env', 'credentials.json', 'binary.txt', 'huge.txt', 'link.txt', 'escape/outside.txt']) {
+      await expect(instance.preview(selected.workspaceId!, file, selected.folders[0].id)).resolves.toBeNull()
+    }
+  })
+
+  it('returns raster images and PDFs as typed data URLs and rejects fake formats', async () => {
+    const instance = service()
+    const selected = await instance.addBoardFolder('board-a')
+    await writeFile(path.join(workspace, 'image.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]))
+    await writeFile(path.join(workspace, 'file.pdf'), '%PDF-1.7\nSynthetic')
+    await writeFile(path.join(workspace, 'fake.png'), '<script>not an image</script>')
+    await writeFile(path.join(workspace, 'unsafe.svg'), '<svg/>')
+    await expect(instance.preview(selected.workspaceId!, 'image.png', selected.folders[0].id)).resolves.toMatchObject({ kind: 'image', content: expect.stringMatching(/^data:image\/png;base64,/) })
+    await expect(instance.preview(selected.workspaceId!, 'file.pdf', selected.folders[0].id)).resolves.toMatchObject({ kind: 'pdf', content: expect.stringMatching(/^data:application\/pdf;base64,/) })
+    await expect(instance.preview(selected.workspaceId!, 'fake.png', selected.folders[0].id)).resolves.toBeNull()
+    await expect(instance.preview(selected.workspaceId!, 'unsafe.svg', selected.folders[0].id)).resolves.toBeNull()
+  })
+
+  it('does not discover workspace skills for an unbound imported ID', async () => {
+    await mkdir(path.join(workspace, '.agents', 'skills', 'sample'), { recursive: true })
+    await writeFile(path.join(workspace, '.agents', 'skills', 'sample', 'SKILL.md'), '---\nname: sample\ndescription: Example\n---\nInstructions')
+    const instance = service()
+    await expect(instance.skills('codex', '00000000-0000-4000-8000-000000000000')).resolves.toEqual([])
+    const selected = await instance.addBoardFolder('board-a')
+    await expect(instance.skills('codex', selected.workspaceId!)).resolves.toEqual([{ name: 'sample', description: 'Example' }])
+  })
+
+  it.runIf(process.platform === 'win32')('previews Windows CLI paths with mixed separators and case', async () => {
+    const instance = service()
+    const selected = await instance.addBoardFolder('board-a')
+    await mkdir(path.join(workspace, 'Generated Files'))
+    await writeFile(path.join(workspace, 'Generated Files', 'Report.md'), '# Windows preview')
+    const file = path.join(await realpath(workspace), 'Generated Files', 'Report.md')
+    await expect(instance.preview(selected.workspaceId!, file.toUpperCase().replace(/\\/g, '/'), selected.folders[0].id)).resolves.toMatchObject({ kind: 'markdown', content: '# Windows preview' })
+  })
+})
+
+describe('protected workspace path portability', () => {
+  const home = 'C:\\Users\\Friend'
+  const appData = 'C:\\Users\\Friend\\AppData\\Roaming\\Eido'
+  it.each([
+    'C:\\', 'D:\\', 'c:/users', 'c:/users/FRIEND',
+    'c:/users/Friend/AppData', 'C:\\Users\\Friend\\AppData\\Roaming\\EIDO',
+    'c:/users/friend/appdata/roaming/eido/profiles', '\\\\server\\share',
+    '\\\\?\\C:\\',
+  ])('refuses a Windows drive, share, home or application-data boundary: %s', (folder) => {
+    expect(isProtectedWorkspacePath(folder, home, [appData], 'win32')).toBe(true)
+  })
+
+  it.each([
+    'C:\\Users\\Friend\\Projects\\My Project', 'D:\\Projects\\Another',
+    'C:\\Users\\Friend\\AppData\\Roaming\\Eido-other', 'C:\\Users\\Friend-other',
+    '\\\\server\\share\\Project',
+  ])('allows a Windows project folder without granting adjacent paths: %s', (folder) => {
+    expect(isProtectedWorkspacePath(folder, home, [appData], 'win32')).toBe(false)
+  })
+
+  it('uses case-insensitive containment for protected network shares', () => {
+    const protectedPath = '\\\\Server\\Share\\Eido'
+    expect(isProtectedWorkspacePath('\\\\server\\share\\EIDO\\profiles', home, [protectedPath], 'win32')).toBe(true)
+    expect(isProtectedWorkspacePath('\\\\SERVER\\SHARE', home, [protectedPath], 'win32')).toBe(true)
+    expect(isProtectedWorkspacePath('\\\\Server\\Other\\Eido', home, [protectedPath], 'win32')).toBe(false)
+  })
+})

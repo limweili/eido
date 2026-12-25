@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from 'vitest'
+import { assertCliSetupRequest, cliModelList, createInstalledCliSetupBridge, type CliSetupResult } from './cliSetupBridgeContract'
+import { createInstalledCliSetupMainSession } from './installedCliSetupMainSession'
+import type { listCliModels, runCliSetup } from './cliSetupProcess'
+
+function fixture() {
+  const target = { mainFrame: { url: 'eido://app/' } }
+  const event = { sender: target, senderFrame: target.mainFrame }
+  const run = vi.fn<typeof runCliSetup>()
+  const confirmInstall = vi.fn(async () => true)
+  const models = vi.fn<typeof listCliModels>(async () => [{ id: 'opus', name: 'Opus' }])
+  const session = createInstalledCliSetupMainSession({ target, run, confirmInstall, models })
+  const bridge = createInstalledCliSetupBridge(request => session.route(event, [request]))
+  return { run, models, confirmInstall, bridge, event, session }
+}
+
+describe('desktop AI setup', () => {
+  it('accepts only fixed operations from the active app frame and drops all raw output', async () => {
+    const { session, event, run } = fixture()
+    const request = { version: 1, operation: 'status', provider: 'codex' }
+    for (const extra of [{ provider: 'other' }, { operation: 'exec' }, { command: 'other' },
+      { version: 2 }, { args: [] }, { url: 'https://example.org' }]) {
+      expect(() => assertCliSetupRequest({ ...request, ...extra })).toThrow('denied')
+    }
+    await expect(session.route({ ...event, senderFrame: { ...event.senderFrame } }, [request])).rejects.toThrow('denied')
+    await expect(session.route({ ...event, sender: { ...event.sender } }, [request])).rejects.toThrow('denied')
+    await expect(session.route(event, [request, 'extra'])).rejects.toThrow('denied')
+    event.senderFrame.url = 'eido://app/?profile-review-policy=v1'
+    await expect(session.route(event, [request])).rejects.toThrow('denied')
+    expect(run).not.toHaveBeenCalled()
+    const bridge = createInstalledCliSetupBridge(async () => ({ result: 'ready', output: 'private' }))
+    await expect(bridge.request('codex', 'status')).rejects.toThrow('Unexpected AI setup response')
+  })
+
+  it('shares one model lookup per AI and keeps only plain names', async () => {
+    const { bridge, models, run } = fixture()
+    let answer!: (value: { id: string; name: string }[]) => void
+    models.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const both = Promise.all([bridge.models('codex'), bridge.models('codex')])
+    await vi.waitFor(() => expect(models).toHaveBeenCalledOnce())
+    answer([{ id: 'gpt', name: 'GPT' }])
+    await expect(both).resolves.toEqual([[{ id: 'gpt', name: 'GPT' }], [{ id: 'gpt', name: 'GPT' }]])
+    expect(run).not.toHaveBeenCalled()
+    expect(cliModelList('text')).toEqual([])
+    expect(cliModelList([null, { id: '--flag value' }, { id: 'a b' }, { id: 'ok', name: 'O\u001b[1mK' }, { id: 'ok', name: 'again' }, { id: 'bare' }]))
+      .toEqual([{ id: 'ok', name: 'O[1mK' }, { id: 'bare', name: 'bare' }])
+    expect(cliModelList(Array.from({ length: 300 }, (_, i) => ({ id: 'm' + i })))).toHaveLength(100)
+  })
+
+  it('rechecks the selected provider before and after an explicit action', async () => {
+    const { bridge, run, confirmInstall } = fixture()
+    run.mockResolvedValueOnce('missing').mockResolvedValueOnce('installed').mockResolvedValueOnce('signed-out')
+    await expect(bridge.request('codex', 'install')).resolves.toBe('signed-out')
+    expect(confirmInstall).toHaveBeenCalledExactlyOnceWith('codex')
+    run.mockResolvedValueOnce('signed-out').mockResolvedValueOnce('ready').mockResolvedValueOnce('ready')
+    await expect(bridge.request('codex', 'login')).resolves.toBe('ready')
+    expect(run.mock.calls.map(c => c[1])).toEqual(['status', 'install', 'status', 'status', 'login', 'status'])
+    expect(run.mock.calls.every(c => c[0] === 'codex')).toBe(true)
+  })
+
+  it('will not overwrite a working setup, assume failure means missing or repeat an install', async () => {
+    const { bridge, run, confirmInstall } = fixture()
+    for (const result of ['ready', 'signed-out', 'unknown', 'failed', 'timeout'] as const) {
+      run.mockResolvedValueOnce(result)
+      await expect(bridge.request('claude-code', 'install')).resolves.toBe(result)
+    }
+    expect(confirmInstall).not.toHaveBeenCalled()
+    run.mockResolvedValueOnce('missing').mockResolvedValueOnce('installed').mockResolvedValueOnce('missing')
+    await expect(bridge.request('claude-code', 'install')).resolves.toBe('installed')
+    run.mockRejectedValueOnce(new Error('private path'))
+    await expect(bridge.request('antigravity', 'status')).resolves.toBe('failed')
+  })
+
+  it('cancels cleanly when native consent is declined or the window closes during consent', async () => {
+    const { bridge, run, confirmInstall, session } = fixture()
+    run.mockResolvedValue('missing')
+    confirmInstall.mockResolvedValueOnce(false).mockImplementationOnce(async () => { session.close(); return true })
+    await expect(bridge.request('codex', 'install')).resolves.toBe('cancelled')
+    await expect(bridge.request('codex', 'install')).resolves.toBe('cancelled')
+    expect(run.mock.calls.map(c => c[1])).toEqual(['status', 'status'])
+    await expect(bridge.request('codex', 'status')).rejects.toThrow('denied')
+  })
+
+  it('deduplicates per provider and cancels an active request without touching other tools', async () => {
+    const { bridge, run, session } = fixture()
+    run.mockImplementation((_provider, _action, signal) => new Promise<CliSetupResult>(resolve => {
+      signal.addEventListener('abort', () => resolve('failed'), { once: true })
+    }))
+    const first = bridge.request('codex', 'status')
+    const duplicate = bridge.request('codex', 'status')
+    const second = bridge.request('antigravity', 'status')
+    await expect(bridge.request('codex', 'install')).resolves.toBe('failed')
+    expect(run).toHaveBeenCalledTimes(2)
+    await bridge.request('codex', 'cancel')
+    await expect(Promise.all([first, duplicate])).resolves.toEqual(['cancelled', 'cancelled'])
+    expect(run.mock.calls[1]![2].aborted).toBe(false)
+    session.close()
+    await expect(second).resolves.toBe('cancelled')
+  })
+})

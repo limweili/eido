@@ -1,0 +1,201 @@
+import { cut, fail, hold, say, scene, seedKeys, until } from '../lib/ai-runs.mjs'
+import { addAi, addCardAi, context, removeAi, roomSeen, round, speaks, title, waitText } from '../lib/ai-runs-rooms.mjs'
+
+const area = 'ai-runs'
+const key = seedKeys('openrouter')
+const LUNA = 'gpt-5-6-luna'
+const GEMINI = 'gemini-3-7-flash'
+const ok = (name, text) => [name, say(text), text]
+const BOOM = "AI couldn't run"
+
+export default [{
+  id: 'ai-room-mentions', area, seedRoot: key,
+  async run(world, record) {
+    const s = await scene(world)
+    await s.open()
+    const { note, ask } = await s.cards({ note: { at: [0, 0], body: 'Boats leave at six.' }, ask: { at: [420, 0], kind: 'askAi' } })
+    await s.wire([note, ask])
+    await addAi(s, ask, 1)
+    await addAi(s, ask, 0)
+    record('three-ais', await roomSeen(s, ask))
+    await round(s, ask, '@all When do boats leave?', [ok(LUNA, 'Luna one.'), ok(GEMINI, 'Gemini one.'), ok(`${LUNA}-2`, 'Second luna one.')])
+    record('everyone', await roomSeen(s, ask))
+    record('context-before-an-edit', await context(s, ask))
+    await round(s, ask, `@${GEMINI} Are you sure?`, [ok(GEMINI, 'Gemini two.')])
+    record('one-name', await roomSeen(s, ask))
+    for (const [name, text] of [['no-name', 'Nobody in particular'], ['unknown-name', '@nobody hello'], ['name-in-code', '```\n@all\n```'], ['name-in-a-quote', '> @all said so'], ['name-in-a-link', `[@all](https://example.com) and \`@${GEMINI}\``], ['part-of-a-word', 'mail@all now']]) {
+      await s.show(ask)
+      await s.box(ask).fill(text)
+      await s.box(ask).press('Escape')
+      await s.box(ask).press('Enter')
+      await world.settle()
+      record(name, await roomSeen(s, ask))
+    }
+    await round(s, ask, `@${LUNA} Start`, [ok(LUNA, `@${GEMINI} please check.`), ok(GEMINI, `I checked. @${LUNA} do you agree?`), ok(LUNA, `Agreed, @${GEMINI} and @all.`), ok(`${LUNA}-2`, 'Second luna agrees.')])
+    record('ais-name-each-other', await roomSeen(s, ask))
+    await s.edit([['card.update-content', { cardId: note, body: 'Boats leave at noon.' }]])
+    await world.settle()
+    record('context-after-an-edit', await context(s, ask))
+    await round(s, ask, `@${LUNA} and @${GEMINI}: now?`, [ok(LUNA, 'Luna says noon.'), ok(GEMINI, 'Gemini says noon.')])
+    record('after-the-edit', await roomSeen(s, ask))
+    await s.edit([['card.delete', { cardId: note }]])
+    await world.settle()
+    record('context-after-a-delete', await context(s, ask))
+    await world.close()
+    await s.open()
+    await s.show(ask)
+    await round(s, ask, '@all After the restart?', [ok(LUNA, 'Luna is back.'), ok(GEMINI, 'Gemini is back.'), ok(`${LUNA}-2`, 'Second luna is back.')])
+    record('after-a-restart', await roomSeen(s, ask))
+    await s.finish()
+    record('saved', s.saved())
+  },
+}, {
+  id: 'ai-room-card-speakers', area, seedRoot: key,
+  async run(world, record) {
+    const s = await scene(world)
+    await s.open()
+    const c = await s.cards({
+      secretA: { at: [0, 0], body: 'SECRET-A: the budget is nine.' }, secretB: { at: [0, 240], body: 'SECRET-B: the captain is ill.' },
+      skeptic: { at: [380, 0], body: 'Doubt every plan.' }, fan: { at: [380, 240], body: 'Love every plan.' },
+      group: { at: [0, 700], kind: 'group', groupTitle: 'Harbour' }, member: { at: [40, 780], body: 'SECRET-G: the harbour is shallow.' },
+      shared: { at: [380, 480], body: 'SHARED: boats leave at six.' }, ask: { at: [900, 200], kind: 'askAi' },
+    })
+    const wires = await s.wire([c.secretA, c.skeptic], [c.secretB, c.fan], [c.skeptic, c.ask], [c.fan, c.ask], [c.group, c.ask, { groupMode: 'compress' }], [c.shared, c.ask], [c.member, c.skeptic])
+    await title(s, c.skeptic, 'Skeptic')
+    await title(s, c.fan, 'Fan')
+    s.provider.chat(say('SUMMARY: shallow harbour.'), say('A first answer.'))
+    await s.asked(c.ask, 'Before the Cards speak')
+    await waitText(s, c.ask, 'A first answer.')
+    await s.idle(c.ask)
+    record('alone-with-a-summary', await roomSeen(s, c.ask))
+    await addCardAi(s, c.ask, 'Skeptic')
+    record('one-card-speaks', await roomSeen(s, c.ask))
+    await addCardAi(s, c.ask, 'Fan')
+    await round(s, c.ask, '@all What do you think?', [ok('Skeptic', 'I doubt it.'), ok('Fan', 'I love it.'), ok(LUNA, 'Six it is.')])
+    record('everyone', await roomSeen(s, c.ask))
+    record('context', await context(s, c.ask))
+    await round(s, c.ask, '@Skeptic and you?', [ok('Skeptic', 'Still doubtful.')])
+    record('one-card', await roomSeen(s, c.ask))
+    await s.edit([['connection.update-meaning', { connectionId: wires[4], groupMode: 'full' }]])
+    await world.settle()
+    await addCardAi(s, c.ask, 'Harbour')
+    await round(s, c.ask, '@Harbour and @Fan?', [ok('Harbour', 'Shallow here.'), ok('Fan', 'Still in love.')])
+    record('group-speaks', await roomSeen(s, c.ask))
+    await s.edit([['connection.delete', { connectionId: wires[3] }]])
+    await world.settle()
+    record('fan-unplugged', await roomSeen(s, c.ask))
+    await round(s, c.ask, '@all Still here?', [ok('Skeptic', 'Doubting on.'), ok('Harbour', 'Still shallow.'), ok(LUNA, 'Here.')])
+    record('without-the-fan', await roomSeen(s, c.ask))
+    await s.finish()
+    record('saved', s.saved())
+  },
+}, {
+  id: 'ai-room-while-running', area, seedRoot: key,
+  async run(world, record) {
+    const s = await scene(world)
+    await s.open()
+    const { judge, ask } = await s.cards({ judge: { at: [0, 0], body: 'Be strict.' }, ask: { at: [420, 0], kind: 'askAi' } })
+    await s.wire([judge, ask])
+    await title(s, judge, 'Critic')
+    await addAi(s, ask, 1)
+    await addCardAi(s, ask, 'Critic')
+    s.provider.chatFor(speaks(LUNA), say('Luna ', hold('luna'), 'done.'))
+    s.provider.chatFor(speaks(GEMINI), say('Gemini ', hold('gemini'), 'done.'))
+    s.provider.chatFor(speaks('Critic'), say('Critic done.'))
+    await s.ask(ask, '@all Go')
+    await waitText(s, ask, 'Luna', 'Gemini', 'Critic done.')
+    record('two-held', await roomSeen(s, ask))
+    s.provider.chatFor(speaks('Critic'), say('Critic again.'))
+    await s.ask(ask, '@Critic more')
+    await waitText(s, ask, 'Critic again.')
+    await s.ask(ask, `@${GEMINI} wait for me`)
+    await world.settle()
+    record('new-messages-while-running', await roomSeen(s, ask))
+    await title(s, judge, 'Referee')
+    await world.settle()
+    record('renamed', await roomSeen(s, ask))
+    await s.card(ask).getByRole('button', { name: /^Stop .+/ }).first().press('Enter')
+    await until(async () => await s.card(ask).getByRole('button', { name: /^Stop .+/ }).count() === 1, 'one AI to stop')
+    await world.settle()
+    record('one-stopped', await roomSeen(s, ask))
+    s.provider.chatFor(speaks(GEMINI), say('Gemini waited.'))
+    await s.provider.releaseAbandoned('gemini')
+    await waitText(s, ask, 'Gemini waited.')
+    s.provider.release('luna')
+    await s.idle(ask)
+    record('all-done', await roomSeen(s, ask))
+    s.provider.chatFor(speaks(GEMINI), say('Leaving ', hold('leave'), 'now.'))
+    await s.ask(ask, `@${GEMINI} stay`)
+    await s.provider.reached('leave')
+    await world.settle()
+    await removeAi(s, ask, /^Remove Gemini/i)
+    await world.settle()
+    record('removed-while-speaking', await roomSeen(s, ask))
+    await s.provider.releaseAbandoned('leave')
+    await s.idle(ask)
+    await s.ask(ask, `@${GEMINI} are you there?`)
+    await world.settle()
+    record('named-after-leaving', await roomSeen(s, ask))
+    for (let count = 0; count < 6; count++) await addAi(s, ask, count % 2)
+    await s.card(ask).getByRole('button', { name: 'Attach images or PDFs' }).press('Enter')
+    record('room-full', await s.linesOf(s.page.getByRole('menu')))
+    await s.page.keyboard.press('Escape')
+    record('eight-ais', await roomSeen(s, ask))
+    await s.finish()
+    record('saved', s.saved())
+  },
+}, {
+  id: 'ai-room-own-ai-removed', area, seedRoot: key,
+  async run(world, record) {
+    const s = await scene(world)
+    await s.open()
+    const { ask } = await s.cards({ ask: { at: [0, 0], kind: 'askAi' } })
+    await addAi(s, ask, 1)
+    await round(s, ask, '@all Hi', [ok(LUNA, 'Luna here.'), ok(GEMINI, 'Gemini here.')])
+    s.sent()
+    await removeAi(s, ask, /^Remove .*Luna/i)
+    await world.settle()
+    record('own-ai-removed', await roomSeen(s, ask))
+    s.provider.chat(say('Only me.'))
+    await s.asked(ask, 'Alone now')
+    record('one-left', await roomSeen(s, ask))
+    await addAi(s, ask, 0)
+    await round(s, ask, '@all Together again', [ok(GEMINI, 'Gemini again.'), ok(LUNA, 'Luna again.')])
+    record('back', await roomSeen(s, ask))
+    await s.finish()
+    record('saved', s.saved())
+  },
+}, {
+  id: 'ai-room-failures', area, seedRoot: key,
+  async run(world, record) {
+    const s = await scene(world)
+    await s.open()
+    const { ask } = await s.cards({ ask: { at: [0, 0], kind: 'askAi' } })
+    await addAi(s, ask, 1)
+    await addAi(s, ask, 0)
+    const second = `${LUNA}-2`
+    const mixed = [ok(LUNA, 'Luna is fine.'), [GEMINI, fail(500, 'boom'), BOOM], [second, { stream: [...say('Cut off ').stream.slice(0, 1), cut] }, BOOM]]
+    await round(s, ask, '@all Go', mixed)
+    record('one-good-one-error-one-cut', await roomSeen(s, ask))
+    await round(s, ask, '@all Again', [ok(LUNA, 'Luna again.'), ok(GEMINI, 'Gemini recovered.'), ok(second, 'Second recovered.')])
+    record('follow-up', await roomSeen(s, ask))
+    await round(s, ask, '@all Everyone fails', [LUNA, GEMINI, second].map((name) => [name, fail(500, 'boom'), BOOM]))
+    record('everyone-fails', await roomSeen(s, ask))
+    await round(s, ask, undefined, mixed, () => s.card(ask).getByRole('button', { name: 'Rerun' }).press('Enter'))
+    record('rerun', await roomSeen(s, ask))
+    s.sent()
+    for (const name of [LUNA, GEMINI, second]) s.provider.chatFor(speaks(name), say(`${name} was `, hold(name), 'cut.'))
+    await s.ask(ask, '@all Quit now')
+    for (const name of [LUNA, GEMINI, second]) await s.provider.reached(name)
+    await world.settle()
+    await world.close()
+    for (const name of [LUNA, GEMINI, second]) s.provider.release(name)
+    s.sent()
+    await s.open()
+    await s.show(ask)
+    await world.settle()
+    record('reopened-after-a-quit', await roomSeen(s, ask))
+    await s.finish()
+    record('saved', s.saved())
+  },
+}]

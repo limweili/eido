@@ -1,0 +1,28 @@
+import type { AiProvider } from '../brain/aiProviderTypes'
+import { reasoningEffortsFor, type ReasoningEffort } from '../graph/types'
+import { words } from '../shared/words'
+import type { SegmentedOption } from './primitives'
+
+const REASONING_LABELS: Readonly<Record<ReasoningEffort, string>> = {
+  none: words.reasoningNone,
+  minimal: words.reasoningMinimal,
+  low: words.reasoningLow,
+  medium: words.reasoningMedium,
+  high: words.reasoningHigh,
+  xhigh: words.reasoningXHigh,
+}
+
+export function reasoningOptionsFor(
+  provider: AiProvider,
+  model?: string,
+  compact = false,
+): SegmentedOption<ReasoningEffort>[] {
+  return reasoningEffortsFor(provider, model).map((value) => {
+    let label =
+      provider === 'antigravity' && value === 'xhigh'
+        ? words.reasoningDeep
+        : REASONING_LABELS[value]
+    if (compact && value === 'medium') label = 'Med'
+    return { value, label }
+  })
+}

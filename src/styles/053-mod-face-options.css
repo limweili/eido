@@ -1,0 +1,285 @@
+.mod-face--select .i-seg {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  align-items: stretch;
+  border-radius: 999px;
+  background: var(--e-surface-recessed);
+  touch-action: none;
+}
+
+.mod-face--select :is(.i-seg-cell, .i-stack-row) {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  line-height: 1;
+  border: 0;
+  background: transparent;
+  color: var(--e-ink-soft);
+  cursor: pointer;
+  transition:
+    background-color var(--e-t-fast) var(--e-ease-out),
+    color var(--e-t-fast) var(--e-ease-out);
+}
+
+.mod-face--select .i-seg-slot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.mod-face--select .i-seg-cell {
+  width: 100%;
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 0 var(--e-sp-1);
+  border-radius: 0;
+}
+
+.mod-face--select .i-seg-slot:first-child .i-seg-cell {
+  border-radius: 999px 0 0 999px;
+}
+
+.mod-face--select .i-seg-slot:last-child .i-seg-cell {
+  border-radius: 0 999px 999px 0;
+}
+
+.mod-face--select .i-seg-slot + .i-seg-slot .i-seg-cell {
+  border-left: 1px solid var(--e-line);
+}
+
+.mod-face--select .i-seg--grid {
+  display: grid;
+  height: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: var(--e-r-card);
+}
+
+.mod-face--select .i-seg--grid .i-seg-cell {
+  min-height: 32px;
+}
+
+.mod-face--select .i-seg--grid .i-seg-slot:nth-child(1) .i-seg-cell {
+  border-radius: var(--e-r-card) 0 0 0;
+}
+
+.mod-face--select .i-seg--grid .i-seg-slot:nth-child(2) .i-seg-cell {
+  border-radius: 0 var(--e-r-card) 0 0;
+}
+
+.mod-face--select .i-seg--grid .i-seg-slot:nth-child(3) .i-seg-cell {
+  border-radius: 0 0 0 var(--e-r-card);
+}
+
+.mod-face--select .i-seg--grid .i-seg-slot:nth-child(4) .i-seg-cell {
+  border-radius: 0 0 var(--e-r-card) 0;
+}
+
+.mod-face--select .i-seg--grid .i-seg-slot:nth-child(odd) .i-seg-cell {
+  border-left: 0;
+}
+
+.mod-face--select .i-seg--grid .i-seg-slot:nth-child(n + 3) .i-seg-cell {
+  border-top: 1px solid var(--e-line);
+}
+
+.mod-face--select .i-stack {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-direction: column;
+  gap: var(--e-sp-1);
+  touch-action: none;
+}
+
+.mod-face--select .i-stack-slot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.mod-face--select .i-stack-row {
+  width: 100%;
+  height: var(--e-sp-5);
+  padding: 0 var(--e-sp-3);
+  border-radius: 999px;
+  background: var(--e-surface-recessed);
+  text-align: left;
+}
+
+.mod-face--select :is(.i-seg-cell, .i-stack-row):hover {
+  background: color-mix(in srgb, var(--e-ink) 6%, var(--e-surface-recessed));
+  color: var(--e-ink);
+}
+
+.mod-face--select :is(.i-seg-cell, .i-stack-row).is-picked {
+  background: var(--e-mod-face-accent, var(--e-mod));
+  color: var(--e-mod-face-on-accent, var(--e-on-solid));
+}
+
+.mod-face--select :is(.i-seg-cell, .i-stack-row):focus-visible {
+  z-index: 1;
+  outline: 1px solid var(--e-go);
+  outline-offset: 2px;
+}
+
+.mod-face--select :is(.i-seg-cell, .i-stack-row) .opt-name {
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mod-face--select :is(.i-seg-slot, .i-stack-slot) .row-x {
+  right: 0;
+  border-color: var(--e-line);
+  background: var(--e-surface-card);
+  transform: none;
+}
+
+.mod-face--select .i-seg-slot .row-x {
+  top: -7px;
+}
+
+.mod-face--select .i-stack-slot .row-x {
+  top: -6px;
+}
+
+.mod-face--select :is(.i-seg-slot, .i-stack-slot) .row-x:hover {
+  border-color: var(--e-line-strong);
+  background: var(--e-surface-floating);
+  color: var(--e-ink);
+}
+
+.mod-face--select :is(.i-seg-slot, .i-stack-slot) .row-x:focus-visible {
+  border-color: var(--e-go);
+  background: var(--e-surface-floating);
+}
+
+.mod-face--select :is(.i-seg-slot, .i-stack-slot):is(:hover, :focus-within) .row-x {
+  opacity: 1;
+}
+
+.mod-face--order .i-order {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  gap: var(--e-sp-2);
+  padding: var(--e-sp-2);
+  overflow: hidden;
+  border-radius: var(--e-r-card);
+  background: var(--e-surface-recessed);
+}
+
+.mod-face--order .i-order-nums {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--e-sp-2);
+}
+
+.mod-face--order .i-order-num {
+  display: flex;
+  height: var(--e-sp-5);
+  align-items: center;
+  color: var(--e-ink-soft);
+}
+
+.mod-face--order .i-order-list {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--e-sp-2);
+  touch-action: none;
+}
+
+.mod-face--order .i-order-token {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--e-sp-5);
+  align-items: center;
+  gap: var(--e-sp-2);
+  padding: 0 var(--e-sp-3);
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--e-mod-face-accent, var(--e-mod)) 30%,
+    var(--e-surface-recessed)
+  );
+  color: var(--e-ink);
+  cursor: grab;
+  transform: translateY(calc(var(--e-mod-face-order-shift, 0) * 100%));
+  transition: transform var(--e-t-move) var(--e-ease-settle);
+  user-select: none;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.mod-face--order .i-order-token.is-top {
+  background: var(--e-mod-face-accent, var(--e-mod));
+  color: var(--e-mod-face-on-accent, var(--e-on-solid));
+}
+
+.mod-face--order .i-order-token.is-lift {
+  z-index: var(--e-z-canvas-chrome);
+  box-shadow: var(--e-shadow-lift);
+  cursor: grabbing;
+  transition: none;
+}
+
+.mod-face--order .i-order-token:focus-visible {
+  outline: 1px solid var(--e-go);
+  outline-offset: 2px;
+}
+
+.mod-face--order .i-order-token .tk-name {
+  min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+  text-overflow: ellipsis;
+}
+
+.mod-face--order .i-order-token:has(.row-x) .tk-name {
+  padding-right: var(--e-sp-4);
+}
+
+.mod-face--order .i-order-token .tk-name[contenteditable='plaintext-only'] {
+  cursor: text;
+  user-select: text;
+}
+
+.mod-face--order .i-order-token .row-x {
+  right: var(--e-sp-1);
+}
+
+.mod-face--order .i-order-token.is-top .row-x {
+  color: inherit;
+}
+
+.mod-face--order .i-order-token .row-x:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.mod-face--order .i-order-token.is-top .row-x:hover {
+  color: inherit;
+}
+
+.mod-face--order .i-order-token:is(:hover, :focus-within) .row-x {
+  opacity: 1;
+}
+
+.mod-face-host[aria-disabled='true'] :is(
+  .mod-face--select .i-seg-cell,
+  .mod-face--select .i-stack-row,
+  .mod-face--order .i-order-token
+) {
+  cursor: inherit;
+}

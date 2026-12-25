@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.electron.json",
+  "compilerOptions": {
+    "allowJs": true
+  },
+  "include": [
+    "src/electron-api.d.ts",
+    "playwright.interaction.config.ts",
+    "playwright.performance.config.ts",
+    "playwright.production.config.ts",
+    "playwright.production.teardown.ts",
+    "scripts/vite/storagePlugin.ts",
+    "test/cursorStyles.test.ts",
+    "vite.config.ts"
+  ]
+}

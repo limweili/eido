@@ -1,0 +1,103 @@
+.update-notice {
+  position: fixed;
+  left: var(--e-sp-3);
+  bottom: var(--e-sp-3);
+  z-index: var(--e-z-panel);
+  display: flex;
+  flex-direction: column;
+  gap: var(--e-sp-2);
+  width: min(var(--e-update-notice-width), calc(100vw - 2 * var(--e-sp-3)));
+  padding: var(--e-sp-4);
+  border: 1px solid var(--e-line-strong);
+  border-radius: var(--e-r-card);
+  background: var(--e-surface-floating);
+  box-shadow: var(--e-shadow-lift);
+  color: var(--e-ink);
+}
+
+.update-notice__line {
+  margin: 0;
+}
+
+.update-notice__state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--e-sp-2);
+}
+
+.update-notice__state .e-state-word {
+  margin-left: 0;
+}
+
+.update-notice__size {
+  color: var(--e-ink-soft);
+}
+
+.update-notice__actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--e-sp-3);
+  margin-top: var(--e-sp-1);
+}
+
+.update-notice__later {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: var(--e-sp-5);
+  padding: 0 var(--e-sp-1);
+  margin: 0 calc(-1 * var(--e-sp-1));
+  border: 0;
+  background: transparent;
+  color: var(--e-go-ink);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.update-notice__later:hover {
+  color: color-mix(in srgb, var(--e-go-ink) 80%, var(--e-ink));
+}
+
+.update-notice__later:active {
+  transform: scale(var(--e-scale-press));
+}
+
+.update-halt {
+  position: fixed;
+  inset: 0;
+  z-index: var(--e-z-modal);
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--e-sp-5);
+  outline: none;
+  background: var(--e-surface-panel);
+  color: var(--e-ink);
+}
+
+.update-halt__content {
+  max-width: 40ch;
+  text-align: center;
+}
+
+.update-halt__title {
+  margin: 0 0 var(--e-sp-2);
+  color: var(--e-ink);
+}
+
+.update-halt__hint {
+  margin: 0 0 var(--e-sp-5);
+}
+
+.update-halt__unsent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--e-sp-2);
+  margin: 0 0 var(--e-sp-5);
+  text-align: left;
+}

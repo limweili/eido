@@ -1,0 +1,151 @@
+import { enablePatches, setAutoFreeze, produceWithPatches, applyPatches, castDraft, current, isDraft, type Patch } from 'immer'
+import { newId } from '../shared/ids'
+import type { HistoryEntry } from './history'
+import type {
+  Card,
+  CompactionSummary,
+  Connection,
+  Highlight,
+  HighlightTag,
+  IntentLogEvent,
+  IntentLogEventDraft,
+  Output,
+  RunRecord,
+} from './types'
+
+enablePatches()
+setAutoFreeze(false)
+
+export const UNDO_RING_LIMIT = 100
+
+export type BoardCommitState = {
+  cards: Card[]
+  connections: Connection[]
+  outputs: Output[]
+  runs: RunRecord[]
+  highlights: Highlight[]
+  highlightTags: HighlightTag[]
+  compactionSummaries: CompactionSummary[]
+}
+
+export type CommitResult = { commitId: string | null; changed: boolean }
+
+export type PatchUndoEntry = {
+  kind: 'patches'
+  id: string
+  commitId: string
+  label: string
+  createdAt: string
+  inversePatches: Patch[]
+  forwardPatches: Patch[]
+}
+
+export type UndoEntry = HistoryEntry | PatchUndoEntry
+
+export function isPatchUndoEntry(entry: UndoEntry): entry is PatchUndoEntry {
+  return 'kind' in entry && entry.kind === 'patches'
+}
+
+export function captureCommitPatches<T extends object>(
+  base: T,
+  updater: (draft: T) => void,
+): { next: T; forwardPatches: Patch[]; inversePatches: Patch[] } {
+  const [next, forwardPatches, inversePatches] = produceWithPatches(base, updater)
+  return { next, forwardPatches, inversePatches }
+}
+
+export function applyRingPatches<T extends object>(base: T, patches: Patch[]): T {
+  return applyPatches(base, patches)
+}
+
+const ACTOR_ID_KEY = 'eido-v3-actor-id'
+let sessionActorId: string | null = null
+
+export function getActorId(): string {
+  if (sessionActorId) return sessionActorId
+  try {
+    const existing = localStorage.getItem(ACTOR_ID_KEY)
+    if (existing) {
+      sessionActorId = existing
+      return existing
+    }
+    const fresh = newId('actor')
+    localStorage.setItem(ACTOR_ID_KEY, fresh)
+    sessionActorId = fresh
+    return fresh
+  } catch {
+    sessionActorId = newId('actor')
+    return sessionActorId
+  }
+}
+
+export type EventStampContext = {
+  commitId: string
+  actorId: string
+  clientTxnId: string
+  at: string
+  ideaId?: string
+  retainedEvents: IntentLogEvent[]
+}
+
+export function stampIntentEvents(
+  drafts: IntentLogEventDraft[],
+  ctx: EventStampContext,
+): IntentLogEvent[] {
+  const baseSeq = ctx.retainedEvents.reduce(
+    (maximum, event) =>
+      typeof event.seq === 'number' && Number.isFinite(event.seq) ? Math.max(maximum, event.seq) : maximum,
+    0,
+  )
+  return drafts.map(
+    (draft, index) =>
+      ({
+        ...draft,
+        id: newId('evt'),
+        at: ctx.at,
+        ...(ctx.ideaId ? { ideaId: ctx.ideaId } : {}),
+        commitId: ctx.commitId,
+        actorId: ctx.actorId,
+        clientTxnId: ctx.clientTxnId,
+        seq: baseSeq + index + 1,
+      }) as IntentLogEvent,
+  )
+}
+
+export function readDraftArray<T>(items: T[]): readonly T[] {
+  return isDraft(items) ? current<T[]>(castDraft(items)) : items
+}
+
+export function findDraftItem<T>(items: T[], matches: (item: T) => unknown): T | undefined {
+  const index = readDraftArray(items).findIndex(matches)
+  return index === -1 ? undefined : items[index]
+}
+
+export function assignStructuralCardChanges(draftCards: Card[], nextCards: Card[]): void {
+  if (draftCards.length !== nextCards.length) {
+    throw new Error('assignStructuralCardChanges expects an id-aligned next array (no adds/removes)')
+  }
+  const before = readDraftArray(draftCards)
+  for (let i = 0; i < before.length; i += 1) {
+    if (before[i] === nextCards[i]) continue
+    const current = draftCards[i]
+    const next = nextCards[i]
+    if (current.id !== next.id) {
+      throw new Error('assignStructuralCardChanges expects an id-aligned next array (no reorders)')
+    }
+    if (current.position.x !== next.position.x || current.position.y !== next.position.y) {
+      current.position = { x: next.position.x, y: next.position.y }
+    }
+    const sizeChanged =
+      current.size !== next.size &&
+      (current.size?.width !== next.size?.width || current.size?.height !== next.size?.height)
+    if (sizeChanged) {
+      if (next.size) current.size = { width: next.size.width, height: next.size.height }
+      else delete current.size
+    }
+    if (current.groupId !== next.groupId) {
+      if (next.groupId === undefined) delete current.groupId
+      else current.groupId = next.groupId
+    }
+  }
+}

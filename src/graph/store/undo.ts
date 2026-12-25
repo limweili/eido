@@ -1,0 +1,247 @@
+import { ASK_V3_META_KEY, readAskV3State, writeAskV3Meta } from '../../brain/askMode'
+import {
+  CARD_AI_PROVIDER_SETTING,
+  CARD_CLI_REASONING_SETTING,
+  CARD_CLI_WORKSPACE_SETTING,
+} from '../../brain/cardAiSettings'
+import { RESEARCH_JOB_SETTING, researchJobOf } from '../../brain/researchJobMeta'
+import {
+  clearSetting,
+  readSetting,
+  withCardEnvelope,
+  writeSetting,
+} from '../../persistence/settingsEnvelope'
+import { newId } from '../../shared/ids'
+import type { Card, IntentLogEventDraft } from '../types'
+import {
+  UNDO_RING_LIMIT,
+  applyRingPatches,
+  isPatchUndoEntry,
+  type BoardCommitState,
+  type PatchUndoEntry,
+} from '../commitFunnel'
+import {
+  applyHistoryAction,
+  cardUpdateAction,
+  structuralEventDrafts,
+  prepareActionForApply,
+  type CardHistoryKind,
+} from '../history'
+import type { GraphState } from '../store'
+import type { Selection, SetGraph, GetGraph, GraphCore } from './types'
+import type { BoardCommits } from './boardCommits'
+import type { BoardSaving } from './boardSaving'
+import { stageKnownOriginsIntroducedBetween } from './profileSession'
+
+export type UndoActions = {
+  undo: () => void
+  redo: () => void
+  recordCardStructuralChange: (
+    label: CardHistoryKind,
+    beforeCards: Card[],
+    afterCards: Card[],
+  ) => void
+}
+
+export function createUndoActions(
+  set: SetGraph,
+  get: GetGraph,
+  {
+    profileMutationAdmitted,
+    persist,
+    boardCommitState,
+    boardChangePatch,
+    boardChangeFor,
+    stampForCommit,
+    appendStampedEvents,
+    writeBoardState,
+    adoptStructurallyChangedAgentCards,
+    currentHistoryBoard,
+    commitInteractionSummary,
+  }: BoardSaving & BoardCommits & Pick<GraphCore, 'persist' | 'appendStampedEvents'>,
+): UndoActions {
+  const preserveLiveCardSettings = (
+    baseCards: readonly Card[],
+    nextCards: readonly Card[],
+  ): Card[] => {
+    let baseById: Map<string, Card> | undefined
+    return nextCards.map((card, index) => {
+      let live: Card | undefined = baseCards[index]
+      if (!live && !baseById) return card
+      if (live?.id !== card.id) {
+        baseById ??= new Map(baseCards.map((item) => [item.id, item]))
+        live = baseById.get(card.id)
+      }
+      if (!live || live === card) return card
+      const provider = readSetting(live, CARD_AI_PROVIDER_SETTING)
+      if (provider && (provider !== readSetting(card, CARD_AI_PROVIDER_SETTING) || live.model !== card.model)) {
+        card = withCardEnvelope(
+          { ...card, model: live.model },
+          writeSetting(card, CARD_AI_PROVIDER_SETTING, provider),
+        )
+      }
+      if (card.kind === 'askAi' && card.meta?.[ASK_V3_META_KEY]) {
+        const room = readAskV3State(card.meta)
+        const seats = readAskV3State(live.meta).standaloneParticipants
+        const standaloneParticipants = room.standaloneParticipants.map(seat => {
+          if (seat.provider || seat.id === 'default') return seat
+          const pinned = seats.find(p => p.id === seat.id && p.model === seat.model)?.provider
+          return pinned ? { ...seat, provider: pinned } : seat
+        })
+        if (standaloneParticipants.some((p, i) => p !== room.standaloneParticipants[i])) {
+          card = { ...card, meta: writeAskV3Meta(card.meta, { ...room, standaloneParticipants }) }
+        }
+      }
+      for (const setting of [CARD_CLI_WORKSPACE_SETTING, CARD_CLI_REASONING_SETTING]) {
+        const value = readSetting(live, setting)
+        if (value !== readSetting(card, setting)) card = withCardEnvelope(card, writeSetting(card, setting, value))
+      }
+      const liveJob = researchJobOf(live)
+      const nextJob = researchJobOf(card)
+      if (liveJob?.id === nextJob?.id && liveJob?.submittedAt === nextJob?.submittedAt) return card
+      return withCardEnvelope(
+        card,
+        liveJob === null
+          ? clearSetting(card, RESEARCH_JOB_SETTING)
+          : writeSetting(card, RESEARCH_JOB_SETTING, liveJob),
+      )
+    })
+  }
+
+  const selectionAfterReplay = (
+    s: Pick<GraphState, 'selection' | 'selectedCardIds'>,
+    next: Pick<BoardCommitState, 'cards' | 'connections'>,
+  ): Pick<GraphState, 'selection' | 'selectedCardIds'> => {
+    const selected = s.selection
+    const live = s.selectedCardIds.length || selected?.kind === 'card'
+      ? new Set(next.cards.map(card => card.id))
+      : null
+    const ids = live ? s.selectedCardIds.filter(id => live.has(id)) : s.selectedCardIds
+    const selection: Selection = selected?.kind === 'card'
+      ? (live?.has(selected.id) ? selected : null)
+      : selected?.kind === 'connection'
+        ? (next.connections.some(c => c.id === selected.id) ? selected : null)
+        : null
+    return {
+      selection,
+      selectedCardIds: ids.length === s.selectedCardIds.length ? s.selectedCardIds : ids,
+    }
+  }
+
+  const replayRingEntry = (
+    entry: PatchUndoEntry,
+    direction: 'undo' | 'redo',
+    events: IntentLogEventDraft[],
+  ) => {
+    if (!profileMutationAdmitted()) return
+    const patches = direction === 'undo' ? entry.inversePatches : entry.forwardPatches
+    const base = boardCommitState()
+    const replayed = applyRingPatches(base, patches)
+    const next: BoardCommitState = {
+      ...replayed,
+      cards: preserveLiveCardSettings(base.cards, replayed.cards),
+    }
+    stageKnownOriginsIntroducedBetween(base.cards, next.cards)
+    const stamped = events.length
+      ? stampForCommit(events, newId('commit'), new Date().toISOString())
+      : []
+    const emission = boardChangeFor(direction, base, next, patches, {
+      targetCommitId: entry.commitId,
+      label: entry.label,
+    })
+    set((s) => ({
+      ...next,
+      ...appendStampedEvents(s, stamped),
+      ...boardChangePatch(s, emission),
+      ...(direction === 'undo'
+        ? {
+            undoStack: s.undoStack.slice(0, -1),
+            redoStack: [...s.redoStack, entry].slice(-UNDO_RING_LIMIT),
+          }
+        : {
+            undoStack: [...s.undoStack, entry].slice(-UNDO_RING_LIMIT),
+            redoStack: s.redoStack.slice(0, -1),
+          }),
+      ...selectionAfterReplay(s, next),
+      connectionEditorId: null,
+    }))
+    persist()
+  }
+
+  return {
+    undo: () => {
+      if (!profileMutationAdmitted()) return
+      const entry = get().undoStack[get().undoStack.length - 1]
+      if (!entry) return
+      if (isPatchUndoEntry(entry)) {
+        replayRingEntry(entry, 'undo', [])
+        return
+      }
+      const prepared = prepareActionForApply(currentHistoryBoard(), entry.action, 'backward')
+      const preparedEntry = { ...entry, action: prepared }
+      const nextBoard = applyHistoryAction(currentHistoryBoard(), prepared, 'backward')
+      const preservedCards = preserveLiveCardSettings(get().cards, nextBoard.cards)
+      stageKnownOriginsIntroducedBetween(get().cards, preservedCards)
+      writeBoardState(
+        (draft) => {
+          draft.cards = preservedCards
+          draft.connections = nextBoard.connections
+          draft.outputs = nextBoard.outputs
+        },
+        {
+          boardChange: {
+            source: 'undo',
+            targetCommitId: entry.commitId,
+            label: 'label' in entry.action ? entry.action.label : undefined,
+          },
+        },
+      )
+      set((s) => ({
+        undoStack: s.undoStack.slice(0, -1),
+        redoStack: [...s.redoStack, preparedEntry].slice(-UNDO_RING_LIMIT),
+        ...selectionAfterReplay(s, { cards: preservedCards, connections: nextBoard.connections }),
+      }))
+    },
+
+    redo: () => {
+      if (!profileMutationAdmitted()) return
+      const entry = get().redoStack[get().redoStack.length - 1]
+      if (!entry) return
+      if (isPatchUndoEntry(entry)) {
+        replayRingEntry(entry, 'redo', [])
+        return
+      }
+      const prepared = prepareActionForApply(currentHistoryBoard(), entry.action, 'forward')
+      const preparedEntry = { ...entry, action: prepared }
+      const nextBoard = applyHistoryAction(currentHistoryBoard(), prepared, 'forward')
+      const preservedCards = preserveLiveCardSettings(get().cards, nextBoard.cards)
+      stageKnownOriginsIntroducedBetween(get().cards, preservedCards)
+      writeBoardState(
+        (draft) => {
+          draft.cards = preservedCards
+          draft.connections = nextBoard.connections
+          draft.outputs = nextBoard.outputs
+        },
+        {
+          boardChange: {
+            source: 'redo',
+            targetCommitId: entry.commitId,
+            label: 'label' in entry.action ? entry.action.label : undefined,
+          },
+        },
+      )
+      set((s) => ({
+        undoStack: [...s.undoStack, preparedEntry].slice(-UNDO_RING_LIMIT),
+        redoStack: s.redoStack.slice(0, -1),
+        ...selectionAfterReplay(s, { cards: preservedCards, connections: nextBoard.connections }),
+      }))
+    },
+
+    recordCardStructuralChange: (label, beforeCards, afterCards) => {
+      const action = cardUpdateAction(label, beforeCards, afterCards)
+      if (!action || action.type !== 'cardsUpdated') return
+      adoptStructurallyChangedAgentCards(action)
+      commitInteractionSummary(action, structuralEventDrafts(action.patches), 'routine-quiet')
+    },
+  }
+}

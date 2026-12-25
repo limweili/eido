@@ -1,0 +1,7 @@
+.ask-files { display: flex; gap: var(--e-sp-2); align-items: center; padding: var(--e-sp-2) var(--e-sp-3) 0; overflow-x: auto; }
+.ask-files [role="alert"] { min-width: 10ch; overflow-wrap: anywhere; color: var(--e-avoid-ink); }
+.ask-file { display: flex; align-items: center; gap: var(--e-sp-1); flex: none; max-width: 78%; }
+.ask-file img { max-width: 76px; height: 44px; object-fit: contain; border-radius: var(--e-r-inner); }
+.ask-file span, .ask-sent-files { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-file span { font: var(--e-fs-label)/1.4 var(--e-sans); }
+.ask-sent-files { max-width: 100%; padding-inline: var(--e-sp-2); }

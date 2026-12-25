@@ -1,0 +1,244 @@
+import { contractFor } from '../graph/contextContracts'
+import { graphIndexForBoard, type BoardGraphIndex } from '../graph/graphIndex'
+import type { Card, CardKind, Connection, ConnectionGroupMode, FollowUpInput, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
+import { isV2ModCard } from '../mods/card'
+import { readModContext } from '../mods/prompt'
+import { FOLLOW_UP_INPUT_LIMITS } from '../shared/followUpInputLimits'
+import { noteLinkPreviews } from '../shared/linkPreview'
+import { stableContentHash } from '../shared/stableHash'
+import {
+  ALREADY_EXPLORED_FRAMING, BUILD_ON_FRAMING, INFLUENCES_FRAMING,
+  contextEntryBullet, contextEntryForCard, contextLabel, type ContextEntry,
+} from './compiler'
+import { renderModBlockEntry } from './modBlock'
+import { completedDiscussion } from './followUpDelivery'
+import { createSourceContextSnapshot } from './sourceContext'
+
+export type FollowUpInputState = 'available' | 'changed' | 'summarized' | 'already-included' | 'empty' | 'too-large'
+export type FollowUpInputCandidate = Readonly<{
+  sourceId: string
+  title: string
+  kind: CardKind
+  preview: string
+  state: FollowUpInputState
+  suggested: boolean
+  role: 'direct' | 'light' | 'avoid' | 'mod'
+  versionNumber?: number
+  assetCount: number
+}>
+export type MaterializedFollowUpInput =
+  | Readonly<{ ok: true; input: FollowUpInput }>
+  | Readonly<{ ok: false; reason: 'missing-version' | 'missing-card' | 'self-reference' | 'empty' | 'too-large' | 'already-included' }>
+
+type InputContext = {
+  board: SavedBoard
+  graph: BoardGraphIndex
+  version: OutputVersion
+  run: RunRecord
+  resultId: string
+  connections: Map<string, Connection>
+  previous: Map<string, FollowUpInput>
+}
+type Inspection = { candidate: FollowUpInputCandidate; input: FollowUpInput }
+
+export function listFollowUpInputCandidates(
+  board: SavedBoard, versionId: string, pending: readonly FollowUpInput[] = [],
+): FollowUpInputCandidate[] {
+  const context = inputContext(board, versionId, pending)
+  if (!context) return []
+  return board.cards.flatMap((card) => {
+    const inspection = inspect(context, card)
+    return inspection ? [inspection.candidate] : []
+  })
+}
+
+export function suggestFollowUpInputs(
+  board: SavedBoard, versionId: string, pending: readonly FollowUpInput[] = [],
+): FollowUpInputCandidate[] {
+  const context = inputContext(board, versionId, pending)
+  if (!context) return []
+  const sourceIds = new Set([
+    ...context.connections.keys(),
+    ...(context.version.sourceContext?.sources.map((source) => source.cardId)
+      ?? [...context.run.usedCardIds, ...context.run.modIds]),
+    ...context.previous.keys(),
+  ])
+  return [...sourceIds].flatMap((sourceId) => {
+    const card = context.graph.cardById(sourceId)
+    const candidate = card && inspect(context, card)?.candidate
+    return candidate?.suggested && ['available', 'changed', 'summarized'].includes(candidate.state)
+      ? [candidate] : []
+  })
+}
+
+export function materializeFollowUpInput(
+  board: SavedBoard, versionId: string, sourceId: string,
+  options: Readonly<{ pending?: readonly FollowUpInput[]; resend?: boolean }> = {},
+): MaterializedFollowUpInput {
+  const context = inputContext(board, versionId, options.pending ?? [])
+  if (!context) return { ok: false, reason: 'missing-version' }
+  const card = context.graph.cardById(sourceId)
+  if (!card) return { ok: false, reason: 'missing-card' }
+  if (selfReference(context, card)) return { ok: false, reason: 'self-reference' }
+  const inspection = inspect(context, card)
+  if (!inspection || inspection.candidate.state === 'empty') return { ok: false, reason: 'empty' }
+  if (inspection.candidate.state === 'too-large'
+    || ((options.pending?.length ?? 0) >= FOLLOW_UP_INPUT_LIMITS.maxInputs
+      && !options.pending?.some((input) => input.sourceId === sourceId))) {
+    return { ok: false, reason: 'too-large' }
+  }
+  const stagedAssetChars = (options.pending ?? []).filter((input) => input.sourceId !== sourceId)
+    .reduce((sum, input) => sum + (input.assets ?? []).reduce((size, asset) => size + asset.dataUrl.length, 0), 0)
+  const addedAssetChars = (inspection.input.assets ?? []).reduce((size, asset) => size + asset.dataUrl.length, 0)
+  if (stagedAssetChars + addedAssetChars > FOLLOW_UP_INPUT_LIMITS.maxTotalAssetDataUrlLength) {
+    return { ok: false, reason: 'too-large' }
+  }
+  if (inspection.candidate.state === 'already-included' && !options.resend) {
+    return { ok: false, reason: 'already-included' }
+  }
+  return { ok: true, input: { ...inspection.input,
+    ...(inspection.input.assets ? { assets: inspection.input.assets.map((asset) => ({ ...asset })) } : {}),
+  } }
+}
+
+function inputContext(board: SavedBoard, versionId: string, pending: readonly FollowUpInput[]): InputContext | undefined {
+  const graph = graphIndexForBoard(board)
+  const located = graph.versionById(versionId)
+  const run = located && graph.runById(located.version.fromRunId)
+  if (!located || !run) return undefined
+  const connections = new Map<string, Connection>()
+  for (const id of run.usedConnectionIds) {
+    const connection = graph.connectionById(id)
+    if (connection) connections.set(connection.from.cardId, connection)
+  }
+  for (const targetId of [run.askAiCardId, located.output.resultCardId]) {
+    for (const connection of graph.incomingConnections(targetId)) connections.set(connection.from.cardId, connection)
+  }
+  const previous = new Map<string, FollowUpInput>()
+  for (const message of completedDiscussion(located.version.followUpThread?.messages ?? [])) {
+    if (message.role !== 'user') continue
+    for (const input of message.inputs ?? []) previous.set(input.sourceId, input)
+  }
+  for (const input of pending) previous.set(input.sourceId, input)
+  return { board, graph, version: located.version, run, resultId: located.output.resultCardId, connections, previous }
+}
+
+function selfReference(context: InputContext, card: Card): boolean {
+  return card.id === context.resultId || (card.kind === 'group'
+    && context.graph.membersOf(card.id).some((member) => member.id === context.resultId))
+}
+
+function inspect(context: InputContext, card: Card): Inspection | undefined {
+  if (selfReference(context, card) || contractFor(card.kind).contributes === 'nothing') return undefined
+  const connection = context.connections.get(card.id)
+  const role = card.kind === 'mod' ? 'mod' : connection?.polarity === 'pushesAgainst' ? 'avoid'
+    : connection?.strength === 'weak' ? 'light' : 'direct'
+  const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
+  const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
+  const { entry, sourceVersion, body, links, assets, title, text, fingerprint, sourceHash, tooLarge } =
+    projectCard(context, card, connection, groupMode, role)
+  const prior = context.previous.get(card.id)
+  const originallySelected = context.run.askAiCardId === card.id
+    || context.run.usedCardIds.includes(card.id) || context.run.modIds.includes(card.id)
+  const originallyDropped = context.run.contextBudget?.droppedCardIds.includes(card.id) === true
+  const originallySummarized = context.run.contextBudget?.compactedCardIds.includes(card.id) === true
+  const sawOriginal = originallySelected && !originallyDropped
+  const originalMatches = sawOriginal && (original ? original.hash === sourceHash : assets.length === 0)
+  const originalFull = originalMatches && links.length === 0
+    && originalContains(context.run, card, entry, body, role)
+  const state: FollowUpInputState = !body.trim() && assets.length === 0 && links.length === 0 ? 'empty'
+    : tooLarge ? 'too-large'
+      : prior ? prior.fingerprint === fingerprint ? 'already-included' : 'changed'
+        : originalFull ? 'already-included' : sawOriginal && originallySummarized ? 'summarized'
+          : sawOriginal ? 'changed' : 'available'
+  const replaces = prior?.fingerprint ?? (sawOriginal ? original?.hash : undefined)
+  return {
+    candidate: {
+      sourceId: card.id, title, kind: card.kind, preview: [body, ...links].filter(Boolean).join('\n\n').slice(0, 220),
+      state, suggested: context.connections.has(card.id) || Boolean(prior) || sawOriginal,
+      role, ...(sourceVersion ? { versionNumber: sourceVersion.number } : {}), assetCount: assets.length,
+    },
+    input: { sourceId: card.id, title, text, fingerprint,
+      ...(replaces ? { replaces } : {}), ...(assets.length ? { assets } : {}) },
+  }
+}
+
+type Projection = ReturnType<typeof buildProjection>
+const projectionCache = new WeakMap<Card, {
+  connection: Connection | undefined
+  groupMode: ConnectionGroupMode | undefined
+  version: OutputVersion | undefined
+  projection: Projection
+}>()
+
+function projectCard(context: InputContext, card: Card, connection: Connection | undefined,
+  groupMode: ConnectionGroupMode | undefined, role: FollowUpInputCandidate['role']): Projection {
+  const version = card.kind === 'result' || groupMode === 'compress'
+    ? context.graph.chosenVersionForResultCard(card.id) : undefined
+  if (card.kind === 'group') return buildProjection(context, card, connection, groupMode, role)
+  const cached = projectionCache.get(card)
+  if (cached && cached.connection === connection && cached.groupMode === groupMode
+    && cached.version === version) return cached.projection
+  const projection = buildProjection(context, card, connection, groupMode, role)
+  projectionCache.set(card, { connection, groupMode, version, projection })
+  return projection
+}
+
+function buildProjection(context: InputContext, card: Card, connection: Connection | undefined,
+  groupMode: ConnectionGroupMode | undefined, role: FollowUpInputCandidate['role']) {
+  const entry = contextEntryForCard(context.board, {
+    card, groupMode, relation: role === 'mod' ? undefined : role, reason: connection?.reason,
+  })
+  const sourceVersion = card.kind === 'result' || groupMode === 'compress'
+    ? context.graph.chosenVersionForResultCard(card.id) : undefined
+  const body = card.kind === 'mod'
+    ? isV2ModCard(card) ? renderModBlockEntry(readModContext(card.modV2)) : '' : entry.text
+  const links = groupMode === 'full'
+    ? context.graph.membersOf(card.id).flatMap((member) => savedLinkText(member, body))
+    : groupMode === 'compress' ? [] : savedLinkText(card, body)
+  const assets = entry.assets.map(({ kind, name, mimeType, dataUrl }) => ({ kind, name, mimeType, dataUrl }))
+  const title = contextLabel(context.board, card) || card.kind
+  const versionLabel = sourceVersion ? ` · version ${sourceVersion.number}` : ''
+  const groupLabel = groupMode === 'compress' ? ' · saved digest' : groupMode === 'full' ? ' · current members' : ''
+  const framing = role === 'avoid' ? ALREADY_EXPLORED_FRAMING : role === 'light' ? INFLUENCES_FRAMING
+    : role === 'mod' ? 'Apply these explicitly added Mod settings to this follow-up.' : BUILD_ON_FRAMING
+  const text = [
+    `${title} (${card.kind}${versionLabel}${groupLabel})`, framing, body, ...links,
+    connection?.reason && role === 'avoid' ? `Reason this path died: ${connection.reason}` : '',
+    assets.length ? `Attachments: ${assets.map((asset) => `${asset.name} (${asset.kind})`).join(', ')}` : '',
+  ].filter(Boolean).join('\n\n')
+  const tooLarge = text.length > FOLLOW_UP_INPUT_LIMITS.maxTextLength
+    || title.length > FOLLOW_UP_INPUT_LIMITS.maxTitleLength
+    || card.id.length > FOLLOW_UP_INPUT_LIMITS.maxIdentityLength
+    || assets.length > FOLLOW_UP_INPUT_LIMITS.maxAssets
+    || assets.some((asset) => asset.name.length > FOLLOW_UP_INPUT_LIMITS.maxAssetNameLength
+      || asset.mimeType.length > FOLLOW_UP_INPUT_LIMITS.maxMimeTypeLength)
+    || assets.reduce((size, asset) => size + asset.dataUrl.length, 0) > FOLLOW_UP_INPUT_LIMITS.maxAssetDataUrlLength
+  const fingerprint = tooLarge ? '' : stableContentHash({ role, groupMode, versionNumber: sourceVersion?.number, text, assets })
+  const sourceHash = tooLarge ? undefined
+    : createSourceContextSnapshot(context.board, [{ cardId: card.id, groupMode }]).sources[0]?.hash
+  return { entry, sourceVersion, body, links, assets, title, text, fingerprint, sourceHash, tooLarge }
+}
+
+function originalContains(run: RunRecord, card: Card, entry: ContextEntry, body: string, role: FollowUpInputCandidate['role']): boolean {
+  if (card.id === run.askAiCardId) return run.compiledInstruction.includes(`## TASK\n${body}`)
+  const heading = role === 'mod' ? '## MODS' : role === 'avoid' ? '## ALREADY EXPLORED'
+    : role === 'light' ? '## INFLUENCES' : '## BUILD ON'
+  const start = run.compiledInstruction.indexOf(heading)
+  if (start < 0) return false
+  const end = run.compiledInstruction.indexOf('\n\n## ', start + heading.length)
+  const section = run.compiledInstruction.slice(start, end < 0 ? undefined : end)
+  return section.includes(role === 'mod' ? body : contextEntryBullet(entry, { includeReason: role === 'avoid' }))
+}
+
+function savedLinkText(card: Card, body: string): string[] {
+  const links = new Map<string, string>()
+  for (const preview of noteLinkPreviews(card)) {
+    if (!body.includes(preview.url)) links.set(preview.url,
+      [preview.title, preview.url, preview.description].filter(Boolean).join('\n'))
+  }
+  if (card.source?.url && !body.includes(card.source.url)) {
+    links.set(card.source.url, `Saved source: ${card.source.url}\nRetrieved: ${card.source.retrievedAt}`)
+  }
+  return [...links.values()]
+}

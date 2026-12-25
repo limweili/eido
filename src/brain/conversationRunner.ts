@@ -1,0 +1,864 @@
+import { useGraph } from '../graph/store'
+import { incomingConnections } from '../graph/graphHelpers'
+import {
+  DEFAULT_COMPACTION_MODE,
+  nearestReasoningEffort,
+  type BoardAiSettings,
+  type AgentRunAttribution,
+  type ConversationProvenance,
+} from '../graph/types'
+import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
+import {
+  buildTurnPrompt,
+  planConversationTurns,
+  resolveConversation,
+  type ResolvedConversation,
+  type ResolvedParticipant,
+} from './conversationCompiler'
+import { budgetFor } from './modelWindows'
+import {
+  AGENT_RUN_VARIATION_LIMITS,
+  type AgentRunArtifactReference,
+} from './agentRunContract'
+import {
+  planAiExecution,
+  planConversationRun,
+  type ConversationExecutionPlan,
+} from './executionPlan'
+import {
+  bindCompletionAccess,
+  streamCompletionWithAccess,
+  type CompletionAsset,
+} from './openRouter'
+import type { CompletionStream } from './runEngine'
+import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
+import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
+import { participantTurnCount, startParticipantMessage, userMessage } from './transcript'
+import {
+  aiAccessFailure,
+  resolveEngineAiAccess,
+  type AiAccessFailure,
+  type AiAccessGrant,
+} from './aiAccess'
+import {
+  createAiExecutionBatch,
+  type AiExecutionBatch,
+} from './aiExecutionBatch'
+import { localProviderCompletions } from './aiProvider'
+import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
+import { conversationProviders } from './conversationProviderIdentity'
+import { resolveCardAiSettings } from './cardAiSettings'
+
+export type ConversationStream = (
+  instruction: string,
+  opts: {
+    model: string
+    provider?: AiProvider
+    assets: CompletionAsset[]
+    variationNote?: string
+    temperature?: number
+    signal?: AbortSignal
+    onChunk: (text: string) => void
+    onAnswerRestart?: () => void
+  },
+) => Promise<string>
+
+export type ConversationRunOptions = {
+  continueInVersionId?: string
+  leadingUserMessage?: string
+  rounds?: number
+  variationNote?: string
+  temperature?: number
+  stream?: ConversationStream
+  compactionStream?: CompletionStream
+  generateSpeakerName?: (participant: ResolvedParticipant) => Promise<string>
+  admittedPlan?: ConversationExecutionPlan
+  triggeredBy?: AgentRunAttribution
+  admissionGuard?: (activeArtifacts: readonly AgentRunArtifactReference[]) => boolean
+}
+
+export type ConversationOutcome =
+  | {
+      ok: true
+      versionId: string
+      status: 'done'
+      artifacts: readonly AgentRunArtifactReference[]
+    }
+  | {
+      ok: true
+      versionId?: string
+      status: 'canceled'
+      artifacts: readonly AgentRunArtifactReference[]
+    }
+  | {
+      ok: false
+      reason: 'no-key' | 'no-participants' | 'plan-changed' | 'failed'
+      message: string
+      artifacts: readonly AgentRunArtifactReference[]
+    }
+  | (AiAccessFailure & Readonly<{
+      artifacts: readonly AgentRunArtifactReference[]
+    }>)
+
+export type AgentConversationRunOptions = Readonly<{
+  admittedPlan: ConversationExecutionPlan
+  triggeredBy: AgentRunAttribution
+  mode: 'run' | 'variations'
+  variationIndex: number
+  variationCount: number
+  admissionGuard?: (activeArtifacts: readonly AgentRunArtifactReference[]) => boolean
+  stream?: ConversationStream
+  compactionStream?: CompletionStream
+}>
+
+class ConversationPlanChanged extends Error {}
+
+const activeRuns = createAbortRegistry()
+
+export function cancelConversation(conversationCardId: string): void {
+  activeRuns.abort(conversationCardId)
+  for (const run of runningConversationRuns(conversationCardId)) {
+    useGraph.getState().cancelConversationRun(run.id)
+  }
+}
+
+function runningConversationRuns(conversationCardId: string) {
+  return useGraph
+    .getState()
+    .runs.filter(
+      (run) =>
+        run.kind === 'conversation' &&
+        run.askAiCardId === conversationCardId &&
+        run.status === 'running',
+    )
+}
+
+function defaultStream(accessGrant: AiAccessGrant, settings: BoardAiSettings): ConversationStream {
+  return (instruction, opts) => {
+    const { systemPrompt = '' } = settings
+    const provider = opts.provider ?? providerOf(settings)
+    return streamCompletionWithAccess(instruction, {
+      accessGrant,
+      model: opts.model,
+      provider,
+      reasoningEffort: nearestReasoningEffort(provider, settings.reasoningEffort, opts.model),
+      systemPrompt,
+      assets: opts.assets,
+      variationNote: opts.variationNote,
+      temperature: opts.temperature,
+      signal: opts.signal,
+      onChunk: opts.onChunk,
+      onAnswerRestart: opts.onAnswerRestart,
+    })
+  }
+}
+
+async function defaultGenerateSpeakerName(
+  participant: ResolvedParticipant,
+  accessGrant: AiAccessGrant,
+  providerModelId: string,
+  settings: BoardAiSettings,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { reasoningEffort, systemPrompt = '' } = settings
+  const seed = [participant.role, participant.privateContext.text].filter(Boolean).join('\n\n')
+  const prompt =
+    'Read the role and context below for one participant in a conversation. Reply with a SHORT ' +
+    'speaker name for them \u2014 at most three words, no quotes, no punctuation, no explanation.\n\n' +
+    seed
+  let full = ''
+  await streamCompletionWithAccess(prompt, {
+    accessGrant,
+    model: providerModelId,
+    provider: providerOf(settings),
+    reasoningEffort,
+    systemPrompt,
+    temperature: 0.3,
+    signal,
+    onAnswerRestart: () => { full = '' },
+    onChunk: (chunk) => {
+      full += chunk
+    },
+  })
+  return full
+}
+
+function cleanSpeakerName(raw: string, fallback: string): string {
+  const cleaned = raw
+    .trim()
+    .split('\n')[0]
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/[.!?,;:]+$/g, '')
+    .trim()
+  if (!cleaned) return fallback
+  return cleaned.length > 40 ? cleaned.slice(0, 40).trim() : cleaned
+}
+
+type ConversationVariation = Readonly<{
+  variationNote?: string
+  temperature?: number
+}>
+
+type AdmittedConversationBatch = Readonly<{
+  admitted: true
+  executionBatch: AiExecutionBatch
+  rounds: number
+  visibleTurnsPerVariation: number
+  settings: BoardAiSettings
+}>
+
+type RejectedConversationBatch = Readonly<{
+  admitted: false
+  outcome: ConversationOutcome
+}>
+
+export function runConversation(
+  conversationCardId: string,
+  opts: ConversationRunOptions = {},
+): Promise<ConversationOutcome> {
+  return runConversationBatch(conversationCardId, opts, [{}])
+}
+
+async function admitConversationBatch(
+  conversationCardId: string,
+  opts: ConversationRunOptions,
+  count: number,
+): Promise<AdmittedConversationBatch | RejectedConversationBatch> {
+  const store = useGraph.getState()
+  const board = store.snapshot()
+  if (opts.admittedPlan && !sameConversationPlan(
+    opts.admittedPlan,
+    planConversationRun(board, conversationCardId),
+  )) {
+    return {
+      admitted: false,
+      outcome: {
+        ok: false,
+        reason: 'plan-changed',
+        message: 'chainPlanChanged',
+        artifacts: Object.freeze([]),
+      },
+    }
+  }
+  const preview = resolveConversation(board, conversationCardId)
+  if (preview.participants.length === 0) {
+    return {
+      admitted: false,
+      outcome: {
+        ok: false,
+        reason: 'no-participants',
+        message: 'errNoParticipants',
+        artifacts: Object.freeze([]),
+      },
+    }
+  }
+  const delegated = Boolean(opts.triggeredBy)
+  const rounds = opts.admittedPlan?.turnsPerParticipant
+    ?? opts.rounds
+    ?? preview.settings.turnsPerParticipant
+  const aiExecutionPlan = planAiExecution(board, {
+    kind: 'conversation',
+    conversationCardId,
+    count,
+    delegated,
+    turnsPerParticipant: rounds,
+  })
+  if (!aiExecutionPlan) {
+    return {
+      admitted: false,
+      outcome: { ok: false, reason: 'failed', message: 'errGeneric', artifacts: Object.freeze([]) },
+    }
+  }
+  const providerModelIds = aiExecutionPlan.providerCallManifest.map(
+    (occurrence) => occurrence.providerModelId,
+  )
+  const requestedModel = resolveProfileReviewModel(
+    preview.participants[0]?.model || store.settings.model,
+  )
+  const executionSettings = resolveCardAiSettings(undefined, store.settings)
+  const accessDecision = await resolveEngineAiAccess({
+    action: count > 1 ? 'variation' : 'conversation',
+    source: delegated ? 'agent-cli' : 'in-app',
+    byokCredential: store.settings.apiKey,
+    requestedModel,
+    providerModelIds,
+    executionPlan: aiExecutionPlan,
+    localCompletions: localProviderCompletions(executionSettings),
+  })
+  if (!accessDecision.ok) {
+    return {
+      admitted: false,
+      outcome: {
+        ...aiAccessFailure(accessDecision),
+        artifacts: Object.freeze([]),
+      },
+    }
+  }
+  return Object.freeze({
+    admitted: true,
+    executionBatch: createAiExecutionBatch(accessDecision.grant, aiExecutionPlan),
+    rounds,
+    visibleTurnsPerVariation: aiExecutionPlan.visibleTurns / count,
+    settings: executionSettings,
+  })
+}
+
+async function runConversationBatch(
+  conversationCardId: string,
+  opts: ConversationRunOptions,
+  variations: readonly ConversationVariation[],
+): Promise<ConversationOutcome> {
+  const admission = await admitConversationBatch(conversationCardId, opts, variations.length)
+  if (!admission.admitted) return admission.outcome
+  let last: ConversationOutcome = {
+    ok: false,
+    reason: 'failed',
+    message: 'errGeneric',
+    artifacts: Object.freeze([]),
+  }
+  try {
+    for (const variation of variations) {
+      try {
+        last = await runConversationVariation(
+          conversationCardId,
+          { ...opts, ...variation, rounds: admission.rounds },
+          {
+            executionBatch: admission.executionBatch,
+            visibleTurnsPerVariation: admission.visibleTurnsPerVariation,
+            settings: admission.settings,
+          },
+        )
+      } catch (error) {
+        await admission.executionBatch.release('failed')
+        return {
+          ok: false,
+          reason: 'failed',
+          message: plainError(error),
+          artifacts: Object.freeze([]),
+        }
+      }
+      if (!last.ok || last.status === 'canceled') return last
+    }
+    return last
+  } finally {
+    await admission.executionBatch.finish()
+  }
+}
+
+async function runConversationVariation(
+  conversationCardId: string,
+  opts: ConversationRunOptions,
+  batch: Readonly<{
+    executionBatch: AiExecutionBatch
+    visibleTurnsPerVariation: number
+    settings: BoardAiSettings
+  }>,
+): Promise<ConversationOutcome> {
+  const store = useGraph.getState()
+  const board = { ...store.snapshot(), aiSettings: batch.settings }
+  if (opts.admittedPlan && !sameConversationPlan(
+    opts.admittedPlan,
+    planConversationRun(board, conversationCardId),
+  )) {
+    await batch.executionBatch.release('failed')
+    return {
+      ok: false,
+      reason: 'plan-changed',
+      message: 'chainPlanChanged',
+      artifacts: Object.freeze([]),
+    }
+  }
+  const preview = resolveConversation(board, conversationCardId)
+  if (preview.participants.length === 0) {
+    await batch.executionBatch.release('failed')
+    return {
+      ok: false,
+      reason: 'no-participants',
+      message: 'errNoParticipants',
+      artifacts: Object.freeze([]),
+    }
+  }
+  const rounds = opts.admittedPlan?.turnsPerParticipant
+    ?? opts.rounds
+    ?? preview.settings.turnsPerParticipant
+  const executionBatch = batch.executionBatch
+  const stream = opts.stream ?? defaultStream(executionBatch.grant, batch.settings)
+  const boundCompactionStream = bindCompletionAccess(
+    executionBatch.grant,
+    opts.compactionStream,
+  )
+  const compactionStream: CompletionStream = (instruction, options) => (
+    executionBatch.runProvider(
+      {
+        callClass: 'context-compaction',
+        providerModelId: options.model,
+        ...providerIdentity(options.provider),
+      },
+      () => boundCompactionStream(instruction, options),
+    )
+  )
+
+  const defaultModel = resolveProfileReviewModel(batch.settings.model)
+  const currentProvider = providerOf(batch.settings)
+  const isContinue = !!opts.continueInVersionId
+  const producingRun = isContinue ? store.graph().runForVersion(opts.continueInVersionId!) : undefined
+  const continuedOutput = isContinue ? store.outputs.find((output) => (
+    output.versions.some((version) => version.id === opts.continueInVersionId)
+  )) : undefined
+  const continuedVersion = continuedOutput?.versions.find((version) => version.id === opts.continueInVersionId)
+  const recordedProviders = continuedVersion
+    ? conversationProviders(store.graph().cardById(continuedOutput?.resultCardId ?? ''), continuedVersion.number)
+    : undefined
+  const recordedParticipants = producingRun?.conversation?.participants
+  const participantsChanged = producingRun && (
+    recordedProviders === null
+    || (recordedProviders !== undefined && recordedProviders.length !== preview.participants.length)
+    || recordedParticipants?.length !== preview.participants.length
+    || preview.participants.some((participant, recordedIndex) => {
+      const recorded = recordedParticipants?.[recordedIndex]
+      return !recorded || recorded.cardId !== participant.cardId
+        || resolveProfileReviewModel(recorded.model) !== resolveProfileReviewModel(participant.model || defaultModel)
+        || (recordedProviders?.[recordedIndex] ?? providerOf(producingRun))
+          !== (participant.provider ?? currentProvider)
+    })
+  )
+  if (producingRun && (
+    providerOf(producingRun) !== currentProvider
+    || resolveProfileReviewModel(producingRun.model) !== defaultModel
+    || participantsChanged
+  )) {
+    await batch.executionBatch.release('failed')
+    return {
+      ok: false,
+      reason: 'failed',
+      message: 'conversationProviderChanged',
+      artifacts: Object.freeze([]),
+    }
+  }
+
+  const compactionMode = batch.settings.compactionMode ?? DEFAULT_COMPACTION_MODE
+  const budgetTokensForModel = (model?: string, provider?: AiProvider) => budgetFor(
+    resolveProfileReviewModel(model || batch.settings.model),
+    provider ?? currentProvider,
+  )
+
+  const controller = new AbortController()
+  activeRuns.add(conversationCardId, controller)
+  try {
+  let resolved: ResolvedConversation
+  try {
+    resolved = await compileUnderBudget(
+      (summaries) => {
+        const pass = resolveConversation(
+          { ...useGraph.getState().snapshot(), aiSettings: batch.settings },
+          conversationCardId,
+          { mode: compactionMode, summaries, budgetTokensForModel },
+        )
+        const compactionInputs: Record<string, string> = {}
+        for (const participant of pass.participants) {
+          Object.assign(compactionInputs, participant.privateContext.compactionInputs ?? {})
+        }
+        return { compiled: pass, compactionInputs }
+      },
+      {
+        stream: compactionStream,
+        signal: controller.signal,
+        settings: batch.settings,
+      },
+    )
+    if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
+      throw new ConversationPlanChanged()
+    }
+  } catch (error) {
+    const cancelled = controller.signal.aborted
+    await executionBatch.release(cancelled ? 'cancelled' : 'failed')
+    activeRuns.remove(conversationCardId, controller)
+    if (error instanceof ConversationPlanChanged) {
+      return {
+        ok: false,
+        reason: 'plan-changed',
+        message: 'chainPlanChanged',
+        artifacts: Object.freeze([]),
+      }
+    }
+    return cancelled
+      ? { ok: true, status: 'canceled', artifacts: Object.freeze([]) }
+      : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }
+  }
+  if (resolved.participants.length === 0) {
+    await executionBatch.release('failed')
+    activeRuns.remove(conversationCardId, controller)
+    return {
+      ok: false,
+      reason: 'no-participants',
+      message: 'errNoParticipants',
+      artifacts: Object.freeze([]),
+    }
+  }
+  if (resolved.participants.length * rounds !== batch.visibleTurnsPerVariation) {
+    await executionBatch.release('failed')
+    activeRuns.remove(conversationCardId, controller)
+    return {
+      ok: false,
+      reason: 'plan-changed',
+      message: 'chainPlanChanged',
+      artifacts: Object.freeze([]),
+    }
+  }
+
+  const sourceContext = createSourceContextSnapshot(
+    board,
+    sourceRefsForConversation(conversationCardId, resolved),
+  )
+  if (opts.admittedPlan && !sameConversationPlan(
+    opts.admittedPlan,
+    planConversationRun(useGraph.getState().snapshot(), conversationCardId),
+  )) {
+    await executionBatch.release('failed')
+    activeRuns.remove(conversationCardId, controller)
+    return {
+      ok: false,
+      reason: 'plan-changed',
+      message: 'chainPlanChanged',
+      artifacts: Object.freeze([]),
+    }
+  }
+
+  const canonicalMods = {
+    modIds: resolved.appliedMods.map((mod) => mod.modCardId),
+    appliedMods: resolved.appliedMods,
+  }
+
+  const nameByCard = new Map<string, string>()
+  const admittedLabels = new Map(opts.admittedPlan?.participants.map((participant) => (
+    [participant.cardId, participant.speakerLabel] as const
+  )))
+  resolved.participants.forEach((p, i) => nameByCard.set(
+    p.cardId,
+    admittedLabels.get(p.cardId) ?? (p.title.trim() || `Speaker ${i + 1}`),
+  ))
+
+  const buildProvenance = (): ConversationProvenance => ({
+    settings: resolved.settings,
+    participants: resolved.participants.map((p) => ({
+      cardId: p.cardId,
+      name: nameByCard.get(p.cardId) ?? '',
+      model: resolveProfileReviewModel(p.model || defaultModel),
+      role: p.role,
+      participantMods: p.participantMods,
+    })),
+    sharedContext: resolved.sharedContext.map((c) => ({
+      cardId: c.cardId,
+      label: c.label,
+      text: c.text,
+    })),
+    topLevelMods: resolved.topLevelMods,
+    turns: [],
+  })
+
+  let runId: string
+  let versionId: string
+  let outputId: string | undefined
+  let resultCardId: string | undefined
+  if (isContinue) {
+    const cont = useGraph
+      .getState()
+      .continueConversationRun(
+        conversationCardId,
+        opts.continueInVersionId!,
+        buildProvenance(),
+        sourceContext,
+        canonicalMods,
+        executionBatch.grant,
+      )
+    runId = cont.runId
+    versionId = cont.versionId
+    const located = useGraph.getState().outputs.find((output) => (
+      output.versions.some((version) => version.id === versionId)
+    ))
+    outputId = located?.id
+    resultCardId = located?.resultCardId
+  } else {
+    const usedCardIds = new Set<string>()
+    for (const p of resolved.participants) {
+      usedCardIds.add(p.cardId)
+      for (const id of p.privateContext.usedCardIds) usedCardIds.add(id)
+    }
+    for (const c of resolved.sharedContext) usedCardIds.add(c.cardId)
+    for (const c of resolved.alreadyExplored) usedCardIds.add(c.cardId)
+    for (const m of resolved.topLevelMods) usedCardIds.add(m.cardId)
+    const usedConnectionIds = new Set(
+      incomingConnections(board, conversationCardId).map((c) => c.id),
+    )
+    for (const p of resolved.participants) {
+      for (const id of p.privateContext.usedConnectionIds) usedConnectionIds.add(id)
+    }
+    const begun = useGraph.getState().beginConversationRun(conversationCardId, {
+      model: defaultModel,
+      provider: currentProvider,
+      ...(resolved.participants.some((p) => p.provider !== currentProvider)
+        ? { participantProviders: Object.fromEntries(resolved.participants.map((p) => (
+            [p.cardId, p.provider ?? currentProvider]
+          ))) }
+        : {}),
+      usedCardIds: [...usedCardIds],
+      usedConnectionIds: [...usedConnectionIds],
+      ...canonicalMods,
+      conversation: buildProvenance(),
+      seedTranscript: [],
+      sourceContext,
+      contextBudget: resolved.contextBudget,
+      triggeredBy: opts.triggeredBy,
+      aiAccessPhases: [executionBatch.grant],
+    })
+    runId = begun.runId
+    versionId = begun.versionId
+    outputId = begun.outputId
+    resultCardId = begun.resultCardId
+  }
+
+  const artifacts: readonly AgentRunArtifactReference[] = Object.freeze([
+    Object.freeze({ kind: 'run-record' as const, recordId: runId, cardId: conversationCardId }),
+    ...(outputId && resultCardId
+      ? [Object.freeze({
+          kind: 'output-version' as const,
+          recordId: versionId,
+          outputId,
+          versionId,
+          cardId: resultCardId,
+        })]
+      : []),
+  ])
+
+  if (opts.leadingUserMessage?.trim()) {
+    useGraph.getState().appendTranscriptMessage(versionId, userMessage(opts.leadingUserMessage))
+  }
+
+  let generatedAny = false
+  const generateName = opts.generateSpeakerName
+    ?? ((participant: ResolvedParticipant) => defaultGenerateSpeakerName(
+      participant,
+      executionBatch.grant,
+      defaultModel,
+      batch.settings,
+      controller.signal,
+    ))
+  if (!opts.triggeredBy) {
+    for (let i = 0; i < resolved.participants.length; i++) {
+      const participant = resolved.participants[i]
+      if (participant.title.trim()) continue
+      const fallback = `Speaker ${i + 1}`
+      let name = fallback
+      try {
+        name = cleanSpeakerName(await executionBatch.runProvider(
+          {
+            callClass: 'speaker-name', providerModelId: defaultModel,
+            ...providerIdentity(currentProvider),
+          },
+          () => generateName(participant),
+        ), fallback)
+      } catch {
+        name = fallback
+      }
+      nameByCard.set(participant.cardId, name)
+      useGraph.getState().setCardTitle(participant.cardId, name)
+      generatedAny = true
+    }
+  }
+  if (generatedAny) {
+    useGraph.getState().updateConversationProvenance(runId, {
+      participants: buildProvenance().participants,
+    })
+  }
+
+  const wasCanceledBeforeTurns =
+    useGraph.getState().runs.find((run) => run.id === runId)?.status === 'canceled'
+  if (wasCanceledBeforeTurns) {
+    await executionBatch.release('cancelled')
+    activeRuns.remove(conversationCardId, controller)
+    return { ok: true, versionId, status: 'canceled', artifacts }
+  }
+
+  const priorTurns: Record<string, number> = {}
+  for (const p of resolved.participants) {
+    priorTurns[p.cardId] = participantTurnCount(currentTranscript(versionId), p.cardId)
+  }
+  const plan = planConversationTurns(
+    resolved.participants.map((p) => p.cardId),
+    { rounds, priorTurns },
+  )
+
+    for (const turn of plan) {
+      if (isRunCanceled(runId, controller.signal)) {
+        useGraph.getState().cancelConversationRun(runId)
+        await executionBatch.release('cancelled')
+        return { ok: true, versionId, status: 'canceled', artifacts }
+      }
+
+      if (opts.admissionGuard && !opts.admissionGuard(artifacts)) {
+        useGraph.getState().failConversationRun(runId, 'chainPlanChanged')
+        await executionBatch.release('failed')
+        return {
+          ok: false,
+          reason: 'plan-changed',
+          message: 'chainPlanChanged',
+          artifacts,
+        }
+      }
+
+      const participant = resolved.participants.find((p) => p.cardId === turn.participantCardId)!
+      const speakerName = nameByCard.get(participant.cardId) ?? 'Speaker'
+
+      const instruction = buildTurnPrompt({
+        settings: resolved.settings,
+        participant,
+        speakerName,
+        sharedContext: resolved.sharedContext,
+        alreadyExplored: resolved.alreadyExplored,
+        topLevelMods: resolved.topLevelMods,
+        transcript: currentTranscript(versionId),
+        turn,
+      })
+
+      const message = startParticipantMessage({
+        participantCardId: participant.cardId,
+        speakerName,
+        turnNumber: turn.currentTurn,
+      })
+      useGraph.getState().appendTranscriptMessage(versionId, message)
+      useGraph.getState().recordConversationTurn(runId, {
+        speakerName,
+        participantCardId: participant.cardId,
+        currentTurn: turn.currentTurn,
+        totalTurns: turn.totalTurns,
+        instruction,
+      })
+
+      const providerModelId = resolveProfileReviewModel(
+        participant.model || defaultModel,
+      )
+      try {
+        await executionBatch.runProvider(
+          {
+            callClass: 'visible-reply', providerModelId,
+            ...providerIdentity(participant.provider ?? currentProvider),
+          },
+          () => stream(instruction, {
+            model: providerModelId,
+            provider: participant.provider ?? currentProvider,
+            assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
+            variationNote: opts.variationNote,
+            temperature: opts.temperature,
+            signal: controller.signal,
+            onAnswerRestart: () => {
+              if (isRunCanceled(runId, controller.signal)) return
+              useGraph.getState().resetTranscriptMessage(versionId, message.id)
+            },
+            onChunk: (chunk) =>
+              useGraph.getState().appendTranscriptChunk(versionId, message.id, chunk),
+          }),
+        )
+      } catch (err) {
+        if (isRunCanceled(runId, controller.signal)) {
+          useGraph.getState().cancelConversationRun(runId)
+          await executionBatch.release('cancelled')
+          return { ok: true, versionId, status: 'canceled', artifacts }
+        }
+        useGraph.getState().failConversationRun(runId, plainError(err))
+        await executionBatch.release('failed')
+        return {
+          ok: false,
+          reason: 'failed',
+          message: plainError(err),
+          artifacts,
+        }
+      }
+
+      if (isRunCanceled(runId, controller.signal)) {
+        useGraph.getState().cancelConversationRun(runId)
+        await executionBatch.release('cancelled')
+        return { ok: true, versionId, status: 'canceled', artifacts }
+      }
+
+      useGraph.getState().finishTranscriptMessage(versionId, message.id)
+      const completed = await executionBatch.completeOutput()
+      if (!completed) {
+        useGraph.getState().failConversationRun(
+          runId,
+          'errGeneric',
+        )
+        await executionBatch.release('failed')
+        return { ok: false, reason: 'failed', message: 'errGeneric', artifacts }
+      }
+    }
+
+    useGraph.getState().finishConversationRun(runId)
+    return { ok: true, versionId, status: 'done', artifacts }
+  } finally {
+    activeRuns.remove(conversationCardId, controller)
+  }
+}
+
+const CONVERSATION_VARIATION_NOTES = [
+  'Run this conversation in a focused, fairly conventional way.',
+  'Run this conversation from a different angle; surface less obvious tensions or options.',
+  'Run this conversation more boldly and exploratorily, while still respecting the topic and context.',
+]
+
+export async function runAgentConversation(
+  conversationCardId: string,
+  options: AgentConversationRunOptions,
+): Promise<ConversationOutcome> {
+  if (!Number.isSafeInteger(options.variationIndex)
+    || !Number.isSafeInteger(options.variationCount)
+    || options.variationCount < 1
+    || options.variationCount > AGENT_RUN_VARIATION_LIMITS.maxCount
+    || options.variationIndex < 1
+    || options.variationIndex > options.variationCount) {
+    return {
+      ok: false,
+      reason: 'plan-changed',
+      message: 'chainPlanChanged',
+      artifacts: Object.freeze([]),
+    }
+  }
+  const ordinal = options.variationIndex - 1
+  return runConversation(conversationCardId, {
+    admittedPlan: options.admittedPlan,
+    admissionGuard: options.admissionGuard ?? (() => true),
+    triggeredBy: options.triggeredBy,
+    stream: options.stream,
+    compactionStream: options.compactionStream,
+    ...(options.mode === 'variations' ? {
+      variationNote: CONVERSATION_VARIATION_NOTES[
+        Math.min(ordinal, CONVERSATION_VARIATION_NOTES.length - 1)
+      ],
+      temperature: Math.min(2, 0.5 + ordinal * 0.25),
+    } : {}),
+  })
+}
+
+export async function makeConversationVariations(
+  conversationCardId: string,
+  n = 3,
+  opts: Pick<ConversationRunOptions, 'stream' | 'generateSpeakerName'> = {},
+): Promise<ConversationOutcome> {
+  const variations = Array.from({ length: n }, (_, index) => ({
+    variationNote: CONVERSATION_VARIATION_NOTES[
+      Math.min(index, CONVERSATION_VARIATION_NOTES.length - 1)
+    ],
+    temperature: 0.5 + index * 0.25,
+  }))
+  return runConversationBatch(conversationCardId, opts, variations)
+}
+
+function currentTranscript(versionId: string) {
+  return useGraph.getState().graph().versionById(versionId)?.version.transcript ?? []
+}
+
+function sameConversationPlan(
+  admitted: ConversationExecutionPlan,
+  current: ConversationExecutionPlan | undefined,
+): boolean {
+  return current !== undefined && JSON.stringify(current) === JSON.stringify(admitted)
+}

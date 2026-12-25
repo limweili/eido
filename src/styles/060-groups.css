@@ -1,0 +1,63 @@
+.group-frame-space {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 80px;
+  overflow-x: hidden;
+  pointer-events: none;
+}
+.react-flow__node-group {
+  pointer-events: none !important;
+}
+.react-flow__node-group .card-head,
+.react-flow__node-group .react-flow__resize-control,
+.react-flow__node-group .react-flow__handle {
+  pointer-events: auto;
+}
+
+.card.group {
+  min-width: 0;
+}
+.card.group:where(:not(.fill-half):not(.fill-full):not(.fill-pattern)) {
+  border: 1px dashed color-mix(in srgb, var(--e-ink) 24%, transparent);
+}
+:root[data-theme="dark"] .card.group:where(:not(.fill-half):not(.fill-full):not(.fill-pattern)) {
+  border-color: color-mix(in srgb, var(--e-ink) 28%, transparent);
+}
+.card.group.selected,
+:root[data-theme="dark"] .card.group.selected {
+  border: var(--e-card-border-width) solid var(--e-go);
+}
+.card.group:not(.fill-half):not(.fill-full):not(.fill-pattern) .card-head {
+  border-bottom-color: color-mix(in srgb, var(--e-line) 75%, transparent);
+}
+
+.card.group .card-head-actions {
+  opacity: 1;
+}
+.group-head-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--e-sp-1);
+  flex: none;
+}
+.group-head-meta .e-state-word {
+  color: var(--e-ink-soft);
+  font-family: var(--e-sans);
+  font-size: var(--e-fs-label);
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+.group-empty {
+  color: var(--e-ink-soft);
+}
+
+.card.group.unreadable .card-head,
+.card.group.unreadable .card-head-actions {
+  flex-wrap: wrap;
+}
+.card.group.unreadable .card-head {
+  height: auto;
+}

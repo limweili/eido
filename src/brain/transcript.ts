@@ -1,0 +1,52 @@
+import { newId } from '../shared/ids'
+import type { TranscriptMessage } from '../graph/types'
+
+export function startParticipantMessage(args: {
+  participantCardId: string
+  speakerName: string
+  turnNumber: number
+}): TranscriptMessage {
+  return {
+    id: newId('msg'),
+    speakerKind: 'participant',
+    speakerName: args.speakerName,
+    participantCardId: args.participantCardId,
+    text: '',
+    turnNumber: args.turnNumber,
+    streaming: true,
+  }
+}
+
+export function userMessage(text: string, speakerName = 'You'): TranscriptMessage {
+  return {
+    id: newId('msg'),
+    speakerKind: 'user',
+    speakerName,
+    text: text.trim(),
+    streaming: false,
+  }
+}
+
+export function publicMessages(transcript: TranscriptMessage[]): TranscriptMessage[] {
+  return transcript.filter((m) => !m.streaming)
+}
+
+export function participantTurnCount(
+  transcript: TranscriptMessage[],
+  participantCardId: string,
+): number {
+  return transcript.filter(
+    (m) => m.speakerKind === 'participant' && m.participantCardId === participantCardId,
+  ).length
+}
+
+export function flattenTranscript(transcript: TranscriptMessage[]): string {
+  return transcript
+    .filter((m) => m.text.trim())
+    .map((m) => `${m.speakerName}: ${m.text.trim()}`)
+    .join('\n\n')
+}
+
+export function transcriptForPrompt(transcript: TranscriptMessage[]): string {
+  return flattenTranscript(publicMessages(transcript))
+}

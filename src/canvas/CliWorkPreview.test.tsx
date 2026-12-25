@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { OverlayProvider } from '../ui/overlays'
+import { CliWork } from './CliWork'
+
+const folderId = '11111111-1111-4111-8111-111111111111'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  document.body.replaceChildren()
+})
+
+async function openPreview(path: string, document: object | null, openFile = vi.fn(async () => true)) {
+  vi.stubGlobal('eidoWorkspaces', {
+    openFile, preview: vi.fn(async () => document),
+    boardFolders: async () => ({ workspaceId: 'current-set', folders: [{ id: folderId, name: 'Project' }] }),
+  })
+  render(<OverlayProvider><CliWork workKey={path} text="Done" ideaId="board" files={[{ folderId, path }]} /></OverlayProvider>)
+  fireEvent.click(screen.getByRole('button', { name: path }))
+  await screen.findByRole('button', { name: 'Show in folder' })
+  return openFile
+}
+
+describe('opening a previewed file outside Eido', () => {
+  it('offers a page to the browser and its folder, and says when neither worked', async () => {
+    const openFile = await openPreview('report.html', { kind: 'html', name: 'report.html', content: '<h1>Report</h1>' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
+    expect(openFile).toHaveBeenLastCalledWith('board', { folderId, path: 'report.html' }, 'browser')
+    fireEvent.click(screen.getByRole('button', { name: 'Show in folder' }))
+    expect(openFile).toHaveBeenLastCalledWith('board', { folderId, path: 'report.html' }, 'folder')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    openFile.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('It may have moved')
+  })
+
+  const frame = () => document.querySelector('iframe')!.getAttribute('srcdoc')!
+  const content = '<h1>Sales</h1><script>draw()</script>'
+
+  it('shows the drawn page without its script', async () => {
+    await openPreview('drawn.html', { kind: 'html', name: 'drawn.html', content, rendered: '<h1>Sales</h1><svg></svg><script>draw()</script>' })
+    expect(frame()).toContain('<svg')
+    expect(frame()).not.toContain('<script')
+    expect(screen.queryByText(/only show in a browser/)).toBeNull()
+  })
+
+  it('says when parts of a page need a browser', async () => {
+    await openPreview('failed.html', { kind: 'html', name: 'failed.html', content })
+    expect(frame()).toContain('Sales')
+    expect(screen.getByText(/only show in a browser/)).toBeInTheDocument()
+  })
+
+  it('never offers other files to the browser', async () => {
+    await openPreview('plan.md', { kind: 'markdown', name: 'plan.md', content: '# Plan' })
+    expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull()
+  })
+
+  it('still finds the folder of a file it cannot preview', async () => {
+    await openPreview('slides.pptx', null, vi.fn(async () => false))
+    fireEvent.click(screen.getByRole('button', { name: 'Show in folder' }))
+    expect(await screen.findByText('This file is no longer in its folder.')).toBeInTheDocument()
+  })
+
+  it('hides both for a page written inside the answer', async () => {
+    render(<OverlayProvider><CliWork workKey="inline" text={'```html\n<h1>Report</h1>\n```'} /></OverlayProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Page 1' }))
+    expect(await screen.findByRole('button', { name: 'View code' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /browser|folder/ })).toBeNull()
+  })
+})

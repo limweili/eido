@@ -1,0 +1,58 @@
+import {
+  packagedDeletingWaiters,
+  packagedInFlightDeleteIds,
+  packagedDeletingIds,
+  packagedDeletingAdmissionSeq,
+  shared,
+} from './sharedState'
+
+export function notifyPackagedDeletingWaiters(id: string): void {
+  const waiters = packagedDeletingWaiters.get(id)
+  if (!waiters || waiters.size === 0) return
+  packagedDeletingWaiters.delete(id)
+  for (const resolve of waiters) resolve()
+}
+
+export function isBoardDeletionInFlight(ideaId?: string | null): boolean {
+  return Boolean(ideaId && packagedInFlightDeleteIds.has(ideaId))
+}
+
+export function markPackagedBoardDeleting(id: string, admissionSeq: number): void {
+  packagedDeletingIds.add(id)
+  if (!packagedDeletingAdmissionSeq.has(id)) {
+    packagedDeletingAdmissionSeq.set(id, admissionSeq)
+  }
+}
+
+export function unmarkPackagedBoardDeleting(id: string): void {
+  packagedDeletingIds.delete(id)
+  packagedDeletingAdmissionSeq.delete(id)
+  notifyPackagedDeletingWaiters(id)
+}
+
+export function isBoardDeletingForCatalogOp(id: string, opSeq: number): boolean {
+  if (!packagedDeletingIds.has(id)) return false
+  const deleteSeq = packagedDeletingAdmissionSeq.get(id)
+  return deleteSeq === undefined || opSeq > deleteSeq
+}
+
+export function enqueueStoreCatalogOp<Result>(operation: () => Promise<Result>): Promise<Result> {
+  const previousTail = shared.storeCatalogOpChain
+  const startImmediately = shared.storeCatalogOpDepth === 0
+  shared.storeCatalogOpDepth += 1
+  let resolveTail!: () => void
+  shared.storeCatalogOpChain = new Promise<void>((resolve) => {
+    resolveTail = resolve
+  })
+  const run = async (): Promise<Result> => {
+    try {
+      return await operation()
+    } finally {
+      shared.storeCatalogOpDepth -= 1
+      resolveTail()
+    }
+  }
+  return startImmediately
+    ? run()
+    : previousTail.then(run, run)
+}

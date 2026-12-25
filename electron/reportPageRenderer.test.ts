@@ -1,0 +1,128 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createReportPageRenderer } from './reportPageRenderer'
+
+vi.mock('electron', () => ({ BrowserWindow: class {} }))
+
+const page = '<h1>Report</h1><script>draw()</script>'
+
+function fakeWindow(read: () => Promise<unknown>) {
+  const events = new Map<string, (event: { preventDefault(): void }) => void>()
+  const calls: string[] = []
+  const fake: { served?: { allowed: boolean; status: number; text: string; policy: string | null } } = {}
+  const seen: {
+    options?: unknown
+    request?: (details: { url: string }, callback: (decision: { cancel: boolean }) => void) => void
+    serve?: (request: { url: string }) => Response
+    permission?: (contents: unknown, permission: string, callback: (allowed: boolean) => void) => void
+    open?: () => { action: 'deny' }
+  } = {}
+  const session = {
+    enableNetworkEmulation: vi.fn(),
+    setProxy: vi.fn(async () => { calls.push('proxy') }),
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(handler => { seen.permission = handler }),
+    on: vi.fn((name, listener) => { events.set(name, listener) }),
+    protocol: { handle: vi.fn((_scheme, handler) => { seen.serve = handler }) },
+    webRequest: { onBeforeRequest: vi.fn(listener => { seen.request = listener }) },
+  }
+  const window = {
+    webContents: {
+      session,
+      on: vi.fn((name, listener) => { events.set(name, listener) }),
+      setWindowOpenHandler: vi.fn(handler => { seen.open = handler }),
+      setWebRTCIPHandlingPolicy: vi.fn(),
+      setAudioMuted: vi.fn(),
+      executeJavaScriptInIsolatedWorld: vi.fn(read),
+      forcefullyCrashRenderer: vi.fn(),
+    },
+    loadURL: vi.fn(async (url: string) => {
+      calls.push('load')
+      let allowed = false
+      seen.request!({ url }, ({ cancel }) => { allowed = !cancel })
+      const response = seen.serve!({ url })
+      fake.served = { allowed, status: response.status, text: await response.text(), policy: response.headers.get('content-security-policy') }
+    }),
+    isDestroyed: () => false,
+    destroy: vi.fn(),
+  }
+  const createWindow = vi.fn((options: unknown) => { seen.options = options; return window as never })
+  Object.assign(fake, { window, session, events, calls, seen, createWindow })
+  return fake as typeof fake & { window: typeof window; session: typeof session; events: typeof events; calls: typeof calls; seen: typeof seen; createWindow: typeof createWindow }
+}
+
+afterEach(() => { vi.useRealTimers() })
+
+describe('drawing a saved report', () => {
+  it('returns what the page drew, from a window that can reach nothing', async () => {
+    const fake = fakeWindow(async () => '<html>drawn</html>')
+    await expect(createReportPageRenderer({ createWindow: fake.createWindow })(page)).resolves.toBe('<html>drawn</html>')
+    const { seen, session, window, events } = fake
+    expect(seen.options).toMatchObject({
+      show: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false },
+    })
+    expect(seen.options).not.toHaveProperty('webPreferences.preload')
+    expect(seen.options).toHaveProperty('webPreferences.partition', 'report-page')
+    expect(session.enableNetworkEmulation).toHaveBeenCalledWith({ offline: true })
+    expect(fake.calls).toEqual(['proxy', 'load'])
+    expect(session.setProxy).toHaveBeenCalledWith({ mode: 'fixed_servers', proxyRules: '127.0.0.1:1', proxyBypassRules: '<-loopback>' })
+    const address = (window.loadURL.mock.calls as unknown as string[][])[0][0]
+    expect(address).toBe('report://page-1/')
+    expect(fake.served).toMatchObject({ allowed: true, status: 200, text: page })
+    expect(fake.served!.policy).toMatch(/^sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline';/)
+    const allowed = (url: string) => { let cancel = false; seen.request!({ url }, decision => { cancel = decision.cancel }); return !cancel }
+    for (const url of ['data:image/png;base64,AA', 'blob:null/1']) expect(allowed(url), url).toBe(true)
+    for (const url of ['https://example.org/', 'http://127.0.0.1/', 'file:///etc/passwd', 'ws://example.org', 'eido://app/', address, 'report://page-2/']) {
+      expect(allowed(url), url).toBe(false)
+    }
+    expect(seen.serve!({ url: address }).status).toBe(404)
+    const answer = vi.fn()
+    seen.permission!(null, 'geolocation', answer)
+    expect(answer).toHaveBeenCalledWith(false)
+    expect(seen.open!()).toEqual({ action: 'deny' })
+    for (const name of ['will-download', 'will-navigate', 'will-frame-navigate']) {
+      const preventDefault = vi.fn()
+      events.get(name)!({ preventDefault })
+      expect(preventDefault, name).toHaveBeenCalledOnce()
+    }
+    expect(window.webContents.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp')
+    expect(window.destroy).toHaveBeenCalledOnce()
+    expect(window.webContents.forcefullyCrashRenderer).not.toHaveBeenCalled()
+  })
+
+  it('draws one page at a time and seals the shared session once', async () => {
+    let finish: (html: string) => void = () => {}
+    const fake = fakeWindow(() => new Promise(resolve => { finish = resolve as never }))
+    const render = createReportPageRenderer({ createWindow: fake.createWindow })
+    const first = render(page)
+    await vi.waitFor(() => expect(fake.window.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(1))
+    const second = render('<h1>Second</h1>')
+    await expect(first).resolves.toBeUndefined()
+    expect(fake.window.destroy).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(fake.window.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(2))
+    finish('<h1>Second</h1>')
+    await expect(second).resolves.toBe('<h1>Second</h1>')
+    expect(fake.session.setProxy).toHaveBeenCalledTimes(1)
+    expect(fake.session.protocol.handle).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives up on a page that never finishes and still closes its window', async () => {
+    vi.useFakeTimers()
+    const fake = fakeWindow(() => new Promise(() => {}))
+    const result = createReportPageRenderer({ createWindow: fake.createWindow, deadlineMs: 50 })(page)
+    await vi.advanceTimersByTimeAsync(50)
+    await expect(result).resolves.toBeUndefined()
+    expect(fake.window.webContents.forcefullyCrashRenderer).toHaveBeenCalledOnce()
+    expect(fake.window.destroy).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['is too large', async () => 'x'.repeat(4 * 1024 * 1024 + 1)],
+    ['is not text', async () => ({ html: 'x' })],
+    ['fails', async () => { throw Error('gone') }],
+  ])('shows the page as written when the result %s', async (_, read) => {
+    const fake = fakeWindow(read)
+    await expect(createReportPageRenderer({ createWindow: fake.createWindow })(page)).resolves.toBeUndefined()
+    expect(fake.window.destroy).toHaveBeenCalledOnce()
+  })
+})

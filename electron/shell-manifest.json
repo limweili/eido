@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "scope": "test-package",
+  "promotable": false,
+  "profileAuthority": "installed"
+}

@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest'
+import type { Card, CardAsset, Connection, FollowUpInput, RunRecord, SavedBoard } from '../graph/types'
+import { createSeedMod } from '../mods/seeds'
+import { FOLLOW_UP_INPUT_LIMITS } from '../shared/followUpInputLimits'
+import { gatherConnectedThought } from './compiler'
+import { createSourceContextSnapshot, sourceRefsForCompiled } from './sourceContext'
+import { listFollowUpInputCandidates, materializeFollowUpInput, suggestFollowUpInputs } from './followUpInputs'
+
+const card = (id: string, text = '', extra: Partial<Card> = {}): Card => ({
+  id, kind: 'note', title: id, blocks: [{ id: `${id}-block`, text }], position: { x: 0, y: 0 }, ...extra,
+})
+const connection = (from: string, to = 'ask', extra: Partial<Connection> = {}): Connection => ({
+  id: `${from}-${to}`, from: { cardId: from }, to: { cardId: to },
+  strength: 'strong', polarity: 'helps', role: 'feeds', ...extra,
+})
+const asset: CardAsset = {
+  id: 'image', kind: 'image', name: 'chart.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,YQ==',
+  size: 1, createdAt: '',
+}
+function frozenBoard(cards: Card[] = [card('source', 'Original fact')], connections: Connection[] = [connection('source')]): SavedBoard {
+  const board: SavedBoard = {
+    version: 1, cards: [card('ask', 'Explain the evidence', { kind: 'askAi' }), card('result', '', { kind: 'result' }), ...cards],
+    connections, outputs: [], runs: [], updatedAt: '',
+  }
+  const compiled = gatherConnectedThought(board, 'ask')
+  const run: RunRecord = {
+    id: 'run', startedAt: '', askAiCardId: 'ask', model: 'test', usedCardIds: compiled.usedCardIds,
+    usedConnectionIds: compiled.usedConnectionIds, modIds: compiled.modIds, appliedMods: compiled.appliedMods,
+    compiledInstruction: compiled.text, producedVersionId: 'version', status: 'done',
+  }
+  return { ...board, runs: [run], outputs: [{ id: 'output', resultCardId: 'result', chosenVersionId: 'version',
+    versions: [{ id: 'version', number: 1, text: 'Frozen answer', createdAt: '', fromRunId: 'run',
+      sourceContext: createSourceContextSnapshot(board, sourceRefsForCompiled('ask', compiled)) }] }] }
+}
+function added(board: SavedBoard, sourceId: string, pending: FollowUpInput[] = []): FollowUpInput {
+  const outcome = materializeFollowUpInput(board, 'version', sourceId, { pending })
+  if (!outcome.ok) throw new Error(outcome.reason)
+  return outcome.input
+}
+function state(board: SavedBoard, sourceId: string, pending: FollowUpInput[] = []) {
+  return listFollowUpInputCandidates(board, 'version', pending).find((candidate) => candidate.sourceId === sourceId)
+}
+
+describe('explicit follow-up context snapshots', () => {
+  it('dedupes frozen context and suggests only connected new or changed sources', () => {
+    const before = frozenBoard()
+    expect(suggestFollowUpInputs(before, 'version')).toEqual([])
+    expect(materializeFollowUpInput(before, 'version', 'source')).toEqual({ ok: false, reason: 'already-included' })
+    const live = { ...before, cards: [...before.cards.map((item) => item.id === 'source'
+      ? { ...item, blocks: [{ id: 'changed', text: 'Updated fact' }] } : item), card('new', 'New fact'), card('unrelated', 'Not added')],
+      connections: [...before.connections, connection('new', 'result')] }
+    expect(suggestFollowUpInputs(live, 'version').map((candidate) => [candidate.sourceId, candidate.state])).toEqual([
+      ['source', 'changed'], ['new', 'available'],
+    ])
+    const input = added(live, 'source')
+    expect(input.text).toContain('Updated fact')
+    expect(input.replaces).toBe(before.outputs[0].versions[0].sourceContext?.sources.find((source) => source.cardId === 'source')?.hash)
+    expect(before.runs[0].compiledInstruction).toContain('Original fact')
+    expect(state(live, 'unrelated')?.suggested).toBe(false)
+  })
+
+  it('does not traverse new cards into their own upstream context', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards, card('new', 'New'), card('upstream', 'Private')],
+      connections: [connection('new'), connection('upstream', 'new')] }
+    expect(suggestFollowUpInputs(live, 'version').map((candidate) => candidate.sourceId)).toEqual(['new'])
+    expect(added(live, 'new').text).not.toContain('Private')
+  })
+
+  it('distinguishes summarized, dropped, and actually full original contributions', () => {
+    const before = frozenBoard()
+    const budget = { budgetTokens: 100, estimatedTokens: 150, finalTokens: 90, compactedCardIds: ['source'], droppedCardIds: [], mode: 'when-needed' as const }
+    const summarized = { ...before, runs: [{ ...before.runs[0], contextBudget: budget,
+      compiledInstruction: before.runs[0].compiledInstruction.replace('Original fact', 'A summary') }] }
+    expect(state(summarized, 'source')?.state).toBe('summarized')
+    expect(added(summarized, 'source').text).toContain('Original fact')
+    const dropped = { ...summarized, runs: [{ ...summarized.runs[0],
+      contextBudget: { ...budget, compactedCardIds: [], droppedCardIds: ['source'] } }] }
+    expect(state(dropped, 'source')?.state).toBe('available')
+    expect(added(dropped, 'source').replaces).toBeUndefined()
+    expect(state({ ...before, runs: [{ ...before.runs[0], contextBudget: budget }] }, 'source')?.state).toBe('already-included')
+  })
+
+  it('freezes attachment bytes and saved URL metadata without fetching', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards,
+      card('attachment', '', { assets: [asset, { ...asset, id: 'file', kind: 'file' as const, name: 'evidence.pdf', mimeType: 'application/pdf', dataUrl: 'data:application/pdf;base64,Yg==' }] }),
+      card('url', '', { linkPreview: { url: 'https://example.com/evidence', status: 'ready' as const, title: 'Saved title', description: 'Saved description' } }),
+    ] }
+    const input = added(live, 'attachment')
+    expect(input.assets).toEqual(live.cards.find((item) => item.id === 'attachment')?.assets?.map(({ kind, name, mimeType, dataUrl }) => ({ kind, name, mimeType, dataUrl })))
+    expect(input.assets?.[0]).not.toBe(asset)
+    expect(added(live, 'url').text).toContain('https://example.com/evidence')
+    expect(added(live, 'url').text).toContain('Saved description')
+  })
+
+  it('keeps Avoid/Light roles and the chosen Result version with settled follow-ups', () => {
+    const before = frozenBoard([], [])
+    const live: SavedBoard = { ...before,
+      cards: [...before.cards, card('other', '', { kind: 'result' }), card('light', 'A subtle clue')],
+      connections: [connection('other', 'result', { polarity: 'pushesAgainst', reason: 'Already tried' }), connection('light', 'result', { strength: 'weak' })],
+      outputs: [...before.outputs, { id: 'other-output', resultCardId: 'other', chosenVersionId: 'chosen', versions: [
+        { id: 'old', number: 1, fromRunId: 'other-run', text: 'Old answer', createdAt: '' },
+        { id: 'chosen', number: 2, fromRunId: 'other-run', text: 'Chosen answer', createdAt: '', followUpThread: { messages: [
+          { id: 'q', role: 'user', text: 'A visible follow-up', createdAt: '', status: 'complete' },
+          { id: 'partial', role: 'assistant', text: 'Still streaming', createdAt: '', status: 'streaming' },
+        ] } },
+      ] }],
+    }
+    const input = added(live, 'other')
+    expect(input.text).toContain('version 2')
+    expect(input.text).toContain('Chosen answer')
+    expect(input.text).toContain('A visible follow-up')
+    expect(input.text).toContain('Already tried')
+    expect(input.text).not.toContain('Old answer')
+    expect(input.text).not.toContain('Still streaming')
+    expect(state(live, 'other')?.role).toBe('avoid')
+    expect(state(live, 'light')?.role).toBe('light')
+  })
+
+  it('materializes Groups and Mods through their existing contribution projections', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards, card('group', '', { kind: 'group' }),
+      card('member', 'Group material', { groupId: 'group', assets: [asset] }),
+      card('mod', '', { kind: 'mod', modV2: createSeedMod('slider', { title: 'Rigor' }) }),
+    ] }
+    expect(added(live, 'group').text).toContain('Group material')
+    expect(added(live, 'group').assets).toHaveLength(1)
+    expect(added(live, 'mod').text).toContain('How to read it:')
+    expect(state(live, 'mod')?.role).toBe('mod')
+  })
+
+  it('dedupes sent and staged inputs, then explicitly replaces or resends them', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards, card('new', 'First snapshot')] }
+    const input = added(live, 'new')
+    expect(materializeFollowUpInput(live, 'version', 'new', { pending: [input] })).toEqual({ ok: false, reason: 'already-included' })
+    expect(materializeFollowUpInput(live, 'version', 'new', { pending: [input], resend: true })).toMatchObject({ ok: true, input: { replaces: input.fingerprint } })
+    const sent: SavedBoard = { ...live, outputs: [{ ...live.outputs[0], versions: [{ ...live.outputs[0].versions[0], followUpThread: { messages: [
+      { id: 'sent', role: 'user', text: 'Use this', status: 'complete', createdAt: '', inputs: [input] },
+      { id: 'answer', role: 'assistant', text: 'Noted', status: 'complete', createdAt: '' },
+    ] } }] }] }
+    expect(state(sent, 'new')?.state).toBe('already-included')
+    const changed = { ...sent, cards: sent.cards.map((item) => item.id === 'new' ? { ...item, blocks: [{ id: 'edit', text: 'Second snapshot' }] } : item) }
+    expect(added(changed, 'new').replaces).toBe(input.fingerprint)
+    expect(input.text).toContain('First snapshot')
+  })
+
+  it.each(['failed', 'stopped', 'streaming'] as const)('allows a Card to be added after a %s turn', status => {
+    const board = frozenBoard([card('new', 'Unsent')], [])
+    const input = added(board, 'new')
+    board.outputs[0].versions[0].followUpThread = { messages: [
+      { id: 'question', role: 'user', text: 'Use this', status: 'complete', createdAt: '', inputs: [input] },
+      { id: 'answer', role: 'assistant', text: 'Partial', status, createdAt: '' },
+    ] }
+    expect(state(board, 'new')?.state).toBe('available')
+    expect(added(board, 'new').replaces).toBeUndefined()
+  })
+
+  it('rejects missing, self-referencing, empty and oversized inputs without truncation', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards.map((item) => item.id === 'result' ? { ...item, groupId: 'group' } : item),
+      card('empty'), card('title', 'Heading', { kind: 'title' }), card('group', '', { kind: 'group' }),
+      card('large', 'x'.repeat(FOLLOW_UP_INPUT_LIMITS.maxTextLength)),
+    ] }
+    expect(materializeFollowUpInput(live, 'version', 'missing')).toEqual({ ok: false, reason: 'missing-card' })
+    expect(materializeFollowUpInput(live, 'missing', 'empty')).toEqual({ ok: false, reason: 'missing-version' })
+    expect(materializeFollowUpInput(live, 'version', 'result')).toEqual({ ok: false, reason: 'self-reference' })
+    expect(materializeFollowUpInput(live, 'version', 'group')).toEqual({ ok: false, reason: 'self-reference' })
+    expect(materializeFollowUpInput(live, 'version', 'empty')).toEqual({ ok: false, reason: 'empty' })
+    expect(materializeFollowUpInput(live, 'version', 'large')).toEqual({ ok: false, reason: 'too-large' })
+    expect(listFollowUpInputCandidates(live, 'version').map((candidate) => candidate.sourceId)).not.toContain('title')
+  })
+  it('uses a Group saved digest only when its connection requests compression', () => {
+    const before = frozenBoard([], [])
+    const live: SavedBoard = { ...before, cards: [...before.cards,
+      card('group', '', { kind: 'group' }), card('member', 'Private full member', { groupId: 'group' }),
+    ], connections: [connection('group', 'result', { meta: { groupMode: 'compress' } })],
+    outputs: [...before.outputs, { id: 'digest-output', resultCardId: 'group', versions: [
+      { id: 'digest', number: 3, text: 'Saved group digest', fromRunId: 'digest-run', createdAt: '' },
+    ] }] }
+    const input = added(live, 'group')
+    expect(input.text).toContain('Saved group digest')
+    expect(input.text).toContain('version 3')
+    expect(input.text).not.toContain('Private full member')
+    expect(materializeFollowUpInput({ ...live, outputs: before.outputs }, 'version', 'group'))
+      .toEqual({ ok: false, reason: 'empty' })
+  })
+
+  it('keeps content fingerprints stable when Card IDs are remapped', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards, card('new', 'Same content', { title: 'Stable title' })] }
+    const input = added(live, 'new')
+    const imported = { ...live, cards: live.cards.map((item) => item.id === 'new' ? { ...item, id: 'imported' } : item) }
+    expect(added(imported, 'imported').fingerprint).toBe(input.fingerprint)
+  })
+
+  it('enforces the combined staged attachment limit before Add', () => {
+    const before = frozenBoard([], [])
+    const live = { ...before, cards: [...before.cards, card('new', 'New file', { assets: [asset] })] }
+    const prior: FollowUpInput = { sourceId: 'prior', title: 'Prior', text: 'Prior', fingerprint: 'prior', assets: [
+      { kind: 'file', name: 'large.pdf', mimeType: 'application/pdf', dataUrl: 'x'.repeat(FOLLOW_UP_INPUT_LIMITS.maxTotalAssetDataUrlLength) },
+    ] }
+    expect(materializeFollowUpInput(live, 'version', 'new', { pending: [prior] }))
+      .toEqual({ ok: false, reason: 'too-large' })
+  })
+
+})

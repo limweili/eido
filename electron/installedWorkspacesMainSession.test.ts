@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createInstalledWorkspacesMainSession } from './installedWorkspacesMainSession'
+import { assertWorkspaceRequest, createInstalledWorkspacesBridge } from './workspaceBridgeContract'
+
+const id = '00000000-0000-4000-8000-000000000000'
+
+describe('installed workspace bridge', () => {
+  function fixture() {
+    const target = { mainFrame: { url: 'eido://app/' } }
+    const event = { sender: target, senderFrame: target.mainFrame }
+    const service = {
+      describe: vi.fn(async () => ({ id, name: 'Project' })),
+      resolveWorkspaceRoots: vi.fn(async () => ['/unused']),
+      boardFolders: vi.fn(async () => ({ workspaceId: id, folders: [{ id, name: 'Project' }] })),
+      addBoardFolder: vi.fn(async () => ({ workspaceId: id, folders: [{ id, name: 'Project' }] })),
+      forgetBoardFolders: vi.fn(async () => ({ folders: [] })),
+      removeBoardFolder: vi.fn(async () => ({ folders: [] })),
+      preview: vi.fn(async () => ({ kind: 'text' as const, content: 'Preview', name: 'file.txt' })),
+      boardFilesDirectory: vi.fn(async () => '/unused'),
+      previewBoardFile: vi.fn(async () => ({ kind: 'text' as const, content: 'Private', name: 'report.txt' })),
+      locate: vi.fn(async () => ({ folderId: id, path: 'file.txt' })),
+      openFile: vi.fn(async () => true),
+      skills: vi.fn(async () => [{ name: 'review', description: 'Review work' }]),
+      close: vi.fn(),
+    }
+    const session = createInstalledWorkspacesMainSession({ service, target })
+    return { service, session, event, target }
+  }
+
+  it('routes the exact trusted bridge without returning native paths', async () => {
+    const { service, session, event } = fixture()
+    const bridge = createInstalledWorkspacesBridge((request) => session.route(event, [request]))
+    await expect(bridge.describe(id)).resolves.toEqual({ id, name: 'Project' })
+    await expect(bridge.preview(id, 'file.txt', id)).resolves.toMatchObject({ content: 'Preview' })
+    await expect(bridge.skills('codex', id)).resolves.toHaveLength(1)
+    expect(service.preview).toHaveBeenCalledWith(id, 'file.txt', id)
+    await expect(bridge.previewBoardFile('board-a', 'report.txt')).resolves.toMatchObject({ content: 'Private' })
+    expect(service.previewBoardFile).toHaveBeenCalledWith('board-a', 'report.txt')
+    await expect(bridge.locate('board-a', 'file.txt:3')).resolves.toEqual({ folderId: id, path: 'file.txt' })
+    await expect(bridge.openFile('board-a', { folderId: id, path: 'report.html' }, 'browser')).resolves.toBe(true)
+    expect(service.openFile).toHaveBeenCalledWith('board-a', { folderId: id, path: 'report.html' }, 'browser')
+    expect('choose' in bridge).toBe(false)
+    await expect(bridge.boardFolders!('board-a')).resolves.toEqual({ workspaceId: id, folders: [{ id, name: 'Project' }] })
+    await expect(bridge.addBoardFolder!('board-a')).resolves.toMatchObject({ workspaceId: id })
+    await expect(bridge.removeBoardFolder!('board-a', id)).resolves.toEqual({ folders: [] })
+    expect(service.removeBoardFolder).toHaveBeenCalledWith('board-a', id)
+    await expect(bridge.forgetBoardFolders('board-a')).resolves.toEqual({ folders: [] })
+    expect(service.forgetBoardFolders).toHaveBeenCalledWith('board-a')
+  })
+
+  it('rejects foreign frames, unknown operations, raw paths and closed sessions', async () => {
+    const { service, session, event, target } = fixture()
+    const allowed = [{ version: 1, operation: 'boardFolders', ideaId: 'board-a' }]
+    await expect(session.route(event, allowed)).resolves.toMatchObject({ workspaceId: id })
+    service.boardFolders.mockClear()
+    await expect(session.route({ ...event, senderFrame: { url: 'eido://app/' } }, allowed)).rejects.toThrow('denied')
+    await expect(session.route({ ...event, sender: { ...target } }, allowed)).rejects.toThrow('denied')
+    target.mainFrame.url = 'https://example.com/'
+    await expect(session.route(event, allowed)).rejects.toThrow('denied')
+    target.mainFrame.url = 'eido://app/'
+    for (const request of [
+      { version: 1, operation: 'exec', command: 'tool' },
+      { version: 1, operation: 'choose' },
+      { version: 1, operation: 'choose', path: '/injected' },
+      { version: 1, operation: 'describe', id: '/injected' },
+      { version: 1, operation: 'skills', provider: 'unknown' },
+      { version: 1, operation: 'addBoardFolder', ideaId: 'board-a', path: '/injected' },
+      { version: 1, operation: 'removeBoardFolder', ideaId: 'board-a', folderId: '/injected' },
+      { version: 1, operation: 'boardFolders', ideaId: '' },
+      { version: 1, operation: 'preview', id, path: 'file.txt' },
+      { version: 1, operation: 'previewBoardFile', path: 'report.txt' },
+      { version: 1, operation: 'locate', ideaId: 'board-a' },
+      { version: 1, operation: 'locate', ideaId: 'board-a', target: 'a.md', root: '/injected' },
+      { version: 1, operation: 'preview', id, path: 'file.txt', folderId: '/injected' },
+      { version: 1, operation: 'openFile', ideaId: 'board-a', folderId: id, path: 'a.html' },
+      { version: 1, operation: 'openFile', ideaId: 'board-a', folderId: id, path: 'a.html', mode: 'app' },
+      { version: 1, operation: 'openFile', ideaId: 'board-a', folderId: '/injected', path: 'a.html', mode: 'folder' },
+      { version: 1, operation: 'openFile', ideaId: 'board-a', folderId: id, path: 'a.html', mode: 'folder', root: '/injected' },
+    ]) expect(() => assertWorkspaceRequest(request)).toThrow('denied')
+    session.close()
+    await expect(session.route(event, allowed)).rejects.toThrow('denied')
+    expect(service.boardFolders).not.toHaveBeenCalled()
+  })
+
+  it('accepts only a yes or no after opening a file', async () => {
+    const bridge = createInstalledWorkspacesBridge(async () => '/private/report.html')
+    await expect(bridge.openFile('board-a', { folderId: id, path: 'report.html' }, 'folder')).rejects.toThrow('denied')
+  })
+
+  it('validates folder-set responses and preserves unavailable folders for removal', async () => {
+    const bridge = createInstalledWorkspacesBridge(async () => ({ workspaceId: id, folders: [{ id, name: 'Missing', unavailable: true }] }))
+    await expect(bridge.boardFolders!('board-a')).resolves.toMatchObject({ folders: [{ unavailable: true }] })
+    for (const value of [
+      { folders: [{ id, name: 'Project' }] },
+      { workspaceId: id, folders: [] },
+      { workspaceId: id, folders: [{ id, name: 'Project', path: '/private' }] },
+    ]) {
+      const invalid = createInstalledWorkspacesBridge(async () => value)
+      await expect(invalid.boardFolders!('board-a')).rejects.toThrow('denied')
+    }
+  })
+
+  it('accepts a drawn page only for HTML and within its size limit', async () => {
+    const page = { kind: 'html', name: 'report.html', content: '<h1>A</h1>' }
+    const bridge = (value: unknown) => createInstalledWorkspacesBridge(async () => value).previewBoardFile!('board-a', 'report.html')
+    await expect(bridge({ ...page, rendered: '<svg></svg>' })).resolves.toEqual({ ...page, rendered: '<svg></svg>' })
+    for (const value of [
+      { ...page, kind: 'markdown', rendered: 'x' }, { ...page, rendered: 1 }, { ...page, rendered: 'x'.repeat(4 * 1024 * 1024 + 1) },
+    ]) await expect(bridge(value)).rejects.toThrow('denied')
+  })
+})

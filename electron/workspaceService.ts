@@ -1,0 +1,501 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import os from 'node:os'
+import { Data, Effect, Semaphore } from 'effect'
+import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
+import { callsFailingAs, runRejectingUntagged } from '../src/shared/promiseBoundary'
+import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceSkill } from './workspaceBridgeContract'
+import { discoverWorkspaceSkills } from './workspaceSkillCatalog'
+import { resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
+
+const MAX_TEXT_BYTES = 1024 * 1024
+const MAX_BINARY_BYTES = 8 * 1024 * 1024
+type Binding = WorkspaceDescription & Readonly<{ path: string; device: string; inode: string; birthtime: string }>
+type BoardBinding = Readonly<{ ideaId: string; workspaceId: string; folders: readonly Binding[] }>
+
+class WorkspaceFolderRevoked extends Data.TaggedError('WorkspaceFolderRevoked') {
+  override readonly message = 'Choose the workspace folder again'
+}
+
+class WorkspaceBoardUnavailable extends Data.TaggedError('WorkspaceBoardUnavailable') {
+  override readonly message = 'Workspace Board is unavailable'
+}
+
+class WorkspaceFolderUnavailable extends Data.TaggedError('WorkspaceFolderUnavailable') {
+  override readonly message = 'Workspace folder is unavailable'
+}
+
+class WorkspaceFolderProtected extends Data.TaggedError('WorkspaceFolderProtected') {
+  override readonly message = 'Choose a project folder outside Eido app data, rather than your home folder or an entire drive.'
+}
+
+class WorkspaceFilesFailed extends Data.TaggedError('WorkspaceFilesFailed')<{ cause: unknown }> {}
+
+class WorkspaceHostFailed extends Data.TaggedError('WorkspaceHostFailed')<{ cause: unknown }> {}
+
+type WorkspaceFailure =
+  | WorkspaceFolderRevoked
+  | WorkspaceBoardUnavailable
+  | WorkspaceFolderUnavailable
+  | WorkspaceFolderProtected
+  | WorkspaceFilesFailed
+  | WorkspaceHostFailed
+
+const files = callsFailingAs(WorkspaceFilesFailed)
+
+const host = <A>(work: () => A | Promise<A>) => Effect.tryPromise({
+  try: async () => work(),
+  catch: (cause) => new WorkspaceHostFailed({ cause }),
+})
+
+export type WorkspaceService = Readonly<{
+  describe(id: string): Promise<WorkspaceDescription | null>
+  resolveWorkspaceRoots(id: string | undefined, ideaId: string): Promise<readonly string[]>
+  boardFolders(ideaId: string): Promise<BoardFolders>
+  forgetBoardFolders(ideaId: string): Promise<BoardFolders>
+  addBoardFolder(ideaId: string): Promise<BoardFolders>
+  removeBoardFolder(ideaId: string, folderId: string): Promise<BoardFolders>
+  preview(id: string, file: string, folderId: string): Promise<WorkspacePreview | null>
+  boardFilesDirectory(ideaId: string): Promise<string | undefined>
+  previewBoardFile(ideaId: string, file: string): Promise<WorkspacePreview | null>
+  locate(ideaId: string, target: string): Promise<WorkspaceFileReference | null>
+  openFile(ideaId: string, file: WorkspaceFileReference, mode: WorkspaceOpenMode): Promise<boolean>
+  skills(provider: LocalHarnessId, id?: string): Promise<readonly WorkspaceSkill[]>
+  close(): void
+}>
+
+export function createWorkspaceService(options: Readonly<{
+  root?: string
+  filesRoot?: string
+  chooseDirectory(): Promise<string | null>
+  beforeFolderChange?(ideaId: string, deleting: boolean): void | Promise<unknown>
+  openFile?(file: string, mode: WorkspaceOpenMode): void | Promise<void>
+  renderPage?(html: string): Promise<string | undefined>
+  homeDirectory?: string
+  protectedDirectories?: readonly string[]
+}>): WorkspaceService {
+  const boards = new Map<string, BoardBinding>()
+  const sets = new Map<string, BoardBinding>()
+  const changes = Semaphore.makeUnsafe(1)
+  let chooser: { ideaId: string; canceled: boolean } | undefined
+  let closed = false
+  const boardManifest = options.root && path.join(options.root, 'boards.json')
+
+  const load = Effect.runSync(Effect.cached(Effect.map(readManifest(boardManifest), (stored) => {
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return
+    const record = stored as Record<string, unknown>
+    if (record.version !== 1 || !Array.isArray(record.boards) || Object.keys(record).sort().join(',') !== 'boards,version') return
+    for (const candidate of record.boards) {
+      if (!validBoardBinding(candidate) || boards.has(candidate.ideaId) || sets.has(candidate.workspaceId)) continue
+      boards.set(candidate.ideaId, candidate)
+      sets.set(candidate.workspaceId, candidate)
+    }
+  })))
+
+  const save = Effect.fnUntraced(function* (value: unknown) {
+    if (!options.root || !boardManifest) return
+    const root = options.root
+    const json = JSON.stringify(value)
+    const temporary = path.join(root, `.boards-${randomUUID()}.tmp`)
+    yield* files(() => mkdir(root, { recursive: true, mode: 0o700 }))
+    yield* Effect.acquireUseRelease(
+      files(() => open(temporary, 'wx', 0o600)),
+      (handle) => Effect.andThen(files(() => handle.writeFile(json)), files(() => handle.sync())),
+      (handle) => files(() => handle.close()),
+    ).pipe(
+      Effect.andThen(files(() => rename(temporary, boardManifest))),
+      Effect.ensuring(Effect.ignore(files(() => rm(temporary, { force: true })))),
+    )
+  })
+
+  const resolveBinding = Effect.fnUntraced(function* (binding: Binding) {
+    const current = yield* inspectFolder(binding.path)
+    if (!current || !sameWorkspacePath(current.path, binding.path) || current.device !== binding.device
+      || current.inode !== binding.inode || current.birthtime !== binding.birthtime) {
+      return yield* new WorkspaceFolderRevoked()
+    }
+    yield* assertAllowedFolder(current)
+    return binding.path
+  })
+
+  const resolveSetRoots = Effect.fnUntraced(function* (id: string, ideaId?: string) {
+    if (closed || !WORKSPACE_ID.test(id)) return yield* new WorkspaceFolderRevoked()
+    yield* load
+    const selected = sets.get(id)
+    if (!selected || (ideaId !== undefined && selected.ideaId !== ideaId)) return yield* new WorkspaceFolderRevoked()
+    const roots = yield* Effect.forEach(selected.folders, resolveBinding, { concurrency: 'unbounded' })
+    if (closed || sets.get(id) !== selected) return yield* new WorkspaceFolderRevoked()
+    return roots
+  })
+
+  const resolveWorkspaceRoots = Effect.fnUntraced(function* (id: string | undefined, ideaId: string) {
+    if (!validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
+    yield* changes.withPermit(Effect.void)
+    if (id !== undefined) return yield* resolveSetRoots(id, ideaId)
+    yield* load
+    if (closed || boards.has(ideaId)) return yield* new WorkspaceFolderRevoked()
+    return []
+  })
+
+  function boardFilesPath(ideaId: string): string | undefined {
+    if (closed || !options.filesRoot || !validWorkspaceBoardId(ideaId)) return undefined
+    return path.join(options.filesRoot, `board-${createHash('sha256').update(ideaId).digest('hex').slice(0, 12)}`)
+  }
+
+  const drawn = Effect.fnUntraced(function* (preview: WorkspacePreview | null) {
+    const { renderPage } = options
+    if (preview?.kind !== 'html' || !renderPage || !/<script\b/i.test(preview.content)) return preview
+    const rendered = yield* Effect.orElseSucceed(host(() => renderPage(preview.content)), () => undefined)
+    return rendered ? { ...preview, rendered } : preview
+  })
+
+  const existingBoardFiles = Effect.fnUntraced(function* (ideaId: string) {
+    const directory = boardFilesPath(ideaId)
+    if (!directory) return undefined
+    const info = yield* Effect.orElseSucceed(files(() => lstat(directory)), () => undefined)
+    return info?.isDirectory() ? yield* files(() => realpath(directory)) : undefined
+  })
+
+  const boardFolders = Effect.fnUntraced(function* (ideaId: string): Effect.fn.Return<BoardFolders, WorkspaceFailure> {
+    if (closed || !validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
+    yield* load
+    const selected = boards.get(ideaId)
+    if (!selected) return { folders: [] }
+    const folders = yield* Effect.forEach(selected.folders, (binding) => Effect.match(resolveBinding(binding), {
+      onSuccess: () => ({ id: binding.id, name: binding.name }),
+      onFailure: () => ({ id: binding.id, name: binding.name, unavailable: true as const }),
+    }), { concurrency: 'unbounded' })
+    if (boards.get(ideaId) !== selected) return yield* boardFolders(ideaId)
+    return { workspaceId: selected.workspaceId, folders }
+  })
+
+  const changeBoard = Effect.fnUntraced(function* (
+    ideaId: string,
+    change: (folders: readonly Binding[]) => readonly Binding[],
+    deleting = false,
+  ) {
+    if (closed || !validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
+    const stopping = yield* changes.withPermit(Effect.gen(function* () {
+      yield* load
+      if (closed) return yield* new WorkspaceBoardUnavailable()
+      const previous = boards.get(ideaId)
+      const before = previous?.folders ?? []
+      const folders = change(before)
+      if (folders === before && !deleting) return { stopped: undefined }
+      const stopping = yield* Effect.try({
+        try: () => ({ stopped: options.beforeFolderChange?.(ideaId, deleting) }),
+        catch: (cause) => new WorkspaceHostFailed({ cause }),
+      })
+      if (folders === before) return stopping
+      const next: BoardBinding | undefined = folders.length ? { ideaId, workspaceId: randomUUID(), folders } : undefined
+      const saved = new Map(boards)
+      if (next) saved.set(ideaId, next)
+      else saved.delete(ideaId)
+      yield* save({ version: 1, boards: [...saved.values()] })
+      if (previous) sets.delete(previous.workspaceId)
+      if (next) { boards.set(ideaId, next); sets.set(next.workspaceId, next) }
+      else boards.delete(ideaId)
+      return stopping
+    }))
+    return { ...stopping, current: yield* boardFolders(ideaId) }
+  })
+
+  const forgetBoardFolders = Effect.fnUntraced(function* (ideaId: string) {
+    if (chooser?.ideaId === ideaId) chooser.canceled = true
+    const { stopped, current } = yield* changeBoard(ideaId, (folders) => folders.length ? [] : folders, true)
+    const directory = boardFilesPath(ideaId)
+    yield* host(() => stopped)
+    if (directory) yield* Effect.ignore(files(() => rm(directory, { recursive: true, force: true })))
+    return current
+  })
+
+  const pickFolder = Effect.gen(function* () {
+    const selected = yield* host(() => options.chooseDirectory())
+    if (closed || !selected) return null
+    const folder = yield* inspectFolder(selected)
+    if (closed || !folder) return null
+    yield* assertAllowedFolder(folder)
+    const name = path.basename(folder.path)
+    if (!name || name.length > 255 || /[\\/\0\r\n]/.test(name)) return null
+    return { ...folder, id: randomUUID(), name }
+  })
+
+  const addBoardFolder = Effect.fnUntraced(function* (ideaId: string) {
+    if (closed || !validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
+    if (chooser) return yield* boardFolders(ideaId)
+    const choosing = { ideaId, canceled: false }
+    chooser = choosing
+    const added = yield* Effect.gen(function* () {
+      const folder = yield* pickFolder
+      if (!folder || choosing.canceled) return undefined
+      return yield* changeBoard(ideaId, (folders) => {
+        if (folders.some(existing => sameBinding(existing, folder))) return folders
+        const old = folders.findIndex(existing => sameWorkspacePath(existing.path, folder.path))
+        return old < 0 ? [...folders, folder] : folders.map((existing, index) => index === old ? folder : existing)
+      })
+    }).pipe(Effect.ensuring(Effect.sync(() => { chooser = undefined })))
+    return added ? added.current : yield* boardFolders(ideaId)
+  })
+
+  const removeBoardFolder = Effect.fnUntraced(function* (ideaId: string, folderId: string) {
+    if (!WORKSPACE_ID.test(folderId)) return yield* new WorkspaceFolderUnavailable()
+    const { current } = yield* changeBoard(ideaId, folders => folders.some(folder => folder.id === folderId)
+      ? folders.filter(folder => folder.id !== folderId) : folders)
+    return current
+  })
+
+  const describe = Effect.fnUntraced(function* (id: string) {
+    yield* resolveSetRoots(id)
+    const binding = sets.get(id)?.folders[0]
+    return binding ? { id, name: binding.name } : null
+  })
+
+  const preview = Effect.fnUntraced(function* (id: string, file: string, folderId: string) {
+    yield* load
+    const selected = sets.get(id)
+    const folder = selected?.folders.find(binding => binding.id === folderId)
+    if (closed || !folder) return null
+    const root = yield* resolveBinding(folder)
+    if (closed || sets.get(id) !== selected) return null
+    const result = yield* drawn(yield* previewFile(root, file))
+    return !closed && sets.get(id) === selected ? result : null
+  })
+
+  const boardFilesDirectory = Effect.fnUntraced(function* (ideaId: string) {
+    const directory = boardFilesPath(ideaId)
+    if (!directory) return undefined
+    yield* files(() => mkdir(directory, { recursive: true, mode: 0o700 }))
+    return yield* existingBoardFiles(ideaId)
+  })
+
+  const previewBoardFile = Effect.fnUntraced(function* (ideaId: string, file: string) {
+    const root = yield* existingBoardFiles(ideaId)
+    return root ? yield* drawn(yield* previewFile(root, file)) : null
+  })
+
+  const locate = Effect.fnUntraced(function* (ideaId: string, target: string) {
+    const file = linkedFile(target)
+    if (closed || !file || !validWorkspaceBoardId(ideaId)) return null
+    yield* load
+    const roots: { id: string; root: string }[] = []
+    for (const binding of boards.get(ideaId)?.folders ?? []) {
+      const root = yield* Effect.orElseSucceed(resolveBinding(binding), () => undefined)
+      if (root) roots.push({ id: binding.id, root })
+    }
+    const own = yield* existingBoardFiles(ideaId)
+    if (own) roots.push({ id: BOARD_FILES_ID, root: own })
+    const requested = path.isAbsolute(file) ? yield* files(() => realpath(file)) : file
+    for (const { id, root } of roots) {
+      const match = resolveWorkspacePreviewPath(root, requested)
+      if (!match) continue
+      const info = yield* Effect.orElseSucceed(files(() => lstat(match.absolute)), () => undefined)
+      if (info?.isFile()) return { folderId: id, path: match.parts.join('/') }
+    }
+    return null
+  })
+
+  const openFile = Effect.fnUntraced(function* (ideaId: string, file: WorkspaceFileReference, mode: WorkspaceOpenMode) {
+    const openInHost = options.openFile
+    if (closed || !openInHost || !validWorkspaceBoardId(ideaId)) return false
+    yield* load
+    const selected = boards.get(ideaId)
+    const folder = selected?.folders.find(binding => binding.id === file.folderId)
+    const root = file.folderId === BOARD_FILES_ID ? yield* existingBoardFiles(ideaId) : folder && (yield* resolveBinding(folder))
+    const resolved = root && (yield* containedFile(root, file.path))
+    if (!resolved || (mode === 'browser' && previewFormat(path.extname(resolved).toLowerCase())?.kind !== 'html')) return false
+    if (closed || boards.get(ideaId) !== selected) return false
+    yield* host(() => openInHost(resolved, mode))
+    return true
+  })
+
+  const listSkills = Effect.fnUntraced(function* (provider: LocalHarnessId, id?: string) {
+    yield* load
+    const roots = id ? yield* resolveSetRoots(id) : [undefined]
+    const selected = id ? sets.get(id) : undefined
+    const skills = new Map<string, WorkspaceSkill>()
+    for (const root of roots) {
+      for (const skill of yield* files(() => discoverWorkspaceSkills(provider, root, options.homeDirectory))) {
+        if (!skills.has(skill.name) && skills.size < 200) skills.set(skill.name, skill)
+      }
+    }
+    return !closed && (!id || sets.get(id) === selected)
+      ? [...skills.values()].sort((left, right) => left.name.localeCompare(right.name)) : []
+  })
+
+  const assertAllowedFolder = Effect.fnUntraced(function* (folder: Omit<Binding, 'id' | 'name'>) {
+    const home = yield* canonicalLocation(options.homeDirectory ?? os.homedir())
+    const protectedPaths = yield* Effect.forEach(
+      [...(options.protectedDirectories ?? []), ...(options.root ? [options.root] : [])],
+      canonicalLocation, { concurrency: 'unbounded' },
+    )
+    const parent = yield* files(() => stat(path.dirname(folder.path), { bigint: true }))
+    if (String(parent.dev) !== folder.device || isProtectedWorkspacePath(folder.path, home, protectedPaths)) {
+      return yield* new WorkspaceFolderProtected()
+    }
+  })
+
+  return Object.freeze({
+    boardFolders: (ideaId) => runRejectingUntagged(boardFolders(ideaId)),
+    forgetBoardFolders: (ideaId) => runRejectingUntagged(forgetBoardFolders(ideaId)),
+    addBoardFolder: (ideaId) => runRejectingUntagged(addBoardFolder(ideaId)),
+    removeBoardFolder: (ideaId, folderId) => runRejectingUntagged(removeBoardFolder(ideaId, folderId)),
+    describe: (id) => runRejectingUntagged(Effect.orElseSucceed(describe(id), () => null)),
+    resolveWorkspaceRoots: (id, ideaId) => runRejectingUntagged(resolveWorkspaceRoots(id, ideaId)),
+    preview: (id, file, folderId) => runRejectingUntagged(Effect.orElseSucceed(preview(id, file, folderId), () => null)),
+    boardFilesDirectory: (ideaId) => runRejectingUntagged(boardFilesDirectory(ideaId)),
+    previewBoardFile: (ideaId, file) => runRejectingUntagged(Effect.orElseSucceed(previewBoardFile(ideaId, file), () => null)),
+    locate: (ideaId, target) => runRejectingUntagged(Effect.orElseSucceed(locate(ideaId, target), () => null)),
+    openFile: (ideaId, file, mode) => runRejectingUntagged(Effect.orElseSucceed(openFile(ideaId, file, mode), () => false)),
+    skills: (provider, id) => runRejectingUntagged(Effect.orElseSucceed(listSkills(provider, id), () => [])),
+    close() { closed = true },
+  })
+}
+
+function linkedFile(target: string): string | undefined {
+  try {
+    if (!/^file:/i.test(target) && /^[a-z][a-z0-9+.-]+:(?!\d)/i.test(target)) return undefined
+    const file = /^file:/i.test(target) ? fileURLToPath(target.replace(/[?#].*$/, ''))
+      : decodeURIComponent(target).replace(/#L?\d.*$/i, '').replace(/(\.[a-z0-9]+)(?::\d+){1,2}$/i, '$1').replace(/^\.\//, '')
+    return /^[\\/]{2}/.test(file) ? undefined : file
+  } catch { return undefined }
+}
+
+const readManifest = Effect.fnUntraced(function* (file: string | undefined) {
+  if (!file) return undefined
+  const info = yield* files(() => lstat(file))
+  if (!info.isFile() || info.isSymbolicLink()) return undefined
+  return yield* files(async (): Promise<unknown> => JSON.parse(await readFile(file, 'utf8')))
+}, Effect.orElseSucceed(() => undefined))
+
+function sameBinding(left: Binding, right: Binding): boolean {
+  return sameWorkspacePath(left.path, right.path) && left.device === right.device
+    && left.inode === right.inode && left.birthtime === right.birthtime
+}
+
+function validBoardBinding(value: unknown): value is BoardBinding {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  const folders = record.folders
+  return Object.keys(record).sort().join(',') === 'folders,ideaId,workspaceId'
+    && validWorkspaceBoardId(record.ideaId) && typeof record.workspaceId === 'string' && WORKSPACE_ID.test(record.workspaceId)
+    && Array.isArray(folders) && folders.length > 0 && folders.every(validBinding)
+    && new Set(folders.map(folder => folder.id)).size === folders.length
+    && folders.every((folder, index) => !folders.slice(0, index).some(other => sameWorkspacePath(folder.path, other.path)))
+}
+
+export function isProtectedWorkspacePath(
+  folder: string, home: string, protectedDirectories: readonly string[], platform: NodeJS.Platform = process.platform,
+): boolean {
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  const contains = (directory: string, candidate: string): boolean => {
+    const relative = paths.relative(directory, candidate)
+    return !relative || (relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative))
+  }
+  return sameWorkspacePath(folder, paths.parse(folder).root, platform) || contains(folder, home)
+    || protectedDirectories.some(directory => contains(folder, directory) || contains(directory, folder))
+}
+
+const canonicalLocation = (candidate: string): Effect.Effect<string> => files(() => realpath(candidate)).pipe(
+  Effect.catch(() => {
+    const parent = path.dirname(candidate)
+    return parent === candidate
+      ? Effect.succeed(path.resolve(candidate))
+      : Effect.map(canonicalLocation(parent), (location) => path.join(location, path.basename(candidate)))
+  }),
+)
+
+const inspectFolder = Effect.fnUntraced(function* (candidate: string) {
+  if (!path.isAbsolute(candidate) || candidate.includes('\0')) return null
+  const canonical = yield* files(() => realpath(candidate))
+  const info = yield* files(() => stat(canonical, { bigint: true }))
+  if (!info.isDirectory()) return null
+  return { path: canonical, device: String(info.dev), inode: String(info.ino), birthtime: String(info.birthtimeNs) }
+}, Effect.orElseSucceed(() => null))
+
+function validBinding(value: unknown): value is Binding {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return Object.keys(record).sort().join(',') === 'birthtime,device,id,inode,name,path'
+    && typeof record.id === 'string' && WORKSPACE_ID.test(record.id)
+    && typeof record.path === 'string' && path.isAbsolute(record.path) && !record.path.includes('\0')
+    && typeof record.name === 'string' && record.name.length > 0 && record.name.length <= 255
+    && !/[\\/\0\r\n]/.test(record.name)
+    && typeof record.device === 'string' && /^\d+$/.test(record.device)
+    && typeof record.inode === 'string' && /^\d+$/.test(record.inode)
+    && typeof record.birthtime === 'string' && /^\d+$/.test(record.birthtime)
+}
+
+const containedFile = Effect.fnUntraced(function* (root: string, requested: string) {
+  const resolved = resolveWorkspacePreviewPath(root, requested)
+  if (!resolved) return null
+  const { absolute, parts } = resolved
+  let candidate = root
+  for (const [index, part] of parts.entries()) {
+    candidate = path.join(candidate, part)
+    const info = yield* files(() => lstat(candidate))
+    if (!(index < parts.length - 1 ? info.isDirectory() : info.isFile())) return null
+  }
+  return sameWorkspacePath(yield* files(() => realpath(absolute)), absolute) ? absolute : null
+})
+
+const previewFile = Effect.fnUntraced(function* (root: string, requested: string) {
+  const absolute = yield* containedFile(root, requested)
+  const format = absolute && previewFormat(path.extname(absolute).toLowerCase())
+  if (!absolute || !format) return null
+  return yield* Effect.acquireUseRelease(
+    files(() => open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))),
+    (handle) => readPreview(handle, absolute, format),
+    (handle) => files(() => handle.close()),
+  )
+})
+
+const readPreview = Effect.fnUntraced(function* (
+  handle: FileHandle, absolute: string, format: PreviewFormat,
+): Effect.fn.Return<WorkspacePreview | null, WorkspaceFilesFailed> {
+  const info = yield* files(() => handle.stat())
+  const binary = format.kind === 'image' || format.kind === 'pdf'
+  if (!info.isFile() || info.size > (binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES)) return null
+  const bytes = Buffer.alloc(info.size + 1)
+  let length = 0
+  while (length < bytes.length) {
+    const read = yield* files(() => handle.read(bytes, length, bytes.length - length, length))
+    if (!read.bytesRead) break
+    length += read.bytesRead
+  }
+  if (length > info.size || !sameWorkspacePath(yield* files(() => realpath(absolute)), absolute)) return null
+  const content = bytes.subarray(0, length)
+  const name = path.basename(absolute)
+  if (binary) {
+    if (!hasMagic(content, format.mime)) return null
+    return { kind: format.kind, content: `data:${format.mime};base64,${content.toString('base64')}`, name }
+  }
+  if (content.includes(0)) return null
+  const text = yield* Effect.try({
+    try: () => new TextDecoder('utf-8', { fatal: true }).decode(content),
+    catch: (cause) => new WorkspaceFilesFailed({ cause }),
+  })
+  return { kind: format.kind, content: text, name }
+})
+
+type PreviewFormat = Readonly<{ kind: WorkspacePreview['kind']; mime: string }>
+
+function previewFormat(extension: string): PreviewFormat | null {
+  const imageMimes: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
+  if (imageMimes[extension]) return { kind: 'image', mime: imageMimes[extension] }
+  if (extension === '.pdf') return { kind: 'pdf', mime: 'application/pdf' }
+  if (extension === '.md' || extension === '.markdown') return { kind: 'markdown', mime: 'text/plain' }
+  if (extension === '.html' || extension === '.htm') return { kind: 'html', mime: 'text/html' }
+  if (['.txt', '.log', '.csv', '.tsv', '.json', '.yaml', '.yml', '.toml', '.xml', '.js', '.jsx', '.ts', '.tsx', '.css', '.scss', '.py', '.rs', '.go', '.java', '.c', '.h', '.cpp', '.swift', '.kt', '.sh', '.sql', '.diff', '.patch'].includes(extension)) return { kind: 'text', mime: 'text/plain' }
+  return null
+}
+
+function hasMagic(bytes: Buffer, mime: string): boolean {
+  if (mime === 'application/pdf') return bytes.subarray(0, 5).toString() === '%PDF-'
+  if (mime === 'image/png') return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  if (mime === 'image/jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  if (mime === 'image/gif') return /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString())
+  return bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP'
+}

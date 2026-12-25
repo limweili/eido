@@ -1,0 +1,180 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+html {
+  font-feature-settings: "calt" 0;
+}
+
+body {
+  font-family: var(--e-sans);
+  color: var(--e-ink);
+  background: var(--e-surface-panel);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--e-ink) 18%, transparent);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--e-ink) 32%, transparent);
+}
+*::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--e-ink) 44%, transparent);
+}
+:root[data-theme="dark"] *::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--e-ink) 22%, transparent);
+}
+:root[data-theme="dark"] *::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--e-ink) 38%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--e-ink) 24%, transparent) transparent;
+  }
+}
+
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: var(--e-t-fast) !important;
+  animation-delay: 0ms !important;
+  transition-duration: var(--e-t-fast) !important;
+  transition-delay: 0ms !important;
+  scroll-behavior: auto !important;
+}
+
+.mono,
+.t-micro,
+.t-label,
+.t-ui,
+.t-value,
+.t-title,
+.t-display,
+.t-title-canvas {
+  font-family: var(--e-mono);
+  font-feature-settings: "calt" 0;
+  font-variant-ligatures: none;
+}
+
+.t-micro {
+  font-size: var(--e-fs-micro);
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.t-label {
+  font-size: var(--e-fs-label);
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.t-ui {
+  font-size: var(--e-fs-ui);
+  line-height: 1.4;
+  font-weight: 400;
+}
+
+.t-value {
+  font-size: var(--e-fs-ui);
+  line-height: 1.2;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.t-title {
+  font-size: var(--e-fs-title);
+  line-height: 1.35;
+  font-weight: 500;
+}
+
+.t-display {
+  font-size: var(--e-fs-display);
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.t-title-canvas {
+  font-size: var(--e-fs-title-canvas);
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.t-prose-s,
+.t-prose-m,
+.t-prose-l,
+.t-prose-xl,
+.t-prose-2xl,
+.t-prose-3xl,
+.t-hint {
+  font-family: var(--e-sans);
+}
+
+.t-prose-s {
+  font-size: var(--e-fs-prose-s);
+  line-height: 1.55;
+}
+
+.t-prose-m {
+  font-size: var(--e-fs-prose-m);
+  line-height: 1.6;
+}
+
+.t-prose-l {
+  font-size: var(--e-fs-prose-l);
+  line-height: 1.6;
+}
+
+.t-prose-xl {
+  font-size: var(--e-fs-prose-xl);
+  line-height: 1.5;
+}
+
+.t-prose-2xl {
+  font-size: var(--e-fs-prose-2xl);
+  line-height: 1.4;
+}
+
+.t-prose-3xl {
+  font-size: var(--e-fs-prose-3xl);
+  line-height: 1.3;
+}
+
+.t-hint {
+  font-size: var(--e-fs-ui);
+  line-height: 1.5;
+  color: var(--e-ink-soft);
+}

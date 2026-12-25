@@ -1,0 +1,61 @@
+name: Native desktop proof
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-proof-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    name: "Native desktop proof \u2014 ${{ matrix.runner }} (${{ matrix.arch }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: darwin, arch: arm64 }
+          - { runner: windows-2025, platform: win32, arch: x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      EIDO_DESKTOP_PROOF_TESTED_SHA: ${{ github.sha }}
+      EIDO_DESKTOP_PROOF_HEAD_SHA: ${{ github.sha }}
+      EIDO_DESKTOP_PROOF_EXPECTED_PLATFORM: ${{ matrix.platform }}
+      EIDO_DESKTOP_PROOF_EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/node-version
+          cache: npm
+      - name: Check the commit, system and architecture
+        run: node scripts/ci/native-desktop-proof.mjs
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Test the native helper of the command line
+        timeout-minutes: 3
+        run: node scripts/electron/profile-live-gateway-native-proof.mjs
+      - name: Package the app and test it
+        env:
+          EIDO_DESKTOP_PROOF_OS_USER_SCOPE: ${{ runner.environment }}
+          CSC_LINK: ${{ runner.temp }}/eido-proof-must-ignore-csc.pfx
+          CSC_NAME: Eido proof must ignore ambient identity
+          CSC_KEY_PASSWORD: must-not-be-used
+          WIN_CSC_LINK: ${{ runner.temp }}/eido-proof-must-ignore-win-csc.pfx
+          WIN_CSC_KEY_PASSWORD: must-not-be-used
+        run: npm run desktop:smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eido-desktop-proof-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: .local/electron-shell/proof-evidence.json
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 3

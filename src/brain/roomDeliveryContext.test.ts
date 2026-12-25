@@ -1,0 +1,274 @@
+import { describe, expect, it } from 'vitest'
+import { membersOf } from '../graph/graphHelpers'
+import type { Card, CardAsset, Connection, SavedBoard } from '../graph/types'
+import { createSeedMod } from '../mods/seeds'
+import {
+  activeVersion, readAskV3State, remapAskV3MetaCardIds, writeAskV3Meta,
+  type DebateParticipant, type RoomMessage,
+} from './askMode'
+import { askInlineOutputText } from './askOutput'
+import { compileChatContext, compileDebateSharedContext, debateSpeakerPrompt, DEBATE_TURN_DIRECTIVE } from './askV3Prompt'
+import { gatherConnectedThought, renderInstructionContext } from './compiler'
+import { groupDigestCacheKey } from './groupDigestFreshness'
+import { roomDeliveryContext, type RoomContextReceipt } from './roomDeliveryContext'
+
+const createdAt = '2026-01-01T00:00:00.000Z'
+const budget = { budgetTokens: 1_000_000, mode: 'when-needed' as const }
+const primary: DebateParticipant = { id: 'default', provider: 'codex', model: 'default' }
+
+function card(id: string, text: string, extra: Partial<Card> = {}): Card {
+  return { id, kind: 'note', title: id, blocks: [{ id: id + '-block', text }], position: { x: 0, y: 0 }, ...extra }
+}
+
+function feed(id: string, to = 'ask', extra: Partial<Connection> = {}): Connection {
+  return {
+    id: 'w-' + id, from: { cardId: id }, to: { cardId: to },
+    role: 'feeds', strength: 'strong', polarity: 'helps', ...extra,
+  }
+}
+
+function image(name: string): CardAsset {
+  return {
+    id: name, name, kind: 'image', mimeType: 'image/png',
+    dataUrl: 'data:image/png;base64,AAAA', size: 3, createdAt,
+  }
+}
+
+function scene(cards: Card[], connections = cards.map(c => feed(c.id))): SavedBoard {
+  return {
+    version: 1, cards: [card('ask', '', { kind: 'askAi' }), ...cards], connections,
+    updatedAt: createdAt, outputs: [], runs: [],
+  }
+}
+
+function answer(receipt: RoomContextReceipt, speaker = primary): RoomMessage {
+  return {
+    id: speaker.id + '-reply', role: speaker.noteId ? 'speaker' : 'assistant',
+    participantId: speaker.id, provider: speaker.provider, model: speaker.model, text: 'Public reply',
+    createdAt, delivery: { historyHash: 'history', checkpoint: 'checkpoint', receipt },
+  }
+}
+
+function turn(board: SavedBoard, history: RoomMessage[] = [],
+  participants = [primary], speaker = participants[0]) {
+  const compiled = participants.length === 1
+    ? compileChatContext(board, 'ask', budget)
+    : compileDebateSharedContext(board, 'ask', participants, budget)
+  return roomDeliveryContext({ board, cardId: 'ask', participants, speaker, history, compiled })
+}
+
+describe('Context delivered to a native AI', () => {
+  it('matches Strong, Light, Avoid, Mods and attachments, without persisting content', () => {
+    const board = scene([
+      card('strong', 'Alpha', { assets: [image('one.png')] }), card('light', 'Beta'),
+      card('avoid', 'Gamma'), card('tone', '', { kind: 'mod', modV2: createSeedMod('switch') }),
+      card('empty', ''),
+    ], [
+      feed('strong'), feed('light', 'ask', { strength: 'weak' }),
+      feed('avoid', 'ask', { polarity: 'pushesAgainst', reason: 'Already tested' }),
+      feed('tone', 'ask', { role: 'modifies' }), feed('empty'),
+    ])
+    const compiled = compileChatContext(board, 'ask', budget)
+    const first = turn(board)
+    expect(first.current.instruction).toBe(renderInstructionContext(compiled.sections))
+    expect(first.current.instruction).toContain('Already tested')
+    expect(first.current.assets.map(a => a.name)).toEqual(['one.png'])
+    expect(first.delta).toEqual(first.current)
+    expect(first.receipt.version).toBe(2)
+    expect(first.changedIds).toEqual(['tone', 'strong', 'light', 'avoid'])
+    expect(JSON.stringify(first.receipt)).not.toMatch(/Alpha|Already tested|one.png|data:image/)
+    const next = turn(board, [answer(first.receipt)])
+    expect(next.reset).toBe(false)
+    expect(next.changedIds).toEqual([])
+    expect(next.delta).toEqual({ instruction: '', assets: [] })
+    expect(next.current).toEqual(first.current)
+  })
+
+  it('delivers new and edited material once, drops removals, and includes reconnected material', () => {
+    const a = card('a', 'Teal', { assets: [image('a.png')] })
+    const b = card('b', 'Otter', { assets: [image('b.png')] })
+    const first = turn(scene([a]))
+    const history = [answer(first.receipt)]
+    const added = turn(scene([a, b]), history)
+    expect(added.delta.instruction).toContain('Otter')
+    expect(added.delta.instruction).not.toContain('Teal')
+    expect(added.delta.assets.map(a => a.name)).toEqual(['b.png'])
+    history.push(answer(added.receipt))
+    const revised = card('b', 'Coral')
+    const edited = turn(scene([a, revised]), history)
+    expect(edited.changedIds).toEqual(['b'])
+    expect(edited.current.instruction).not.toContain('Otter')
+    expect(edited.delta.instruction).toContain('Coral')
+    expect(edited.delta.assets).toEqual([])
+    history.push(answer(edited.receipt))
+    expect(turn(scene([a, revised]), history).delta.instruction).toBe('')
+    const removed = turn(scene([revised]), history)
+    expect(removed.reset).toBe(true)
+    expect(removed.current.instruction).not.toContain('Teal')
+    expect(removed.current.assets).toEqual([])
+    history.push(answer(removed.receipt))
+    const connected = turn(scene([a, revised]), history)
+    expect(connected.reset).toBe(false)
+    expect(connected.changedIds).toEqual(['a'])
+    expect(connected.delta.instruction).not.toContain('Coral')
+  })
+
+  it('never advances the inventory for an unsuccessful turn', () => {
+    const first = answer(turn(scene([])).receipt)
+    const board = scene([card('a', 'Pending copy')])
+    const pending = answer(turn(board, [first]).receipt)
+    for (const status of [{ streaming: true }, { error: 'failed' }, { provisional: true }, { text: '' }]) {
+      const result = turn(board, [first, { ...pending, ...status }])
+      expect(result.delta.instruction).toContain('Pending copy')
+    }
+  })
+
+  it('omits budget-dropped assets and compares the original material across summarization', () => {
+    const board = scene([card('long', 'Source '.repeat(300), { assets: [image('long.png')] })],
+      [feed('long', 'ask', { strength: 'weak' })])
+    const input = { board, cardId: 'ask', speaker: primary, participants: [primary], history: [answer(turn(scene([])).receipt)] }
+    const dropped = gatherConnectedThought(board, 'ask', { budgetTokens: 1, mode: 'never', summaries: new Map() })
+    const omitted = roomDeliveryContext({ ...input, compiled: dropped })
+    expect(omitted.changedIds).toEqual([])
+    expect(omitted.current.assets).toEqual([])
+    const compact = (summaries = new Map<string, string>()) =>
+      gatherConnectedThought(board, 'ask', { budgetTokens: 100_000, mode: 'eager', summaries })
+    const pending = roomDeliveryContext({ ...input, compiled: compact() })
+    const compiled = compact(new Map([['long', 'Short summary']]))
+    const update = roomDeliveryContext({ ...input, compiled })
+    expect(update.receipt).toEqual(pending.receipt)
+    expect(update.delta.instruction).toContain('Short summary')
+    expect(update.current.instruction).not.toContain('Source')
+  })
+
+  it('compares the permitted members of a Group, and resets when a member leaves', () => {
+    const group = card('collection', '', { kind: 'group' })
+    const board = scene([group, card('member', 'Original', { groupId: group.id })],
+      [feed(group.id, 'ask', { meta: { groupMode: 'compress' } })])
+    const pending = turn(board)
+    const digestKey = groupDigestCacheKey(board, group, membersOf(board, group.id), '')
+    board.outputs.push({
+      id: 'out', resultCardId: group.id, chosenVersionId: 'digest',
+      versions: [{ id: 'digest', number: 1, text: 'Summary', digestKey, fromRunId: 'run', createdAt }],
+    })
+    const settled = turn(board)
+    expect(settled.delta.instruction).toContain('Summary')
+    expect(settled.receipt).toEqual(pending.receipt)
+    const history = [answer(settled.receipt)]
+    const changed = board.cards.map(c => c.id === 'member' ? card('member', 'Changed', { groupId: group.id }) : c)
+    expect(turn({ ...board, cards: changed }, history).changedIds).toEqual(['collection'])
+    const removed = turn({ ...board, cards: board.cards.filter(c => c.id !== 'member') }, history)
+    expect(removed.reset).toBe(true)
+    expect(removed.delta.instruction).not.toContain('Summary')
+  })
+})
+
+describe('Native room privacy', () => {
+  const left = { ...primary, id: 'wire:w-left', noteId: 'left' }
+  const right = { ...primary, id: 'wire:w-right', noteId: 'right' }
+  const seats = [left, right]
+  const board = scene([
+    card('left', 'Left only'), card('right', 'Right only'),
+    card('upstream', 'Left detail'), card('common', 'Shared facts'),
+  ], [feed('left'), feed('right'), feed('upstream', 'left'), feed('common')])
+
+  it('keeps same-model AIs separate, including a private edit', () => {
+    const first = turn(board, [], seats)
+    const shared = compileDebateSharedContext(board, 'ask', seats, budget)
+    const full = debateSpeakerPrompt({ board, participants: seats, participant: left, shared, messages: [], pending: '' })
+    expect(first.current.instruction + '\n\n' + DEBATE_TURN_DIRECTIVE).toBe(full.instruction)
+    const other = turn(board, [answer(first.receipt, left)], seats, right)
+    expect(other.current.instruction).toContain('Right only')
+    expect(other.current.instruction).not.toContain('Left')
+    const history = [answer(first.receipt, left), answer(other.receipt, right)]
+    const changed = { ...board, cards: board.cards.map(c => c.id === 'upstream' ? card('upstream', 'Revised') : c) }
+    const later = turn(changed, history, seats)
+    expect(later.changedIds).toEqual(['left'])
+    expect(later.delta.instruction).toContain('Revised')
+    expect(later.delta.instruction).not.toContain('Shared facts')
+    expect(turn(changed, history, seats, right).changedIds).toEqual([])
+  })
+
+  it('hears a Mod once, whatever its wire strength, and keeps it private when a Note beside it is shared', () => {
+    const tone = (id: string) => ({ ...card(id, '', { kind: 'mod' as const, modV2: { ...createSeedMod('switch'), title: id } }) })
+    const group = card('pack', '', { kind: 'group' })
+    const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), group, card('inside', 'Inside', { groupId: 'pack' }),
+      tone('light-mod'), tone('inside-mod'), tone('both-mod'), tone('split-mod'), tone('off-mod')], [
+      ...board.connections, feed('pack'),
+      feed('light-mod', 'common', { role: 'modifies', strength: 'weak' }), feed('inside-mod', 'inside', { role: 'modifies' }),
+      feed('both-mod', 'left', { role: 'modifies' }), { ...feed('both-mod', 'ask', { role: 'modifies' }), id: 'w-both-ask' },
+      feed('split-mod', 'left', { role: 'modifies' }), { ...feed('split-mod', 'common', { role: 'modifies' }), id: 'w-split-common' },
+      feed('off-mod', 'left', { role: 'modifies', polarity: 'pushesAgainst' }),
+    ])
+    const heard = (speaker: DebateParticipant) => {
+      const { instruction } = turn(tuned, [], seats, speaker).current
+      return ['light-mod', 'inside-mod', 'both-mod', 'split-mod', 'off-mod'].map(name => instruction.split(name).length - 1)
+    }
+    const once = (text: string) => text.split('light-mod').length - 1
+    const unit = once(turn(tuned, [], seats, right).current.instruction)
+    expect(unit).toBeGreaterThan(0)
+    expect(heard(left)).toEqual([unit, unit, unit, unit, 0])
+    expect(heard(right)).toEqual([unit, unit, unit, 0, 0])
+  })
+
+  it('gives a Mod on an AI Card to that AI alone, and a Mod on a shared Note to everyone', () => {
+    const tone = (id: string) => ({ ...card(id, '', { kind: 'mod' as const, modV2: { ...createSeedMod('switch'), title: id } }) })
+    const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), tone('left-mod'), tone('upstream-mod'), tone('common-mod')], [
+      ...board.connections, feed('left-mod', 'left', { role: 'modifies' }),
+      feed('upstream-mod', 'upstream', { role: 'modifies' }), feed('common-mod', 'common', { role: 'modifies' }),
+    ])
+    const heard = (speaker: DebateParticipant) => {
+      const { instruction } = turn(tuned, [], seats, speaker).current
+      return ['left-mod', 'upstream-mod', 'common-mod'].filter(name => instruction.includes(name))
+    }
+    expect(heard(left)).toEqual(['left-mod', 'upstream-mod', 'common-mod'])
+    expect(heard(right)).toEqual(['common-mod'])
+    const history = [answer(turn(tuned, [], seats).receipt, left), answer(turn(tuned, [], seats, right).receipt, right)]
+    const changed = { ...tuned, cards: tuned.cards.map(c => c.id === 'left-mod' ? { ...tone('left-mod-new'), id: 'left-mod' } : c) }
+    expect(turn(changed, history, seats).delta.instruction).toContain('left-mod-new')
+    expect(turn(changed, history, seats, right).changedIds).toEqual([])
+  })
+
+  it('excludes formerly shared Cards when another AI takes ownership', () => {
+    const first = turn(board, [], seats, right)
+    const privateNow = { ...board, connections: board.connections.map(c => c.from.cardId === 'common'
+      ? feed('common', 'left') : c) }
+    const next = turn(privateNow, [answer(first.receipt, right)], seats, right)
+    expect(next.reset).toBe(true)
+    expect(next.current.instruction).not.toContain('Shared facts')
+    expect(next.current.instruction).not.toContain('Left detail')
+    expect(next.delta).toEqual(next.current)
+  })
+
+  it('remaps the inventory and stores no private copies in public output', () => {
+    const first = turn(board, [], seats)
+    const meta = JSON.parse(JSON.stringify(writeAskV3Meta(undefined, {
+      standaloneParticipants: [], versions: [{ id: 'v', number: 1, messages: [answer(first.receipt, left)] }],
+      names: [{ name: 'Claude', owner: 'left', card: true, untitled: true }, { name: 'Codex', owner: 'default' }],
+    })))
+    expect(activeVersion(readAskV3State(meta))!.messages[0].delivery?.receipt).toEqual(first.receipt)
+    expect(JSON.stringify(meta)).not.toContain('Left detail')
+    const output = askInlineOutputText(board, { ...board.cards[0], meta })
+    expect(output).toContain('Public reply')
+    expect(output).not.toContain('Left detail')
+    const copy = (id: string) => 'copy-' + id
+    const copied = activeVersion(readAskV3State(remapAskV3MetaCardIds(meta, copy, copy)))!.messages[0]
+    expect(copied.participantId).toBe('wire:copy-w-left')
+    expect(readAskV3State(remapAskV3MetaCardIds(meta, copy, copy)).names).toEqual([
+      { name: 'Claude', owner: 'copy-left', card: true, untitled: true }, { name: 'Codex', owner: 'default' },
+    ])
+    expect(copied.delivery!.receipt).toMatchObject({
+      seat: 'copy-left', sourceIds: ['copy-upstream', 'copy-left', 'copy-common'],
+      parts: [{ cardId: 'copy-left' }, { cardId: 'copy-common' }],
+    })
+  })
+
+  it('starts safely from current sources when receipts are malformed or from an older version', () => {
+    const receipt = turn(board, [], seats).receipt
+    for (const broken of [{ ...receipt, version: 1, parts: [{ text: 'Retired' }] }, { ...receipt, parts: [null] }]) {
+      const current = turn(board, [answer(broken as unknown as RoomContextReceipt, left)], seats)
+      expect(current.reset).toBe(true)
+      expect(current.current.instruction).not.toMatch(/Right only|Retired/)
+    }
+  })
+})
