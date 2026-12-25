@@ -199,6 +199,19 @@ describe('Highlighter tray design-system outcomes', () => {
     expect(screen.getByRole('menuitem', { name: `${words.highlightTagOptions}: Review` })).toHaveFocus()
   })
 
+  it('saves the new tag name and returns to the list on Enter', async () => {
+    const user = userEvent.setup()
+    render(<OverlayProvider><HighlighterTray /></OverlayProvider>)
+    await user.click(screen.getByRole('button', { name: /Important/ }))
+    await user.click(screen.getByRole('menuitem', { name: `${words.highlightTagOptions}: Important` }))
+    const name = screen.getByRole('textbox', { name: words.highlightTagName })
+    await user.clear(name)
+    await user.type(name, 'Review{Enter}')
+    expect(screen.getByRole('menuitem', { name: 'Review' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Important' })).toBeNull()
+    expect(useGraph.getState().highlightTags[0].name).toBe('Review')
+  })
+
   it('gives the tag-color radiogroup one tab stop and selects with wrapping arrows', async () => {
     const user = userEvent.setup()
     render(

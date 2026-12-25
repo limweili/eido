@@ -41,6 +41,18 @@ describe('passive native skill catalog', () => {
     ])
   })
 
+  it('names a Claude command after every folder it is kept in', async () => {
+    for (const folder of ['web', 'api']) {
+      const commands = path.join(workspace, '.claude', 'commands', folder, 'release')
+      await mkdir(commands, { recursive: true })
+      await writeFile(path.join(commands, 'check.md'), `---\ndescription: Check the ${folder} release\n---\nBody`)
+    }
+    await expect(discoverWorkspaceSkills('claude-code', workspace, home)).resolves.toEqual([
+      { name: 'api:release:check', description: 'Check the api release' },
+      { name: 'web:release:check', description: 'Check the web release' },
+    ])
+  })
+
   it('finds Antigravity native and shared global skills with native precedence', async () => {
     await skill(path.join(home, '.gemini', 'config', 'skills', 'review'), 'review', 'Native description')
     await skill(path.join(home, '.agents', 'skills', 'review'), 'review', 'Shared description')

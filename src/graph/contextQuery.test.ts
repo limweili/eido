@@ -228,6 +228,23 @@ describe('gatherContext', () => {
       usedConnectionIds: ['helping-mod'],
     })
   })
+
+  it('applies a Mod on a Note inside a connected Group', () => {
+    const member: Card = { ...card('member', 'note', 'inside'), groupId: 'group' }
+    const saved = board(
+      [card('ask', 'askAi'), card('group', 'group'), member, card('mod', 'mod')],
+      [conn('group-ask', 'group', 'ask'), conn('mod-member', 'mod', 'member', { role: 'modifies' })],
+    )
+
+    const selection = gatherContext(saved, 'ask')
+
+    expect(selection.entries).toEqual([
+      { cardId: 'group', connectionId: 'group-ask', relation: 'feeds-strong', hop: 1, groupMode: 'full' },
+      { cardId: 'mod', connectionId: 'mod-member', relation: 'modifies', hop: 2 },
+    ])
+    expect(selection.usedCardIds).toEqual(['group', 'member', 'mod'])
+    expect(selection.usedConnectionIds).toEqual(['group-ask', 'mod-member'])
+  })
 })
 
 describe('deepThoughtPolicy (k-hop)', () => {

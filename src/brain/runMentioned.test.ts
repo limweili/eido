@@ -32,6 +32,27 @@ describe('named AIs that answer side by side', () => {
     expect(finished).toEqual(['b', 'closed'])
   })
 
+  it.each([
+    ['stopped', { outcome: 'canceled' }],
+    ['replaced', { outcome: 'done', replaced: true }],
+  ] as const)('does not start a %s AI again for a mention that was waiting for it', async (_, ending) => {
+    const asked: string[] = []
+    let end = () => {}
+    await mention(async (id) => {
+      asked.push(id)
+      if (id === 'b') {
+        setTimeout(() => end(), 0)
+        return { outcome: 'done', final: { id: 'from-b', text: '@Ada please check this.', roster: people } }
+      }
+      if (asked.filter((name) => name === 'a').length === 1) {
+        await new Promise<void>((resolve) => { end = resolve })
+        return ending
+      }
+      return { outcome: 'done' }
+    })
+    expect(asked).toEqual(['a', 'b'])
+  })
+
   it('waits for busy AIs after Stop, then closes the listener', async () => {
     const stop = new AbortController()
     let release = () => {}

@@ -9,6 +9,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -21,7 +22,8 @@ import {
   type ProfileCommandBatch,
   type ProfileSnapshot,
 } from '../src/persistence/profileServiceContract'
-import type { ProfilePortableZipDestination } from './profilePortableZip'
+import { createProfilePortableArchiveSource } from './profilePortableSource'
+import { createProfilePortableZipSource, type ProfilePortableZipDestination } from './profilePortableZip'
 import {
   acquireSqliteProfileOwner,
   type SqliteProfileOwnerCoordinator,
@@ -371,6 +373,24 @@ describe('SQLite Profile mutable-owner coordinator', () => {
     expect(await coordinator.applyCommandBatch(updateBatch('late', 7, 'Too late')))
       .toMatchObject({ ok: false, code: 'busy' })
     await closing
+  })
+
+  it('keeps reading and saving after it refuses a damaged backup file', async () => {
+    const root = disposableRoot()
+    const damagedBackup = path.join(root, 'damaged.eido')
+    writeFileSync(damagedBackup, 'This is not a backup')
+    const coordinator = acquire(path.join(root, 'profile.sqlite'), 'owner-a', 'a', assetFreeSnapshot())
+
+    expect(await coordinator.restorePortableBackup({
+      version: 1,
+      operationId: 'restore-damaged',
+      idempotencyKey: 'restore-damaged',
+      source: createProfilePortableArchiveSource(createProfilePortableZipSource(damagedBackup)),
+    })).toMatchObject({ ok: false, code: 'invalid' })
+
+    expect(await coordinator.status()).toMatchObject({ ok: true, value: { revision: 7 } })
+    expect(await coordinator.applyCommandBatch(updateBatch('after', 7, 'Saved after the refusal')))
+      .toMatchObject({ ok: true, value: { revision: 8 } })
   })
 
   it('rejects a closed prior session after handoff without mutating retained state', async () => {

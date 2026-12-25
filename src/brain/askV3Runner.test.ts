@@ -728,6 +728,26 @@ describe('Direct Ask AI to Ask AI chains and inline output as context', () => {
     expect(askStepFreshness(useGraph.getState().snapshot(), 'ask-a').reason).toBe('source-changed')
   })
 
+  it('marks an answer stale when its AI changes but the model name stays the same', async () => {
+    useGraph.setState({
+      cards: [
+        card('src', 'note', 'Desktop passes at 99.4%.'),
+        card('ask', 'askAi', 'Summarise.', { meta: { [ASK_V3_META_KEY]: { mode: 'answer' } } }),
+      ],
+      connections: [feed('w1', 'src', 'ask')],
+    })
+    useGraph.getState().setCardAiModel('ask', 'default', 'openrouter')
+    expect(await runInlineChain('ask')).toBe('done')
+    const freshness = () => askStepFreshness(useGraph.getState().snapshot(), 'ask')
+    expect(freshness()).toEqual({ reason: 'fresh' })
+
+    useGraph.getState().setCardAiModel('ask', 'default', 'codex')
+    expect(freshness()).toEqual({ reason: 'source-changed', modelChanged: true })
+
+    useGraph.getState().setCardAiModel('ask', 'default', 'openrouter')
+    expect(freshness()).toEqual({ reason: 'fresh' })
+  })
+
   it('halts chains on canceled partial answers and excludes canceled/failed outputs from context and digests', async () => {
     let startedA!: () => void
     const enteredA = new Promise<void>((resolve) => { startedA = resolve })
