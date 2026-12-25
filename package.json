@@ -66,18 +66,18 @@
     "perf:report": "vitest run src/performance/performanceReport.perf.test.ts src/performance/storeReport.perf.test.ts src/performance/graphIndexReport.perf.test.ts src/performance/persistenceReport.perf.test.ts --reporter=verbose"
   },
   "dependencies": {
-    "@mdxeditor/editor": "^4.6.4",
+    "@mdxeditor/editor": "^4.6.5",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@xyflow/react": "^12.3.5",
     "cross-spawn": "7.1.2",
     "effect": "4.2.2",
-    "immer": "^11.2.15",
+    "immer": "^11.2.16",
     "lucide-react": "^1.94.0",
     "nanoid": "^5.1.16",
     "prismjs": "^1.30.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tldts": "7.6.9",
+    "tldts": "7.6.10",
     "zustand": "^4.5.5"
   },
   "devDependencies": {
@@ -98,7 +98,7 @@
     "jsdom": "^29.1.1",
     "postject": "1.0.0-alpha.6",
     "typescript": "^5.6.3",
-    "vite": "^8.4.4",
+    "vite": "^8.4.5",
     "vitest": "^4.1.12"
   }
 }
