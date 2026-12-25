@@ -72,3 +72,22 @@ describe('opening a previewed file outside Eido', () => {
     expect(screen.queryByRole('button', { name: /browser|folder/ })).toBeNull()
   })
 })
+
+describe('switching between previewed files', () => {
+  it('keeps the code view with the page it was opened on', async () => {
+    const text = '```html\n<h1>First</h1>\n```\n\n```html\n<h1>Second</h1>\n```'
+    render(<OverlayProvider><CliWork workKey="pages" text={text} /></OverlayProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Page 1' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'View code' }))
+    expect(screen.getByText('<h1>First</h1>')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Page 2' }))
+    expect(screen.getByRole('button', { name: 'View code' })).toBeInTheDocument()
+    expect(screen.queryByText('<h1>Second</h1>')).toBeNull()
+    expect(document.querySelector('iframe')).toBeVisible()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Page 1' }))
+    expect(screen.getByRole('button', { name: 'Back to preview' })).toBeInTheDocument()
+    expect(screen.getByText('<h1>First</h1>')).toBeInTheDocument()
+  })
+})
