@@ -68,7 +68,7 @@
   "dependencies": {
     "@mdxeditor/editor": "^4.6.4",
     "@modelcontextprotocol/sdk": "1.32.3",
-    "@xyflow/react": "^12.3.5",
+    "@xyflow/react": "^13.1.0",
     "cross-spawn": "7.1.2",
     "effect": "4.2.2",
     "immer": "^11.2.15",
