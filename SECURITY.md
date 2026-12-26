@@ -1,29 +1,19 @@
-# Security
+# Security policy
 
-Report a security problem in private through the
-[GitHub report form](https://github.com/limweili/eido/security/advisories/new).
-If the form does not work, open an issue that asks for a private contact. Leave
-the details of the problem out of that issue.
+## Report a vulnerability
 
-Include the Eido version, your operating system and the steps that show the
-problem. Use made-up data. Never send real Boards, Profiles or keys.
+Report security issues privately through the [GitHub security advisory form](https://github.com/limweili/eido/security/advisories/new). If the form is unavailable, open a public issue asking for a private contact without posting technical details.
 
-Fixes go into the newest release. Older releases get no separate fixes.
+Include your Eido version, operating system, and steps to reproduce using made-up data. Never send real Boards, Profiles, or API keys.
 
-## What Eido protects
+## Supported versions
 
-Boards are in a file on your computer that Eido does not encrypt. Anyone who can
-read your files can read them. OpenRouter and Linkup keys are outside that file,
-encrypted by your operating system, and never in an export.
+Security fixes ship in the latest release. Older releases do not receive separate patches.
 
-Eido goes online only for the [reasons in the README](README.md#what-goes-online).
-A local AI tool can read and change files in the folders that you add to a Board,
-and it can send them to its provider.
+## Security model
 
-From version 1.0, Eido installs an update only after you agree and only when the
-signature of the update list and the hash of the download are right. The Windows
-installer has no signature from Windows' own system, so download it only from
-[eido.so](https://eido.so/#download). The [privacy page](https://eido.so/privacy)
-lists what each service receives.
-
-If a key was exposed, revoke it at its provider.
+- **Boards:** Saved in local files on your computer without app-level encryption. Anyone with access to your OS user files can read them.
+- **API keys:** OpenRouter and Linkup keys are stored separately from Board files, encrypted by your operating system, and never included in exports. If a key is exposed, revoke it at the provider.
+- **Working folders:** Local AI tools can read and modify files inside folders you attach to a Board and send them to their own providers. Attach only folders you trust.
+- **Network connections:** Limited to the cases in [Privacy and network access](README.md#privacy-and-network-access) and the [privacy page](https://eido.so/privacy).
+- **Installers and updates:** In-app updates install only after you confirm and after Eido verifies the update manifest signature and download hash. The Windows installer does not yet have a Windows Authenticode signature, so download it only from [eido.so](https://eido.so/#download).

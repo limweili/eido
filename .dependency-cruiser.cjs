@@ -4,7 +4,7 @@ const testCode = [
   '[fF]ixtures?\\.[jt]sx?$',
 ]
 const measurementCode = ['^src/performance/', '^src/maintenance/']
-const outsideApp = ['^judge/', '^test/', '^scripts/']
+const outsideApp = ['^test/', '^scripts/']
 
 const bridgeContracts = '^electron/([A-Za-z]+BridgeContract|linkPreviewContract|runtimeProbeContract|updateVersion)\\.ts$'
 const electronPackage = '(^|/)node_modules/electron/|^electron$'
@@ -132,7 +132,7 @@ module.exports = {
       to: { path: effectPackage, pathNot: effectEntry },
     },
     {
-      name: 'app-never-imports-tests-fixtures-or-judge',
+      name: 'app-never-imports-tests-fixtures-or-scripts',
       severity: 'error',
       from: { path: '^(src|electron)/', pathNot: [...testCode, ...measurementCode] },
       to: { path: [...testCode, ...outsideApp] },

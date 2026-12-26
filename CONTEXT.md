@@ -1,54 +1,57 @@
-# Words used in Eido
+# Eido concepts and terminology
 
-Use **Card** and **Connection** in the interface and in documents. Use **node** and
-**edge** only in code that talks to React Flow.
+## Naming rules
 
-## Board
+- Use **Card** and **Connection** in UI copy, docs, issues, and discussions.
+- Use **node** and **edge** only in code that talks to React Flow (`@xyflow/react`).
+- Use **Board** in all new UI copy and docs. Older internal code and filenames may call a Board an **Idea**.
 
-- **Board**: a saved workspace with its Cards, Connections, answers and history. Older code calls it an **Idea**.
-- **Profile**: all Boards, saved Mods and settings of one person on one computer.
-- **Portable Export**: a copy of Eido data that another Profile can check and import.
-- **Card**: one item on a Board, such as a note, a question, a result, a Mod, a Group, a conversation or a title.
-- **Connection**: a directed link between two Cards. It is **Strong** or **Light**.
-- **Avoid Connection**: a Connection that tells the AI to stay away from an idea.
-- **Card Deep Link**: an `eido://app/` address that opens one Card on one Board.
-- **Link Preview**: the title, text and image of a public page, shown on a note.
-- **Playback**: a replay of how a Board changed.
-- **Checkpoint**: a saved state that makes Playback fast.
-- **Undo**: the short list of a person's own last steps, kept in memory.
+## Boards and canvas
 
-## AI
+- **Board:** A saved canvas workspace containing Cards, Connections, AI answers, and history.
+- **Profile:** All Boards, saved Mod Templates, and settings for one person on one computer.
+- **Portable Export:** A self-contained export of Eido data that another Profile can import, without API keys.
+- **Card:** Any item on a Board, such as a note, image, Ask AI Card, result, Mod, Group, conversation, or title.
+- **Connection:** A directed link between two Cards, either **Strong** (included in AI context) or **Light** (visual reference only).
+- **Avoid Connection:** A Connection telling the AI to steer clear of the linked Card or idea.
+- **Card Deep Link:** An `eido://app/` URL that opens a specific Card on a specific Board.
+- **Link Preview:** The title, summary text, and preview image fetched for a public URL on a note.
+- **Playback:** A timeline replay showing how a Board changed over time.
+- **Checkpoint:** A saved snapshot of Board state that makes Playback fast.
+- **Undo:** A short in-memory history of recent local edits in the current session.
 
-- **Ask AI Card**: a Card that holds a question for an AI.
-- **Run**: one AI call with its model, inputs, status and result.
-- **Output Version**: one of the results that a question has produced.
-- **Follow-up**: a new message in the current version of an answer.
-- **Chain**: questions that feed each other through their results.
-- **Stale**: a result whose inputs changed after it was made.
-- **Context Policy**: the rules that decide which connected Cards an AI reads, and in which order.
-- **Execution Plan**: the list of steps that a Run will take.
-- **Compaction**: a short summary that replaces a long Card when the inputs are too large.
-- **Mod**: a Card with a control, such as a slider or a matrix, that adds fixed sentences to a question. A Mod is data, not code.
-- **Mod Template**: a saved Mod that a person can place again. Each placed copy stands alone.
-- **Web mode** and **Research mode**: settings of a question that let an AI search the web, or start a longer search job.
-- **Tool Step**: one search, page read or other action that an AI took during a Run.
-- **Working folder**: a folder that a person lets an agent read and change.
-- **Native AI Session**: the conversation that a local AI tool keeps for one question.
-- **Bring your own key**: a person pays the AI provider directly. The key stays on the computer and outside the Profile.
+## AI and automation
 
-## Inside the app
+- **Ask AI Card:** A Card holding a prompt or question for an AI provider.
+- **Run:** One execution of an AI request with its model, inputs, status, and result.
+- **Output Version:** One saved result from an Ask AI Card; re-running creates a new version without erasing earlier ones.
+- **Follow-up:** A later message inside the active Output Version conversation.
+- **Chain:** Ask AI Cards linked so the output of one feeds into the next.
+- **Stale:** A status showing that upstream input Cards changed after a result was generated.
+- **Context Policy:** The rules deciding which connected Cards an AI reads and in what order.
+- **Execution Plan:** The ordered list of steps prepared before executing a Run.
+- **Compaction:** A condensed summary substituted for a long Card when inputs exceed the context budget.
+- **Mod:** A Card with structured controls, such as a slider or matrix, that appends fixed instructions to a question. A Mod is data, not code.
+- **Mod Template:** A reusable Mod saved in a Profile; each copy placed on a Board is independent.
+- **Web mode and Research mode:** Ask AI Card settings that enable web search or multi-step research runs.
+- **Tool Step:** A single tool action recorded during a Run, such as a web search or page read.
+- **Working folder:** A local folder attached to a Board that local AI tools can read and modify.
+- **Native AI Session:** The persistent conversation kept by a local AI CLI tool for one question.
+- **Bring your own key (BYOK):** You pay your AI or search provider directly; keys stay on your computer outside exports.
 
-- **Agent Gateway**: the local interface through which the `eido` command and MCP read and change Boards.
-- **Graph Index**: fast lookups that are built from a Board and can be rebuilt at any time.
-- **Projection**: a view computed from the saved graph. It never holds its own truth.
-- **Detail Band**: how much of each Card is drawn at a zoom level: **Reading**, **Overview** or **Map**.
-- **Live Card**: a Card that a person is using now, so its full controls are active.
-- **Passive Card**: a Card that shows its full content but has no active controls.
-- **Image Rendition**: a smaller copy of an image, made for display.
-- **Update Manifest**: the signed file that names the current release.
+## Internal architecture terms
 
-## Rules for speed
+- **Agent Gateway:** The local interface that lets the `eido` CLI and MCP server inspect and edit Boards.
+- **Graph Index:** Derived lookup tables built from a Board for fast queries, rebuildable at any time.
+- **Projection:** A view computed from the saved graph that never holds its own source of truth.
+- **Detail Band:** The zoom-based level of Card detail: **Reading**, **Overview**, or **Map**.
+- **Live Card:** A Card currently being edited or used, with active controls mounted.
+- **Passive Card:** A Card displaying full content without active controls mounted.
+- **Image Rendition:** A downscaled display copy of an image for smooth canvas rendering.
+- **Update Manifest:** The signed release metadata declaring the current version and download checksums.
 
-- The canvas draws the graph. It does not store it.
-- Typing, dragging and zooming never wait for a save.
-- Work on a whole Board is fine for import, export and checkpoints, and not during a gesture.
+## Performance invariants
+
+- **Canvas renders, never owns state:** The canvas draws the graph from the store and never holds its own source of truth.
+- **Gestures never block on disk I/O:** Typing, dragging, panning, and zooming must never wait for a save.
+- **Whole-Board work stays off the hot path:** Full-Board scans belong in import, export, and checkpoints, never during interactive gestures.

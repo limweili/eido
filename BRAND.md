@@ -1,10 +1,15 @@
-# The Eido name and logo
+# Eido name and logo policy
 
-The code is free under the [GNU General Public License v3.0](LICENSE). The licence
-does not cover the name "Eido" or the Eido logo.
+Eido's source code is free software under the [GNU General Public License v3.0](LICENSE). That license grants rights to use, modify, and redistribute the code, not trademark rights to the **Eido** name or logo.
 
-You may use the name to talk about Eido, to link to it and to say that your work
-is based on it or works with it.
+## Allowed uses
 
-If you publish a changed version, give it another name and another logo, and do
-not suggest that it comes from the Eido project or has its approval.
+You may use the name "Eido" without permission to:
+
+- Talk about, review, or link to Eido.
+- State accurately that your plugin, integration, or documentation works with Eido.
+- State accurately that your fork or project is based on Eido.
+
+## When you must use a different name and logo
+
+If you distribute a modified build or fork of Eido, give it a distinct name and logo and do not imply that it comes from or is endorsed by the Eido project.
