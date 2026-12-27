@@ -70,6 +70,16 @@ describe('what a pasted link can make this computer contact', () => {
     expect(visited.map(({ servername }) => servername)).not.toContain('inside.example')
   })
 
+  it('does not follow a public page to a port that websites do not use', async () => {
+    const visited = serve({
+      'example.com/': { redirect: 'https://example.com:8443/admin' },
+      'example.com/admin': { body: pageTitled('Admin panel') },
+    })
+
+    expect(JSON.stringify(await createLinkPreviewService().load('https://example.com/'))).not.toContain('Admin panel')
+    expect(visited.map(({ path }) => path)).toEqual(['/'])
+  })
+
   it('connects to the address it checked, so a second name lookup cannot swap it', async () => {
     const visited = serve({ 'example.com/': { body: pageTitled('Example') } })
 

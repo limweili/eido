@@ -31,7 +31,9 @@ const server = http.createServer((request, response) => {
   response.writeHead(path === '/refused' ? 500 : 200, { 'content-type': 'text/html' })
   if (path === '/stalled' || path === '/refused') response.write('<title>Half a page')
   else if (path === '/long') response.write(`<title>Long page</title>${'x'.repeat(1_000_001)}`)
-  else response.end('<title>&#1114112;</title>')
+  else if (path === '/picture-stalls') {
+    response.end('<title>Kept title</title><meta property="og:image" content="/silent">')
+  } else response.end('<title>&#1114112;</title>')
 })
 
 describe('link preview clean-up', () => {
@@ -53,6 +55,15 @@ describe('link preview clean-up', () => {
       status: 'fallback',
     })
     await vi.waitFor(() => expect(cutOff).toEqual([path]))
+  })
+
+  it('keeps the title and closes the connection to a picture that never arrives', async () => {
+    await expect(createLinkPreviewService({ requestDeadlineMs: 600 })
+      .load('http://example.com/picture-stalls')).resolves.toMatchObject({
+      status: 'ready',
+      title: 'Kept title',
+    })
+    await vi.waitFor(() => expect(cutOff).toEqual(['/silent']))
   })
 
   it('closes the connection to a site that refuses the page', async () => {

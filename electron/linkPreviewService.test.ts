@@ -253,10 +253,7 @@ describe('link preview metadata service', () => {
       service.load(`https://queued-${index}.example/`)
     ))
     await vi.waitFor(() => expect(releases).toHaveLength(8))
-    await expect(service.load('https://overflow.example/')).resolves.toEqual({
-      url: 'https://overflow.example/',
-      status: 'fallback',
-    })
+    await expect(service.load('https://overflow.example/')).resolves.toBeNull()
     while (releases.length) releases.shift()?.()
     await vi.waitFor(() => expect(releases).toHaveLength(8))
     while (releases.length) releases.shift()?.()
@@ -300,5 +297,107 @@ describe('link preview metadata service', () => {
       url: 'https://slow.example/',
       status: 'fallback',
     })
+  })
+
+  it.each([
+    ['picture', '/picture.png'],
+    ['icon', '/icon.png'],
+  ])('keeps the title and text when the %s never arrives', async (_media, stalledPath) => {
+    const png = Uint8Array.from(Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ))
+    const stopped: string[] = []
+    const service = createLinkPreviewService({
+      requestDeadlineMs: 200,
+      readResource: async ({ url, accept, signal }) => {
+        if (accept === 'html') {
+          return {
+            finalUrl: url,
+            mimeType: 'text/html',
+            bytes: new TextEncoder().encode(`
+              <title>Kept title</title>
+              <meta name="description" content="Kept text">
+              <meta property="og:image" content="/picture.png">
+              <link rel="icon" href="/icon.png">
+            `),
+          }
+        }
+        if (url.endsWith(stalledPath)) {
+          signal?.addEventListener('abort', () => stopped.push(url))
+          return new Promise(() => {})
+        }
+        return { finalUrl: url, mimeType: 'image/png', bytes: png }
+      },
+    })
+
+    const preview = await service.load('https://stalled-media.example/')
+
+    expect(preview).toMatchObject({
+      status: 'ready',
+      title: 'Kept title',
+      description: 'Kept text',
+    })
+    expect(Object.keys(preview ?? {}).filter((key) => key.endsWith('DataUrl'))).toEqual([
+      stalledPath === '/picture.png' ? 'faviconDataUrl' : 'imageDataUrl',
+    ])
+    expect(stopped).toEqual([`https://stalled-media.example${stalledPath}`])
+  })
+
+  it('gives a slow page and its media one shared deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = createLinkPreviewService({
+        requestDeadlineMs: 8_000,
+        readResource: async ({ url, accept }) => {
+          if (accept === 'image') return new Promise(() => {})
+          await new Promise((resolve) => setTimeout(resolve, 6_000))
+          return {
+            finalUrl: url,
+            mimeType: 'text/html',
+            bytes: new TextEncoder().encode('<title>Slow page</title>'),
+          }
+        },
+      })
+      const settled = vi.fn()
+      void service.load('https://slow-page.example/').then(settled)
+
+      await vi.advanceTimersByTimeAsync(7_900)
+      expect(settled).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ title: 'Slow page' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tries icons it can show before SVG icons it cannot', async () => {
+    const png = Uint8Array.from(Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ))
+    const icons: string[] = []
+    const service = createLinkPreviewService({
+      readResource: async ({ url, accept }) => {
+        if (accept === 'html') {
+          return {
+            finalUrl: url,
+            mimeType: 'text/html',
+            bytes: new TextEncoder().encode([1, 2, 3, 4, 5, 6].map((size) => (
+              `<link rel="icon" sizes="${size}x${size}" href="/${size}.svg?v=1">`
+            )).join('')),
+          }
+        }
+        icons.push(url)
+        return url.endsWith('/favicon.ico')
+          ? { finalUrl: url, mimeType: 'image/png', bytes: png }
+          : { finalUrl: url, mimeType: 'image/svg+xml', bytes: new Uint8Array(10) }
+      },
+    })
+
+    await expect(service.load('https://vector-icons.example/')).resolves.toMatchObject({
+      faviconDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
+    })
+    expect(icons).toEqual(['https://vector-icons.example/favicon.ico'])
   })
 })

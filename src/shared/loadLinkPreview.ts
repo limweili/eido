@@ -1,4 +1,5 @@
 import {
+  LINK_PREVIEW_MAX_CONCURRENT,
   explicitWebUrlFromClipboardText,
   isLoadedLinkPreview,
   linkPreviewFallback,
@@ -8,10 +9,18 @@ import {
 } from './linkPreview'
 import type { LocalHtmlPreviewCapture, LocalHtmlPreviewSource } from './localHtmlPreview'
 
-const inFlight = new Map<string, Promise<LoadedLinkPreview>>()
+type PendingLoad = Readonly<{
+  request: Promise<LoadedLinkPreview>
+  askers: (AbortSignal | undefined)[]
+}>
+
+const inFlight = new Map<string, PendingLoad>()
+const waitingTurns: (() => void)[] = []
+let activeLoads = 0
 const loadedCache = new Map<string, LoadedLinkPreview>()
 const LOADED_CACHE_BYTE_LIMIT = 16_000_000
 const LINK_RECOGNITION_DEADLINE_MS = 750
+const BUSY_RETRY_DELAY_MS = 1_000
 let loadedCacheBytes = 0
 
 export async function linkPreviewUrlFromClipboardText(value: string): Promise<string | null> {
@@ -91,12 +100,25 @@ export function cachedLinkPreview(url: string): LoadedLinkPreview | undefined {
   return loadedCache.get(url)
 }
 
-export function loadLinkPreview(url: string): Promise<LoadedLinkPreview> {
+export function loadLinkPreview(url: string, signal?: AbortSignal): Promise<LoadedLinkPreview> {
   const existing = inFlight.get(url)
-  if (existing) return existing
-  const request = loadLinkPreviewOnce(url)
+  if (existing) {
+    existing.askers.push(signal)
+    return existing.request
+  }
+  const askers = [signal]
+  const request = inTurn(async () => {
+    while (askers.some((asker) => !asker?.aborted)) {
+      const preview = await loadLinkPreviewOnce(url)
+      if (preview) return preview
+      await new Promise((resolve) => window.setTimeout(resolve, BUSY_RETRY_DELAY_MS))
+    }
+    inFlight.delete(url)
+    return null
+  })
     .catch(() => linkPreviewFallback(url))
     .then((preview) => {
+      if (!preview) return linkPreviewFallback(url)
       const replaced = loadedCache.get(url)
       if (replaced) loadedCacheBytes -= previewCacheBytes(replaced)
       loadedCache.delete(url)
@@ -112,10 +134,22 @@ export function loadLinkPreview(url: string): Promise<LoadedLinkPreview> {
       return preview
     })
     .finally(() => {
-      if (inFlight.get(url) === request) inFlight.delete(url)
+      if (inFlight.get(url)?.request === request) inFlight.delete(url)
     })
-  inFlight.set(url, request)
+  inFlight.set(url, { request, askers })
   return request
+}
+
+async function inTurn<T>(task: () => Promise<T>): Promise<T> {
+  if (activeLoads < LINK_PREVIEW_MAX_CONCURRENT) activeLoads += 1
+  else await new Promise<void>((resolve) => waitingTurns.push(resolve))
+  try {
+    return await task()
+  } finally {
+    const next = waitingTurns.shift()
+    if (next) next()
+    else activeLoads -= 1
+  }
 }
 
 function previewCacheBytes(preview: LoadedLinkPreview): number {
@@ -127,10 +161,11 @@ function previewCacheBytes(preview: LoadedLinkPreview): number {
     + preview.url.length
 }
 
-async function loadLinkPreviewOnce(url: string): Promise<LoadedLinkPreview> {
+async function loadLinkPreviewOnce(url: string): Promise<LoadedLinkPreview | null> {
   const bridge = window.eidoLinkPreviews
   if (bridge) {
     const preview = await bridge.load(url)
+    if (preview === null) return null
     return isLoadedLinkPreview(preview) && preview.url === url
       ? preview
       : linkPreviewFallback(url)
@@ -141,6 +176,7 @@ async function loadLinkPreviewOnce(url: string): Promise<LoadedLinkPreview> {
     method: 'GET',
     headers: { Accept: 'application/json' },
   })
+  if (response.status === 503) return null
   if (!response.ok) return linkPreviewFallback(url)
   const candidate = await response.json() as unknown
   if (!isRecord(candidate)

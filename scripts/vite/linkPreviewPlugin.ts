@@ -59,7 +59,10 @@ export async function routeLinkPreviewRequest(
   if (webUrlFromClipboardText(requestedUrl) !== requestedUrl) {
     return { status: 400, body: { error: 'URL is invalid' } }
   }
-  return { status: 200, body: { preview: await service.load(requestedUrl) } }
+  const preview = await service.load(requestedUrl)
+  return preview
+    ? { status: 200, body: { preview } }
+    : { status: 503, body: { error: 'Preview service is busy' } }
 }
 
 function sendJson(response: ServerResponse, status: number, body: Record<string, unknown>): void {

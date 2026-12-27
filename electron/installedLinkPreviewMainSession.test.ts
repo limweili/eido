@@ -72,5 +72,10 @@ describe('installed link preview main session', () => {
       ok: false,
       code: 'unavailable',
     })
+    service.load.mockResolvedValueOnce(null as never)
+    await expect(session.route({ sender: target, senderFrame: frame }, [request])).resolves.toEqual({
+      ok: false,
+      code: 'busy',
+    })
   })
 })

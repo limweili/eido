@@ -28,6 +28,16 @@ describe('Vite link preview route', () => {
     expect(service.load).toHaveBeenCalledWith('https://example.studio/')
   })
 
+  it('answers a full queue as busy instead of as a finished preview', async () => {
+    const service = { load: vi.fn(async () => null) }
+
+    await expect(routeLinkPreviewRequest(
+      'GET',
+      new URL('/api/eido/link-preview?url=https%3A%2F%2Fexample.studio%2F', 'http://eido.local'),
+      service,
+    )).resolves.toMatchObject({ status: 503 })
+  })
+
   it('recognizes a scheme-less website through the local classifier route', async () => {
     const service = { load: vi.fn() }
     await expect(routeLinkPreviewRequest(

@@ -45,10 +45,10 @@ export type LinkPreviewResponse =
   | Readonly<{ ok: true; source: LocalHtmlPreviewSource | null }>
   | Readonly<{ ok: true; capture: LocalHtmlPreviewCapture }>
   | Readonly<{ ok: true; opened: boolean }>
-  | Readonly<{ ok: false; code: 'unavailable' }>
+  | Readonly<{ ok: false; code: 'unavailable' | 'busy' }>
 
 export type InstalledLinkPreviewBridge = Readonly<{
-  load(url: string): Promise<LoadedLinkPreview>
+  load(url: string): Promise<LoadedLinkPreview | null>
   recognize(text: string): Promise<string | null>
   recognizeLocal(text: string): Promise<LocalHtmlPreviewSource | null>
   loadLocal(sourceId: string, refresh?: boolean): Promise<LocalHtmlPreviewCapture>
@@ -62,13 +62,14 @@ type Invoke = (
 
 export function createInstalledLinkPreviewBridge(invoke: Invoke): InstalledLinkPreviewBridge {
   return Object.freeze({
-    async load(url: string): Promise<LoadedLinkPreview> {
+    async load(url: string): Promise<LoadedLinkPreview | null> {
       const request = assertLinkPreviewRequest({
         version: LINK_PREVIEW_BRIDGE_VERSION,
         operation: 'load',
         payload: { url },
       })
       const response = assertLinkPreviewResponse(await invoke(LINK_PREVIEW_BRIDGE_CHANNEL, request))
+      if (!response.ok && response.code === 'busy') return null
       if (!response.ok) throw new Error('Link preview is unavailable')
       if (!('preview' in response)) throw new Error('Link preview response was denied')
       return response.preview
@@ -214,8 +215,8 @@ export function assertLinkPreviewResponse(candidate: unknown): LinkPreviewRespon
   }
   if (candidate.ok === false
     && exactKeys(candidate, ['code', 'ok'])
-    && candidate.code === 'unavailable') {
-    return Object.freeze({ ok: false, code: 'unavailable' })
+    && (candidate.code === 'unavailable' || candidate.code === 'busy')) {
+    return Object.freeze({ ok: false, code: candidate.code })
   }
   throw new Error('Link preview bridge response was denied')
 }
