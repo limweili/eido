@@ -3,12 +3,14 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  truncateSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -31,10 +33,13 @@ import {
   createSqliteRuntimeOpener,
   openSqliteExclusiveRuntime,
   type SqliteDatabase,
+  type SqliteRuntime,
 } from './sqliteRuntime'
 
 const disposableRoots: string[] = []
 const coordinators: SqliteProfileOwnerCoordinator[] = []
+let commit = 0
+let event = 0
 const openTestRuntime = createSqliteRuntimeOpener({
   openDatabase: (location) => new DatabaseSync(location) as unknown as SqliteDatabase,
 })
@@ -776,6 +781,190 @@ LIMIT 1
   })
 })
 
+describe('a recovery copy this app has already read', () => {
+  it('reads a new copy once and does not open the older copies again', async () => {
+    const { save, coordinator, openedCopies } = countedCopies()
+    const ids: string[] = []
+    for (const minute of ['00', '01', '02', '03', '04']) {
+      const id = await save(`2026-03-10T12:${minute}:00.000Z`)
+      expect(openedCopies.splice(0)).toEqual([id])
+      ids.push(id)
+    }
+
+    expect(await coordinator.createRecoveryPoint()).toMatchObject({ ok: true, value: { id: ids.at(-1) } })
+    expect(openedCopies.splice(0)).toEqual([])
+    expect(await copyIds(coordinator)).toEqual(ids.slice(2).reverse())
+  })
+
+  it('opens every copy again when it is restored or listed', async () => {
+    const { save, coordinator, openedCopies } = countedCopies()
+    const oldest = await save('2026-03-10T12:00:00.000Z')
+    const newest = await save('2026-03-10T12:01:00.000Z')
+    openedCopies.splice(0)
+
+    expect((await copyIds(coordinator)).sort()).toEqual([oldest, newest].sort())
+    expect(openedCopies.splice(0).sort()).toEqual([oldest, newest].sort())
+    expect(await coordinator.recover({
+      mode: 'restore', candidateId: oldest, expectedRevision: coordinator.recoveryHighWaterRevision(),
+    })).toMatchObject({ ok: true })
+    expect(openedCopies.filter((id) => id === oldest)).toHaveLength(3)
+  })
+
+  it.each([
+    ['is not intact', () => undefined, false],
+    ['has a broken history', breakHistory, true],
+  ] as const)('completes nothing and removes nothing when the new copy %s', async (_problem, damage, intact) => {
+    let breakNew = false
+    const { save, coordinator, databasePath, generations } = countedCopies({
+      openCopy: (location, runtime) => {
+        if (!breakNew || existsSync(path.join(path.dirname(location), 'complete.json'))) return runtime
+        damage(location)
+        return { ...runtime, integrityCheck: () => ({ ok: intact, messages: [] }) }
+      },
+    })
+    const good: string[] = []
+    for (const minute of ['00', '01', '02']) good.unshift(await save(`2026-03-10T12:${minute}:00.000Z`))
+    await save('2026-03-10T12:03:00.000Z', undefined, false)
+    breakNew = true
+
+    expect(await coordinator.createRecoveryPoint()).toMatchObject({ ok: false, code: 'internal' })
+    const unfinished = readdirSync(generations).filter((id) => !good.includes(id))
+    expect(unfinished).toHaveLength(1)
+    expect(existsSync(path.join(generations, unfinished[0]!, 'complete.json'))).toBe(false)
+    expect(await copyIds(coordinator)).toEqual(good)
+    expect(existsSync(databasePath)).toBe(true)
+  })
+
+  it.each<[string, (copy: string) => void]>([
+    ['cut short', (copy) => truncateSync(path.join(copy, 'profile.sqlite'), 4096)],
+    ['changed by one bit', (copy) => flipBit(path.join(copy, 'profile.sqlite'))],
+    ['missing its data', (copy) => unlinkSync(path.join(copy, 'profile.sqlite'))],
+    ['missing its manifest', (copy) => unlinkSync(path.join(copy, 'manifest.json'))],
+    ['given a changed manifest', (copy) => rewriteManifest(copy, { createdAt: '2026-03-10T12:02:30.000Z' }, false)],
+    ['missing its completion file', (copy) => unlinkSync(path.join(copy, 'complete.json'))],
+    ['given a wrong completion file', (copy) => writeFileSync(path.join(copy, 'complete.json'), '{}')],
+    ['shared with another file', (copy) => linkSync(path.join(copy, 'profile.sqlite'), `${copy}-other-name`)],
+    ['named for another Profile', (copy) => rewriteManifest(copy, { profileId: 'profile-other' })],
+    ['ahead of the newest revision', (copy) => rewriteManifest(copy, { sourceRevision: 900 })],
+    ['listing pictures it does not hold', (copy) => (
+      rewriteManifest(copy, { blobs: [{ sha256: 'f'.repeat(64), size: 12 }] })
+    )],
+    ['from a newer version', (copy) => (
+      rewriteManifest(copy, { versions: { ...PROFILE_CONTRACT_VERSIONS, record: 99 } })
+    )],
+    ['holding a history this version refuses', (copy) => {
+      breakHistory(path.join(copy, 'profile.sqlite'))
+      sealCopy(copy)
+    }],
+  ])('is never used or counted once it is %s', async (_damage, damage) => {
+    const { save, coordinator, generations } = countedCopies()
+    const good = [await save('2026-03-10T12:00:00.000Z'), await save('2026-03-10T12:01:00.000Z')]
+    const damaged = await save('2026-03-10T12:02:00.000Z')
+    damage(path.join(generations, damaged))
+
+    const point = await coordinator.createRecoveryPoint()
+    if (!point.ok) throw new Error('Expected a new copy')
+    expect(point.value.id).not.toBe(damaged)
+    expect(await copyIds(coordinator)).toEqual([point.value.id, ...good.reverse()])
+    expect(existsSync(path.join(generations, damaged))).toBe(true)
+  })
+
+  it('still counts a copy whose unreadable records can be set aside, and reads it once', async () => {
+    const { save, generations, openedCopies } = countedCopies()
+    const oldest = await save('2026-03-10T12:00:00.000Z')
+    const unreadable = await save('2026-03-10T12:01:00.000Z')
+    const copy = path.join(generations, unreadable)
+    editCopy(path.join(copy, 'profile.sqlite'), `
+UPDATE profile_records SET payload_json = json_set(payload_json, '$.kind', 'from-a-newer-version')
+WHERE record_id = 'card-note'`)
+    sealCopy(copy)
+    const third = await save('2026-03-10T12:02:00.000Z')
+    openedCopies.splice(0)
+
+    const newest = await save('2026-03-10T12:03:00.000Z')
+    expect(openedCopies.splice(0)).toEqual([newest])
+    expect(readdirSync(generations).sort()).toEqual([newest, third, unreadable].sort())
+    expect(existsSync(path.join(generations, oldest))).toBe(false)
+  })
+
+  it('is read again by a different version of the app, which decides for itself', async () => {
+    const first = countedCopies({ readerId: () => 'version-one' })
+    const good = [await first.save('2026-03-10T12:00:00.000Z'), await first.save('2026-03-10T12:01:00.000Z')]
+    const refused = await first.save('2026-03-10T12:02:00.000Z')
+    await first.coordinator.close()
+
+    const second = countedCopies({
+      readerId: () => 'version-two',
+      databasePath: first.databasePath,
+      openCopy: (location, runtime) => {
+        if (location.includes(refused)) throw new Error('synthetic copy this version cannot read')
+        return runtime
+      },
+    })
+    const newest = await second.save('2026-03-10T12:03:00.000Z', undefined, true, 10)
+    expect(second.openedCopies.splice(0)).toEqual([newest, refused, good[1], good[0]])
+    expect(readdirSync(second.generations).sort()).toEqual([...good, refused, newest].sort())
+
+    await second.save('2026-03-10T12:04:00.000Z')
+    expect(second.openedCopies.splice(0).slice(1)).toEqual([refused])
+  })
+
+  it('is not trusted when its data changed after it was read and before it was sealed', async () => {
+    let changeNew = false
+    const { save, coordinator } = countedCopies({
+      openCopy: (location, runtime) => ({
+        ...runtime,
+        close: () => {
+          runtime.close()
+          if (!changeNew) return
+          changeNew = false
+          breakHistory(location)
+        },
+      }),
+    })
+    const good: string[] = []
+    for (const minute of ['00', '01', '02']) good.unshift(await save(`2026-03-10T12:${minute}:00.000Z`))
+    changeNew = true
+    const changed = await save('2026-03-10T12:03:00.000Z')
+
+    expect(await copyIds(coordinator)).toEqual(good)
+    const point = await coordinator.createRecoveryPoint()
+    if (!point.ok) throw new Error('Expected a new copy')
+    expect(point.value.id).not.toBe(changed)
+    expect(await copyIds(coordinator)).toEqual([point.value.id, ...good.slice(0, 2)])
+  })
+
+  it.each(['-wal', '-shm', '-journal'])('is read again when a %s file lies beside it', async (suffix) => {
+    const { save, coordinator, generations, openedCopies } = countedCopies()
+    const id = await save('2026-03-10T12:00:00.000Z')
+    writeFileSync(path.join(generations, id, `profile.sqlite${suffix}`), '')
+    openedCopies.splice(0)
+
+    expect(await coordinator.createRecoveryPoint()).toMatchObject({ ok: true, value: { id } })
+    expect(openedCopies).toEqual([id])
+  })
+
+  it('is read again, with the same copies kept, when the earlier reading was not recorded', async () => {
+    const { save, coordinator, openedCopies } = countedCopies({
+      readerId: () => { throw new Error('synthetic unknown app') },
+    })
+    const ids: string[] = []
+    for (const minute of ['00', '01', '02', '03']) ids.unshift(await save(`2026-03-10T12:${minute}:00.000Z`))
+    expect(openedCopies.slice(-4)).toEqual([ids[0], ids[0], ids[1], ids[2]])
+    expect(await copyIds(coordinator)).toEqual(ids.slice(0, 3))
+  })
+
+  it('leaves no record behind for copies that were removed', async () => {
+    const { save, coordinator, databasePath, generations } = countedCopies()
+    for (const minute of ['00', '01', '02', '03', '04', '05']) await save(`2026-03-10T12:${minute}:00.000Z`)
+    await coordinator.close()
+    const owner = new DatabaseSync(`${databasePath}.owner.sqlite`)
+    const recorded = owner.prepare('SELECT candidate_id FROM profile_recovery_read_copies').all()
+    owner.close()
+    expect(recorded.length).toBeLessThanOrEqual(readdirSync(generations).length + 1)
+  })
+})
+
 describe('owner-held SQLite Profile start-fresh escape hatch', () => {
   it('automatically rebuilds valid current Board state when revision evidence needs repair', async () => {
     const databasePath = disposableDatabasePath()
@@ -1103,14 +1292,80 @@ WHERE profile_id = 'profile-synthetic';
   })
 })
 
-function datedCopies() {
-  const databasePath = disposableDatabasePath()
+function countedCopies({ readerId = () => 'this-version', databasePath, openCopy = (_location, runtime) => runtime }: {
+  readerId?: () => string
+  databasePath?: string
+  openCopy?: (location: string, runtime: SqliteRuntime) => SqliteRuntime
+} = {}) {
+  const openedCopies: string[] = []
+  const copies = datedCopies(databasePath, {
+    openProfileRuntime: (location) => {
+      const copy = path.dirname(location)
+      if (path.basename(path.dirname(copy)) !== 'generations') return openTestRuntime(location)
+      openedCopies.push(path.basename(copy))
+      const runtime = openTestRuntime(location)
+      try {
+        return openCopy(location, runtime)
+      } catch (error) {
+        runtime.close()
+        throw error
+      }
+    },
+  }, { identifyReader: readerId })
+  return { ...copies, openedCopies, generations: path.join(`${copies.databasePath}.recovery`, 'generations') }
+}
+
+function editCopy(location: string, sql: string): void {
+  const database = new DatabaseSync(location)
+  expect(Number(database.prepare(sql).run().changes)).toBeGreaterThan(0)
+  database.close()
+}
+
+function breakHistory(location: string): void {
+  editCopy(location, "UPDATE profile_revisions SET commit_id = 'changed' WHERE previous_revision IS NULL")
+}
+
+function flipBit(location: string): void {
+  const bytes = readFileSync(location)
+  bytes[bytes.length - 1]! ^= 1
+  writeFileSync(location, bytes)
+}
+
+function sealCopy(copy: string): void {
+  const bytes = readFileSync(path.join(copy, 'profile.sqlite'))
+  rewriteManifest(copy, {
+    database: { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length },
+  })
+}
+
+function rewriteManifest(copy: string, change: Record<string, unknown>, complete = true): void {
+  const manifestPath = path.join(copy, 'manifest.json')
+  const completePath = path.join(copy, 'complete.json')
+  const manifest = { ...JSON.parse(readFileSync(manifestPath, 'utf8')), ...change }
+  const bytes = JSON.stringify(manifest)
+  writeFileSync(manifestPath, bytes)
+  if (!complete) return
+  writeFileSync(completePath, JSON.stringify({
+    ...JSON.parse(readFileSync(completePath, 'utf8')),
+    manifestSha256: createHash('sha256').update(bytes).digest('hex'),
+    databaseSha256: manifest.database.sha256,
+  }))
+}
+
+function datedCopies(
+  existingPath?: string,
+  extra: Partial<SqliteProfileOwnerCoordinatorOptions> = {},
+  hooks: SqliteProfileOwnerCoordinatorOptions['recoveryTestHooks'] = {},
+) {
+  const databasePath = existingPath ?? disposableDatabasePath()
   let now = '2026-01-01T12:00:00.000Z'
   let revision = 7
   let nextCopy: 'throw' | 'damage' | undefined
-  const coordinator = acquire(databasePath, 'owner-a', 'a', assetFreeSnapshot(), {
+  const coordinator = acquire(databasePath, 'owner-a', 'a', existingPath ? undefined : assetFreeSnapshot(), {
     now: () => now,
+    ...extra,
     recoveryTestHooks: {
+      ...hooks,
       afterGenerationFilesFlushed: () => {
         const problem = nextCopy
         nextCopy = undefined
@@ -1204,8 +1459,6 @@ function acquire(
   seed?: ProfileSnapshot,
   extra: Partial<SqliteProfileOwnerCoordinatorOptions> = {},
 ): SqliteProfileOwnerCoordinator {
-  let commit = 0
-  let event = 0
   const result = acquireSqliteProfileOwner({
     ...ownerOptions(databasePath, ownerId, tokenSeed),
     ...extra,
