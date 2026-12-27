@@ -312,7 +312,12 @@ describe('deleting a selection', () => {
         const undone = board()
         for (const { id } of input.cards) state().addHighlight({ cardId: id, text: 'later', occurrence: 0 })
         while (state().redoStack.length) state().redo()
-        return { deleted, selectedCardIds, events: intentLog.map(withoutStamp), played, undone, redone: board() }
+        const redone = board()
+        const highlights = redone.highlights.map(({ cardId, text }) => [cardId, text])
+        return {
+          deleted, selectedCardIds, events: intentLog.map(withoutStamp), played, undone,
+          redone: { ...redone, highlights },
+        }
       }
 
       expect(outcome(() => state().deleteCardsAndConnections(doomed, doomedConnections)), `seed ${seed}`)
