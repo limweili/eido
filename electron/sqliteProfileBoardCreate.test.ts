@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, rmSync } from 'node:fs'
+import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IdeaSummary, SavedBoard } from '../src/graph/types'
 import {
   GUI_PROFILE_PROJECTION_VERSION,
@@ -94,7 +95,7 @@ describe('creating a Board in a SQLite Profile', () => {
     const authorization = await profile.mustAuthorize('idea-new')
     expect(profile.work).toEqual({ documentReads: 1, historyAudits: 1 })
     expect((await profile.createBoard(authorization)).ok).toBe(true)
-    expect(profile.work).toEqual({ documentReads: 1, historyAudits: 1 })
+    expect(profile.work).toEqual({ documentReads: 2, historyAudits: 2 })
     expect(await profile.otherCardText()).toBe('Changed elsewhere')
   })
 
@@ -153,7 +154,7 @@ INSERT INTO profile_gui_idea_authorizations VALUES (
     ['times', `expires_at = '${NINTH_EXPIRY}'`],
     ['base revision', 'base_revision = 1'],
     ['use', `consumed_revision = 1, consumed_idempotency_key = 'key-elsewhere'`],
-  ])('refuses an authorization whose saved %s differs from the request', async (_name, assignment) => {
+  ])('refuses to create a Board when a trigger altered the saved %s', async (_name, assignment) => {
     const profile = openProfile(profileRoot())
     await profile.mustSave('Warm')
     profile.elsewhere(`
@@ -161,10 +162,122 @@ CREATE TRIGGER alter_authorization AFTER INSERT ON profile_gui_idea_authorizatio
   UPDATE profile_gui_idea_authorizations SET ${assignment}
   WHERE authorization_id = NEW.authorization_id;
 END`)
-    expect(await profile.authorize('idea-new')).toMatchObject(CORRUPT)
-    expect(profile.authorizationRows()).toEqual([])
-    profile.elsewhere('DROP TRIGGER alter_authorization')
+    const authorization = await profile.mustAuthorize('idea-new')
+    expect(await profile.createBoard(authorization)).toMatchObject({ ok: false })
+    expect(await profile.boardIds()).toEqual(['idea-active', 'idea-other'])
+  })
+
+  it('shows a Card that a trigger from an earlier session changed while a Board was authorized', async () => {
+    const root = profileRoot()
+    const first = openProfile(root)
+    first.elsewhere(`
+CREATE TRIGGER change_card AFTER INSERT ON profile_gui_idea_authorizations BEGIN
+  ${CHANGE_OTHER_CARD};
+END`)
+    first.close()
+    const reopened = openProfile(root)
+    expect(await reopened.otherCardText()).toBe('Second Board')
+    await reopened.mustAuthorize('idea-new')
+    expect(await reopened.otherCardText()).toBe('Changed elsewhere')
+  })
+
+  it('authorizes a Board id that SQLite cannot store and creates nothing', async () => {
+    const profile = openProfile(profileRoot())
+    await profile.mustSave('Warm')
+    const authorization = await profile.mustAuthorize('idea-\ud800')
+    expect(await profile.createBoard(authorization)).toMatchObject({ ok: false })
+    expect(await profile.boardIds()).toEqual(['idea-active', 'idea-other'])
+  })
+
+  it.each([
+    ['the database file', ''],
+    ['the write-ahead log', '-wal'],
+  ])('reads the whole Profile for every new Board after another program wrote %s', async (_name, suffix) => {
+    const profile = openProfile(profileRoot())
+    await profile.mustSave('Warm')
+    const authorization = await profile.mustAuthorize('idea-new')
+    await profile.rewriteFile(suffix)
+    profile.resetWork()
+    expect((await profile.createBoard(authorization)).ok).toBe(true)
+    expect(profile.work).toEqual({ documentReads: 1, historyAudits: 1 })
+    await profile.rewriteFile(suffix)
+    profile.resetWork()
+    await profile.mustCreate('idea-next')
+    expect(profile.work).toEqual({ documentReads: 2, historyAudits: 2 })
+    profile.resetWork()
+    await profile.mustCreate('idea-last')
+    expect(profile.work).toEqual({ documentReads: 2, historyAudits: 2 })
+  })
+
+  it.each(['authorization', 'commit'])('refuses a Profile file that another program damaged before the %s', async (step) => {
+    const profile = openProfile(profileRoot(), 1, { pageCache: 1 })
+    await profile.mustSave('Warm')
+    const authorization = await profile.mustAuthorize('idea-new')
+    await profile.damageFile()
+    expect(step === 'commit'
+      ? await profile.createBoard(authorization)
+      : await profile.authorize('idea-next')).toMatchObject(CORRUPT)
+  })
+
+  it('reads the whole Profile again after another program wrote its file and restored the time', async () => {
+    const root = profileRoot()
+    openProfile(root).close()
+    const time = new Date(SEEDED_AT)
+    fs.utimesSync(path.join(root, 'profile.sqlite'), time, time)
+    const reopened = openProfile(root)
+    await reopened.mustSave('Warm')
+    await reopened.rewriteFile('', (bytes) => bytes, true)
+    reopened.resetWork()
+    await reopened.mustCreate('idea-new')
+    expect(reopened.work).toEqual({ documentReads: 2, historyAudits: 2 })
+  })
+
+  it('reads the whole Profile again after another program wrote its file on a disk without change times', async () => {
+    replaceFileTimes((stats) => Object.assign(stats, { ctimeNs: 0n }))
+    const profile = openProfile(profileRoot())
+    await profile.mustSave('Warm')
+    await profile.rewriteFile('')
+    profile.resetWork()
     await profile.mustCreate('idea-new')
+    expect(profile.work).toEqual({ documentReads: 2, historyAudits: 2 })
+  })
+
+  it('refuses a damaged Profile file after an ordinary save did not notice it', async () => {
+    const profile = openProfile(profileRoot(), 1, { pageCache: 1 })
+    await profile.mustSave('Warm')
+    await profile.damageFile()
+    await profile.mustSave('After the damage')
+    expect(await profile.authorize('idea-new')).toMatchObject(CORRUPT)
+  })
+
+  it('refuses a damaged Profile file after a recovery copy did not notice it', async () => {
+    const root = profileRoot()
+    const profile = openProfile(root, 1, { pageCache: 1 })
+    await profile.mustSave('Warm')
+    await profile.damageFile()
+    await profile.backup(path.join(root, 'copy.sqlite'))
+    expect(await profile.authorize('idea-new')).toMatchObject(CORRUPT)
+  })
+
+  it('keeps the verified Profile after its own recovery copy', async () => {
+    const root = profileRoot()
+    const profile = openProfile(root)
+    await profile.mustSave('Warm')
+    await profile.backup(path.join(root, 'copy.sqlite'))
+    profile.resetWork()
+    await profile.mustCreate('idea-new')
+    expect(profile.work).toEqual({ documentReads: 0, historyAudits: 0 })
+  })
+
+  it.each(['while the Profile is open', 'from the start'])('reads the whole Profile again when its file times are unknown %s', async (when) => {
+    const root = profileRoot()
+    if (when === 'from the start') hideFileTimes()
+    const profile = openProfile(root)
+    await profile.mustSave('Warm')
+    if (when !== 'from the start') hideFileTimes()
+    profile.resetWork()
+    await profile.mustCreate('idea-new')
+    expect(profile.work).toEqual({ documentReads: 2, historyAudits: 2 })
   })
 
   it('returns the unexpired authorization for a repeated request', async () => {
@@ -268,7 +381,7 @@ function profileRoot(): string {
   return root
 }
 
-function openProfile(root: string, openedAtRevision = 1) {
+function openProfile(root: string, openedAtRevision = 1, { pageCache = 0 } = {}) {
   const databasePath = path.join(root, 'profile.sqlite')
   const sidecarPath = `${databasePath}.owner.sqlite`
   const sidecar = openSqliteExclusiveRuntime(sidecarPath)
@@ -295,7 +408,7 @@ INSERT OR IGNORE INTO profile_owner_generation VALUES (
     databasePath,
     ownershipCapability,
     seed: seedSnapshot(),
-    openRuntime: (location) => watchRuntime(openSqliteRuntime(location), (sql) => {
+    openRuntime: (location) => watchRuntime(openWithPageCache(location, pageCache), (sql) => {
       if (/created_revision[^]*FROM profile_records[^]*ORDER BY kind/.test(sql)) work.documentReads += 1
       if (sql.includes('COUNT(*) AS count FROM profile_gui_idea_authorizations')) work.historyAudits += 1
     }, () => {
@@ -371,6 +484,22 @@ INSERT OR IGNORE INTO profile_owner_generation VALUES (
         connection.close()
       }
     },
+    async rewriteFile(suffix: string, rewrite = (bytes: Buffer) => bytes, restoreTime = false) {
+      await laterThanTheLastWrite()
+      const file = `${databasePath}${suffix}`
+      const { atime, mtime } = fs.statSync(file)
+      writeFileSync(file, rewrite(readFileSync(file)), { flag: 'r+' })
+      if (restoreTime) fs.utimesSync(file, atime, mtime)
+    },
+    async damageFile() {
+      for (const suffix of ['', '-wal']) {
+        await profile.rewriteFile(suffix, (bytes) => Buffer.from(
+          bytes.toString('latin1').replaceAll('"Second Board"', 'XSecond Board"'),
+          'latin1',
+        ))
+      }
+    },
+    backup: (destination: string) => store.createStandaloneBackup(destination),
     authorizationRows() {
       const connection = new DatabaseSync(databasePath, { readOnly: true })
       try {
@@ -437,6 +566,35 @@ INSERT OR IGNORE INTO profile_owner_generation VALUES (
     },
   }
   return profile
+}
+
+function hideFileTimes(): void {
+  replaceFileTimes((stats, file) => {
+    if (file.endsWith('-wal')) throw new Error('Synthetic file time failure')
+    return stats
+  })
+}
+
+function replaceFileTimes(replace: (stats: object, file: string) => object): void {
+  const { statSync } = fs
+  const replaced = vi.spyOn(fs, 'statSync').mockImplementation(((file: string, options: never) => (
+    replace(statSync(file, options), String(file))
+  )) as never)
+  syncBuiltinESMExports()
+  cleanups.push(() => {
+    replaced.mockRestore()
+    syncBuiltinESMExports()
+  })
+}
+
+function openWithPageCache(location: string, pages: number): SqliteRuntime {
+  const runtime = openSqliteRuntime(location)
+  if (pages > 0) runtime.exec(`PRAGMA cache_size = ${pages}`)
+  return runtime
+}
+
+function laterThanTheLastWrite(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 20))
 }
 
 function watchRuntime(

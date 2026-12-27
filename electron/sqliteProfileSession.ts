@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { Data } from 'effect'
 import { isCardAuthorship } from '../src/graph/cardAuthorship'
 import type { CardAuthorship } from '../src/graph/types'
@@ -33,7 +34,12 @@ import {
   ensureCurrentProfileSchema,
   preflightExistingProfileVersionAxes,
 } from './sqliteProfileSchema'
-import { closeKeepingFirstFailure, openSqliteRuntime, type SqliteRuntime } from './sqliteRuntime'
+import {
+  closeKeepingFirstFailure,
+  openSqliteRuntime,
+  type SqliteCheckpointResult,
+  type SqliteRuntime,
+} from './sqliteRuntime'
 
 class ProfileStoreClosed extends Data.TaggedError('ProfileStoreClosed')<{
   message: string
@@ -99,6 +105,7 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
   let closed = false
   let latestRead: DocumentRead | undefined
   let verifiedHistory: ProfileRevisionDocument | undefined
+  let ownFileTimes: string | undefined
   const assetFreeViews = new WeakMap<ProfileRevisionDocument, {
     header: Header
     snapshotJson?: string
@@ -115,6 +122,17 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
   const forgetDocument = () => {
     latestRead = undefined
     verifiedHistory = undefined
+  }
+
+  const onlyThisSessionWroteFiles = (): boolean => (
+    ownFileTimes !== undefined && ownFileTimes === readFileTimes(options.databasePath)
+  )
+
+  const writeFiles = <Result>(write: () => Result): Result => {
+    const untouched = onlyThisSessionWroteFiles()
+    const result = write()
+    if (untouched) ownFileTimes = readFileTimes(options.databasePath)
+    return result
   }
 
   const readDataVersion = (connection: SqliteRuntime): number => readInteger(
@@ -167,10 +185,11 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
       mode: 'read' | 'write',
       operation: (connection: SqliteRuntime) => Result,
     ): Result {
-      return runtime.transaction(mode, (connection) => {
+      const run = () => runtime.transaction(mode, (connection) => {
         assertOwnedBy(connection)
         return operation(connection)
       })
+      return mode === 'write' ? writeFiles(run) : run()
     },
     transaction<Result>(
       mode: 'read' | 'write',
@@ -203,6 +222,14 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
       verifiedHistory = document
     },
     forgetDocument,
+    mustRereadFromDisk(connection: SqliteRuntime): boolean {
+      return !onlyThisSessionWroteFiles()
+        || connection.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type = 'trigger' LIMIT 1").get()
+          !== undefined
+    },
+    checkpointFull(): SqliteCheckpointResult {
+      return writeFiles(runtime.checkpointFull)
+    },
     stampDocument(connection: SqliteRuntime, document: ProfileRevisionDocument): DocumentRead {
       return {
         document,
@@ -273,11 +300,23 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
         options.databasePath,
       )
     })
+    ownFileTimes = readFileTimes(options.databasePath)
   } catch (error) {
     runtime.close()
     throw error
   }
   return Object.freeze(session)
+}
+
+function readFileTimes(databasePath: string): string | undefined {
+  try {
+    return [databasePath, `${databasePath}-wal`].map((file) => {
+      const { mtimeNs, ctimeNs } = statSync(file, { bigint: true })
+      return `${mtimeNs}:${ctimeNs}`
+    }).join('|')
+  } catch {
+    return undefined
+  }
 }
 
 export const randomId = (prefix: string) => () => `${prefix}-${randomUUID()}`
