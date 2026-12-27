@@ -1,6 +1,5 @@
 import { appendFollowUpMessage } from '../graph/fixtures/appendFollowUpMessage'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteCardsOneByOne } from '../graph/fixtures/deleteCardsOneByOne'
 import { useGraph } from '../graph/store'
 import type { Card, FollowUpMessage, RunRecord } from '../graph/types'
 import { PROFILE_REVIEW_MODEL } from '../shared/profileReviewPolicy'
@@ -321,33 +320,24 @@ describe('runFollowUp', () => {
     }
 
     it('one Undo brings back every deleted answer with the text it had, and further Undos lose nothing', async () => {
-      const undoAll = () => { while (useGraph.getState().undoStack.length) useGraph.getState().undo() }
-      const stopped = (id: string) => [
-        { text: `Ask ${id}`, status: 'complete' }, { text: `${id} early`, status: 'stopped' },
+      const shown = (id: string, status: string) => [
+        { text: `Ask ${id}`, status: 'complete' }, { text: `${id} early`, status },
       ]
-
-      const old = await streamInto(['a', 'b'])
-      deleteCardsOneByOne(['a', 'note', 'b'], [])
-      const oldSteps = useGraph.getState().undoStack.length
-      undoAll()
-      const oldThreads = threads()
-      await old.finishAll()
-
       const streams = await streamInto(['a', 'b'])
+
       useGraph.getState().deleteCardsAndConnections(['a', 'note', 'b'], [])
       expect(useGraph.getState().cards).toEqual([])
       expect([streams.aborted('a'), streams.aborted('b')]).toEqual([true, true])
-      expect(useGraph.getState().undoStack.length).toBeLessThan(oldSteps)
 
       useGraph.getState().undo()
       expect(useGraph.getState().cards.map(({ id }) => id)).toEqual(['note', 'a', 'b'])
-      expect(threads()).toEqual([stopped('a'), stopped('b')])
+      expect(threads()).toEqual([shown('a', 'stopped'), shown('b', 'stopped')])
       streams.send.a!(' late')
-      expect(threads()).toEqual([stopped('a'), stopped('b')])
+      expect(threads()).toEqual([shown('a', 'stopped'), shown('b', 'stopped')])
 
-      undoAll()
+      while (useGraph.getState().undoStack.length) useGraph.getState().undo()
       expect(useGraph.getState().cards.map(({ id }) => id)).toEqual(['note', 'a', 'b'])
-      expect(threads()).toEqual(oldThreads)
+      expect(threads()).toEqual([shown('a', 'streaming'), shown('b', 'streaming')])
       await streams.finishAll()
     })
 

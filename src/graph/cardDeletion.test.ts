@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteCardsOneByOne } from './fixtures/deleteCardsOneByOne'
+import { canJoinGroup } from './cardPlacement'
 import { registerFollowUpStreamStopper, resetGraphPersistenceForTests, useGraph } from './store'
+import { createBoardCommits } from './store/boardCommits'
+import { cloneForLog } from './store/cardHelpers'
+import { shared } from './store/sharedState'
 import { createTimelineProjector } from './timeline'
 import type { Card, Connection, Highlight, IntentLogEvent, Output } from './types'
 import { UNREADABLE_KEY } from './unreadable'
@@ -36,7 +39,8 @@ const cardIds = () => state().cards.map(({ id }) => id)
 function show(input: Partial<TestBoard>) {
   resetGraphPersistenceForTests()
   useGraph.setState({
-    cards: [], connections: [], outputs: [], runs: [], highlights: [], highlightTags: [],
+    cards: [], connections: [], outputs: [], runs: [], highlights: [],
+    highlightTags: [{ id: 'tag', name: 'Tag', color: 'yellow', createdAt: AT }],
     compactionSummaries: [], intentLog: [], selection: null, selectedCardIds: [], undoStack: [], redoStack: [],
     connectionEditorId: null, hydrated: false, currentIdeaId: null, saveState: 'saved',
     ...structuredClone(input),
@@ -62,6 +66,71 @@ function playback() {
     const { at: _at, ...projection } = projector.projectThrough(index)
     return projection
   })
+}
+
+function deleteCardAlone(id: string): void {
+  const { adoptAgentCards, commit, currentHistoryBoard } = createBoardCommits(useGraph.setState, state, {
+    profileMutationAdmitted: () => true,
+    profileMutationAdmittedBase: () => true,
+    persist: () => {},
+    appendStampedEvents: (current: { intentLog: unknown[] }, events: unknown[]) => ({
+      intentLog: [...current.intentLog, ...events],
+    }),
+  } as unknown as Parameters<typeof createBoardCommits>[2])
+  const graph = state().graph()
+  const candidate = graph.cardById(id)
+  if (!candidate) return
+  const output = graph.outputForResultCard(id)
+  if (output) shared.stopLiveFollowUpStreams(output.versions.map((version) => version.id))
+  adoptAgentCards([
+    id,
+    ...(candidate.kind === 'group'
+      ? state().cards.filter((card) => card.groupId === id && canJoinGroup(card)).map((card) => card.id)
+      : candidate.groupId ? [candidate.groupId] : []),
+  ])
+  const before = currentHistoryBoard()
+  const deleted = before.cards.find((card) => card.id === id)
+  if (!deleted) return
+  const deletedConnections = before.connections.filter((item) => item.from.cardId === id || item.to.cardId === id)
+  const deletedOutputs = before.outputs.filter((item) => item.resultCardId === id)
+  const memberIds = deleted.kind === 'group'
+    ? before.cards.filter((card) => card.groupId === id && canJoinGroup(card)).map((card) => card.id)
+    : undefined
+  commit(
+    deleted.kind === 'group' ? 'Delete group' : 'Delete card',
+    (draft, base) => {
+      draft.cards = base.cards
+        .filter((card) => card.id !== id)
+        .map((card) => {
+          if (deleted.kind !== 'group' || card.groupId !== id) return card
+          const { groupId: _groupId, ...ungrouped } = card
+          return ungrouped
+        })
+      draft.connections = base.connections.filter((item) => item.from.cardId !== id && item.to.cardId !== id)
+      draft.outputs = base.outputs.filter((item) => item.resultCardId !== id)
+      draft.highlights = base.highlights.filter((item) => item.cardId !== id)
+    },
+    [{
+      type: 'card.deleted',
+      cardId: id,
+      data: {
+        card: cloneForLog(deleted),
+        connections: cloneForLog(deletedConnections),
+        ...(memberIds === undefined ? {} : { memberIds }),
+        outputs: cloneForLog(deletedOutputs),
+      },
+    }],
+  )
+  useGraph.setState((current) => ({
+    selection: null,
+    selectedCardIds: current.selectedCardIds.filter((cardId) => cardId !== id),
+    connectionEditorId: null,
+  }))
+}
+
+function deleteCardsOneByOne(cardIds: readonly string[], connectionIds: readonly string[]): void {
+  for (const id of cardIds) deleteCardAlone(id)
+  state().deleteConnections([...connectionIds])
 }
 
 function seededRandom(seed: number) {

@@ -46,10 +46,9 @@ export function planCardDeletion(
       ? { ...card, lastModifiedBy: userAuthorship() }
       : card
   )
-  const cardsById = new Map<string, Card>()
-  for (const card of board.cards) {
-    if (cardIds.has(card.id) && !cardsById.has(card.id)) cardsById.set(card.id, card)
-  }
+  const cardsById = new Map(
+    board.cards.filter((card) => cardIds.has(card.id)).map((card) => [card.id, card]),
+  )
   const deletions = new Map<string, CardDeletion>()
   for (const id of cardIds) {
     const card = cardsById.get(id)
