@@ -1,4 +1,4 @@
-import { isActiveBoardReplacing, linkupKeyOf, useGraph } from '../graph/store'
+import { isActiveBoardReplacing, linkupKeyOf, registerLiveTextFlusher, useGraph } from '../graph/store'
 import { CONNECTED_THOUGHT_POLICY, gatherContext } from '../graph/contextQuery'
 import { cardLabel, cardText } from '../graph/graphHelpers'
 import type { BoardAiSettings, CardAsset, SavedBoard } from '../graph/types'
@@ -15,6 +15,7 @@ import {
   askAiSettingsForBoard, cardAiProvider, resolveCardAiSettings, resolveRoomAiSettings,
 } from './cardAiSettings'
 import { resolveBoardWorkspaceId } from './boardFolders'
+import { createChunkBatch } from './chunkBatch'
 import { captureCliWorkFiles } from './cliWork'
 import { parseCliSkill } from './cliSkill'
 import { canReply, replyText, withReplyContext, type RoomReply } from './roomReplies'
@@ -654,6 +655,15 @@ async function executeRoom(
       ...v, messages: inOrder(v.messages.map((m) => m.id === msgId ? edit(m) : m)),
     }), options)
     const patch = (changes: Partial<Omit<RoomMessage, 'role'>>) => editMessage((m) => ({ ...m, ...changes }))
+    const answer = createChunkBatch((text) => {
+      let handled = !isOriginIdeaActive(origin)
+      editMessage((m) => {
+        handled = true
+        return { ...m, text: m.text + text }
+      }, { quietSave: true })
+      return handled
+    })
+    const unregisterAnswer = registerLiveTextFlusher(answer.flush)
     try {
       valid()
       const placeholder: RoomMessage = {
@@ -860,9 +870,14 @@ async function executeRoom(
           : turnState.settings.systemPrompt || (group
           ? 'You are participating in a focused multi-perspective debate. Be direct, concrete, and concise.'
           : 'Be concise, clear, and practical.'),
-        onAnswerRestart: () => { if (!signal.aborted) patch({ text: '' }) },
-        onChunk: (chunk) => { if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk }), { quietSave: true }) },
+        onAnswerRestart: () => {
+          if (signal.aborted) return
+          answer.drop()
+          patch({ text: '' })
+        },
+        onChunk: (chunk) => { if (!native && !addressed && !signal.aborted) answer.push(chunk) },
       })
+      answer.flush()
       if (!isOriginIdeaActive(origin)) return 'plan-changed'
       const sourceContext = createSourceContextSnapshot(board, [
         ...sourceRefsForCompiled(id, compiled),
@@ -898,6 +913,7 @@ async function executeRoom(
       completed?.(msgId, text, earlier)
       if (settledJob) useGraph.getState().clearCardResearchJob(id, settledJob, origin)
     } catch (error) {
+      answer.flush()
       const workFiles = provider !== 'openrouter' && isOriginIdeaActive(origin)
         ? await captureCliWorkFiles(msgId, origin) : []
       if (workFiles.length && isOriginIdeaActive(origin)) patch({ workFiles })
@@ -929,6 +945,8 @@ async function executeRoom(
       patch({ streaming: false, error: message })
       return 'failed'
     } finally {
+      unregisterAnswer()
+      answer.close()
       unwatch()
       activeTurn.close()
     }

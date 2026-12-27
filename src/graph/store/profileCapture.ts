@@ -26,7 +26,7 @@ import {
   shared,
 } from './sharedState'
 import { requirePackagedProfilePersistence } from './profileSession'
-import { waitForActiveProfileTransition, enqueueCandidateCommit } from './profileTransitions'
+import { waitForActiveProfileTransition, enqueueCandidateCommit, flushLiveText } from './profileTransitions'
 
 export const PACKAGED_PROFILE_CAPTURE_QUIET_MS = 750
 export const PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS = 4_000
@@ -245,6 +245,7 @@ export function profileRendererCheckpointPersistence(): ProfileRendererCheckpoin
           if (!state.hydrated || state.profileStartupState !== 'ready') {
             throw new ProfileRendererPersistenceError('Profile renderer is not ready for checkpoint')
           }
+          flushLiveText()
           cancelDeferredPackagedProfileCapture()
           schedulePackagedProfileState(persistence, captureCurrentState())
           const receipt = await persistence.flush()

@@ -168,6 +168,7 @@ export { configureGraphApiCredential } from './store/credentials'
 export {
   isActiveBoardReplacing,
   isProfileMutationAdmitted,
+  registerLiveTextFlusher,
   waitForActiveProfileTransition,
   freezeProfileRendererMutationAdmissionForUpdate,
 } from './store/profileTransitions'

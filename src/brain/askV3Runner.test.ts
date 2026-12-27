@@ -1919,6 +1919,34 @@ describe('Board folders and the current message', () => {
     expect(room.versions[0].messages[2]).toMatchObject({ streaming: false, error: words.cliFolderUnavailable })
   })
 
+  it.each([
+    ['a local agent answer', async () => {
+      useGraph.setState({
+        currentIdeaId: 'my-board', cards: [card('ask', 'askAi', '', { meta: { aiProvider: 'codex' } })],
+      })
+      return runInlineAnswer('ask', 'Try', 'default')
+    }],
+    ['a tagged reply', async () => {
+      seedRoom()
+      return runInlineDebate('ask', { userMessage: '@all Use this' })
+    }],
+  ])('shows %s only once it is complete', async (_name, start) => {
+    folderMock.mockResolvedValue(boardFolder)
+    const during: string[] = []
+    streamMock.mockImplementation(async (_prompt, options) => {
+      options.onChunk('half')
+      await new Promise(resolve => setTimeout(resolve, 60))
+      during.push(...readAskV3State(useGraph.getState().cards.find(c => c.id === 'ask')!.meta).versions[0].messages
+        .filter(m => m.streaming).map(m => m.text))
+      return 'half and whole'
+    })
+    expect(await start()).toBe('done')
+    expect(during.length).toBeGreaterThan(0)
+    expect(new Set(during)).toEqual(new Set(['']))
+    expect(readAskV3State(useGraph.getState().cards.find(c => c.id === 'ask')!.meta).versions[0].messages
+      .filter(m => m.role !== 'user').every(m => m.text === 'half and whole')).toBe(true)
+  })
+
   it('does not check the project on a remote-only turn', async () => {
     useGraph.setState({ currentIdeaId: 'my-board', cards: [askCard('answer')] })
     folderMock.mockRejectedValue(new Error('Folder unavailable'))
