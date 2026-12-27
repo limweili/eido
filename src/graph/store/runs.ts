@@ -2,6 +2,7 @@ import type { AiProvider } from '../../brain/aiProviderTypes'
 import { newId } from '../../shared/ids'
 import { parseProviderRouteProvenance } from '../providerRouteProvenance'
 import type { RunRecord, RunToolStep, SourceContextSnapshot } from '../types'
+import { editingOnly } from '../backgroundBoardMutation'
 import { findDraftItem, type CommitResult } from '../commitFunnel'
 import { placeCreatedCard } from '../cardPlacement'
 import type { ResultPlacementContext } from '../resultCardPlacement'
@@ -147,13 +148,13 @@ export function createRunActions(
             { persist: false, refreshBrowserPendingSave: true },
           )
         },
-        (board) => {
+        editingOnly(['runs'], (board) => {
           const run = board.runs.find((candidate) => candidate.id === runId)
           if (!run || run.status !== 'running') return null
           run.toolSteps = [...(run.toolSteps ?? []), step]
           board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
           return board
-        },
+        }),
       )
     },
 
@@ -198,7 +199,7 @@ export function createRunActions(
             { persist: false, refreshBrowserPendingSave: true },
           )
         },
-        (board) => {
+        editingOnly(['outputs'], (board) => {
           if (!isVersionWritableByActiveRun(board.runs, versionId)) return null
           let found = false
           visitOutputVersions(board, versionId, (version) => {
@@ -208,7 +209,7 @@ export function createRunActions(
           if (!found) return null
           board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
           return board
-        },
+        }),
       )
     },
 
@@ -230,7 +231,7 @@ export function createRunActions(
             { persist: false, refreshBrowserPendingSave: true },
           )
         },
-        (board) => {
+        editingOnly(['outputs'], (board) => {
           if (!isVersionWritableByActiveRun(board.runs, versionId)) return null
           let found = false
           visitOutputVersions(board, versionId, (version) => {
@@ -240,7 +241,7 @@ export function createRunActions(
           if (!found) return null
           board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
           return board
-        },
+        }),
       )
     },
 

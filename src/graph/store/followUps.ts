@@ -7,6 +7,7 @@ import type {
   RunToolStep,
   SavedBoard,
 } from '../types'
+import { editingOnly } from '../backgroundBoardMutation'
 import type { CommitResult } from '../commitFunnel'
 import type { GetGraph } from './types'
 import {
@@ -308,11 +309,11 @@ export function createFollowUpActions(
           }
         }
         let alreadyStopped = false
-        const mutateSaved = (board: SavedBoard): SavedBoard | null => {
+        const mutateSaved = editingOnly(['outputs'], (board) => {
           const outcome = stopSavedBoard(board)
           alreadyStopped = outcome.alreadyStopped
           return outcome.board
-        }
+        })
         const mutateLive = async (): Promise<void> => {
           const liveOutcome = await enqueueCandidateCommit<'done' | 'retry'>(async () => {
             if (

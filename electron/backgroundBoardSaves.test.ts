@@ -1,0 +1,720 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { editingOnly } from '../src/graph/backgroundBoardMutation'
+import {
+  createProfileRendererPersistence,
+  registerProfileRendererCheckpointHandler,
+  type ProfileRendererPersistence,
+} from '../src/graph/profileRendererPersistence'
+import {
+  captureCurrentProfileRendererCommitState,
+  configureGraphPersistence,
+  profileRendererCheckpointPersistence,
+  resetGraphPersistenceForTests,
+  useGraph,
+} from '../src/graph/store'
+import type { Card, SavedBoard } from '../src/graph/types'
+import { createSeedMod } from '../src/mods'
+import type { GuiOrdinaryNewIdeaAuthorization } from '../src/persistence/profileGuiProjection'
+import { createDirectProfileModInstance } from '../src/persistence/profileModRecords'
+import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
+import {
+  PROFILE_RENDERER_CHECKPOINT_ACK_EVENT,
+  PROFILE_RENDERER_CHECKPOINT_REQUEST_EVENT,
+  type InstalledProfileBridge,
+  type RendererProfileProjection,
+} from './profileBridgeContract'
+import { acquireSqliteProfileOwner, type SqliteProfileOwnerCoordinator } from './sqliteProfileOwnerCoordinator'
+
+const AT = '2026-07-19T00:00:00.000Z'
+const NOW = Date.parse('2026-08-01T00:00:00.000Z')
+const ACTOR = 'actor-trusted-owner'
+const agent = { kind: 'agent', client: 'synthetic', sessionId: '00000000-0000-4000-8000-000000000001' } as const
+
+const roots: string[] = []
+const openOwners: SqliteProfileOwnerCoordinator[] = []
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+  resetGraphPersistenceForTests()
+})
+
+afterEach(async () => {
+  resetGraphPersistenceForTests()
+  vi.useRealTimers()
+  for (const owner of openOwners.splice(0)) await owner.close()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function cardOf(name: string, id: string, card: Partial<Card> & Pick<Card, 'kind'>, index: number): Card {
+  return {
+    id: `${name}-${id}`,
+    blocks: [{ id: `${name}-${id}-block`, text: `Synthetic ${id}` }],
+    position: { x: index * 300, y: 0 },
+    ...card,
+  } as Card
+}
+
+function boardOf(name: string, noteCount: number): SavedBoard {
+  const run = (id: string, kind: 'ask' | 'groupDigest' | 'conversation', card: string, version: string) => ({
+    id: `${name}-run-${id}`,
+    kind,
+    startedAt: AT,
+    askAiCardId: `${name}-${card}`,
+    model: 'synthetic-model',
+    usedCardIds: [`${name}-ask`],
+    usedConnectionIds: [],
+    modIds: [],
+    appliedMods: [],
+    compiledInstruction: 'Synthetic instruction',
+    status: 'running' as const,
+    producedVersionId: `${name}-version-${version}`,
+  })
+  const version = (id: string, number: number, text: string, extra: object = {}) => ({
+    id: `${name}-version-${id}`, number, text, createdAt: AT, fromRunId: `${name}-run-${id}`, ...extra,
+  })
+  return {
+    version: 1,
+    cards: [
+      cardOf(name, 'ask', {
+        kind: 'askAi', lastModifiedBy: agent,
+        meta: { researchJob: { id: 'job-standing', submittedAt: AT } },
+      }, 0),
+      cardOf(name, 'result', { kind: 'result', lastModifiedBy: agent }, 1),
+      cardOf(name, 'lonely', { kind: 'result' }, 2),
+      cardOf(name, 'group', { kind: 'group', size: { width: 500, height: 300 } }, 3),
+      cardOf(name, 'talk', { kind: 'conversation' }, 4),
+      cardOf(name, 'mod', { kind: 'mod', modV2: modFor(name) }, 5),
+      ...Array.from({ length: noteCount }, (_, index) => (
+        cardOf(name, `note-${index}`, { kind: 'note', lastModifiedBy: agent }, index + 6)
+      )),
+    ],
+    connections: ['result', 'lonely'].map((target) => ({
+      id: `${name}-to-${target}`,
+      from: { cardId: `${name}-ask` },
+      to: { cardId: `${name}-${target}` },
+      strength: 'strong' as const,
+      polarity: 'helps' as const,
+      role: 'feeds' as const,
+    })),
+    outputs: [
+      {
+        id: `${name}-output`,
+        resultCardId: `${name}-result`,
+        chosenVersionId: `${name}-version-main`,
+        versions: [
+          version('old', 1, 'Older answer', {
+            followUpThread: {
+              messages: [
+                { id: `${name}-question`, role: 'user', text: 'Why?', createdAt: AT, status: 'complete' },
+                { id: `${name}-reply`, role: 'assistant', text: 'Because', createdAt: AT, status: 'streaming' },
+              ],
+            },
+          }),
+          version('main', 2, 'Start.'),
+        ],
+      },
+      { id: `${name}-output-lonely`, resultCardId: `${name}-lonely`, versions: [version('lonely', 1, '')] },
+      { id: `${name}-output-group`, resultCardId: `${name}-group`, versions: [version('digest', 1, 'Digest:')] },
+      {
+        id: `${name}-output-talk`,
+        resultCardId: `${name}-talk`,
+        versions: [version('talk', 1, '', {
+          transcript: [{
+            id: `${name}-line`, speakerKind: 'participant', speakerName: 'One', text: 'Hello', turnNumber: 1, streaming: true,
+          }],
+        })],
+      },
+    ],
+    runs: [
+      { ...run('old', 'ask', 'ask', 'old'), status: 'done', finishedAt: AT },
+      run('main', 'ask', 'ask', 'main'),
+      run('lonely', 'ask', 'ask', 'lonely'),
+      run('digest', 'groupDigest', 'group', 'digest'),
+      run('talk', 'conversation', 'talk', 'talk'),
+    ],
+    intentLog: ['result', 'lonely', 'group'].map((id, index) => ({
+      id: `${name}-event-${index}`,
+      type: 'card.created' as const,
+      at: AT,
+      cardId: `${name}-${id}`,
+      data: { card: cardOf(name, id, { kind: id === 'group' ? 'group' : 'result' }, index) },
+    })),
+    updatedAt: AT,
+  } as unknown as SavedBoard
+}
+
+function modFor(name: string) {
+  return createSeedMod('slider', { title: 'Synthetic Mod', createId: (role, ordinal) => `${name}-${role}-${ordinal}` })
+}
+
+function profileOf(sizes: Readonly<Record<string, number>>): ProfileSnapshot {
+  const names = Object.keys(sizes)
+  return JSON.parse(JSON.stringify({
+    profileId: 'profile-background',
+    revision: 1,
+    versions: PROFILE_CONTRACT_VERSIONS,
+    activeIdeaId: names[0]!,
+    ideas: names.map((name) => ({ id: name, name, createdAt: AT, updatedAt: AT, lastOpenedAt: AT })),
+    boards: Object.fromEntries(names.map((name) => [name, boardOf(name, sizes[name]!)])),
+    modTemplates: [],
+    modInstances: names.map((name) => {
+      const created = createDirectProfileModInstance({
+        boardRecordId: `board:${name}`,
+        cardId: `${name}-mod`,
+        instanceId: `${name}-mod-instance`,
+        createdAt: AT,
+        mod: modFor(name),
+      })
+      if (!created.ok) throw new Error('Synthetic Mod is invalid')
+      return created.value
+    }),
+    profileSettings: [],
+    migrationLedger: [],
+    recoveryPoints: [],
+    compatibility: { read: 'supported', write: 'supported', source: 'friends-alpha' },
+  })) as ProfileSnapshot
+}
+
+async function openProfile(
+  sizes: Readonly<Record<string, number>> = { open: 40, away: 40, other: 40 },
+  { wholeBoards = false }: Readonly<{ wholeBoards?: boolean }> = {},
+) {
+  resetGraphPersistenceForTests()
+  const root = mkdtempSync(path.join(tmpdir(), 'eido-background-saves-'))
+  roots.push(root)
+  const databasePath = path.join(root, 'profile.sqlite')
+  const acquired = acquireSqliteProfileOwner({ databasePath, seed: profileOf(sizes), automaticRecoveryPoints: false })
+  if (!acquired.ok) throw new Error(acquired.message)
+  const owner = acquired.value
+  openOwners.push(owner)
+
+  const sent: RendererProfileProjection[] = []
+  const authorizations = new Map<string, GuiOrdinaryNewIdeaAuthorization>()
+  let revision = 1
+  let generation = 0
+  let gate: Promise<void> | undefined
+  const readSnapshot = async () => {
+    const snapshot = await owner.snapshot()
+    if (!snapshot.ok) throw new Error(snapshot.message)
+    return snapshot.value
+  }
+  const unused = async () => { throw new Error('not used') }
+  const bridge = {
+    hydrate: async () => {
+      const snapshot = await readSnapshot()
+      revision = snapshot.revision
+      return { ok: true, value: {
+        intentActorId: ACTOR, snapshot, acknowledgement: { epoch: `epoch-${revision}`, revision },
+      } }
+    },
+    ackHydration: async (epoch: string, acknowledged: number) => (
+      { ok: true, value: { acknowledged: true, epoch, revision: acknowledged } }
+    ),
+    createOrdinaryIdea: async (ideaId: string) => {
+      const authorized = await owner.authorizeOrdinaryIdeaCreate(ideaId)
+      if (!authorized.ok) return authorized
+      authorizations.set(ideaId, authorized.value)
+      return { ok: true, value: { ideaId, authorized: true, createdAt: authorized.value.createdAt } }
+    },
+    commitGuiProjection: async (projection: RendererProfileProjection) => {
+      sent.push(projection)
+      await gate
+      generation += 1
+      const committed = await owner.commitGuiProjection(JSON.parse(JSON.stringify({
+        generation,
+        expectedRevision: revision,
+        clientTxnId: `txn-${generation}`,
+        idempotencyKey: `key-${generation}`,
+        committedAt: new Date(Date.now()).toISOString(),
+        context: {
+          trustedActorId: ACTOR,
+          ordinaryNewIdeas: projection.ideas.flatMap(({ id }) => authorizations.get(id) ?? []),
+        },
+        projection: { ...projection, profileId: 'profile-background', profileSettings: [] },
+      })))
+      if (!committed.ok) return committed
+      authorizations.clear()
+      revision = committed.value.revision
+      return { ok: true, value: { generation, revision, durable: true, dirty: false } }
+    },
+    flush: async () => ({ ok: true, value: { generation, revision } }),
+    duplicateIdea: async (request: Parameters<InstalledProfileBridge['duplicateIdea']>[0]) => {
+      const duplicated = await owner.duplicateIdea(request)
+      if (duplicated.ok) revision = duplicated.value.revision
+      return duplicated
+    },
+    runtimeProbe: unused, status: unused, capabilities: unused, query: unused, exportPortable: unused,
+    importIdeaClosure: unused, inspectRecovery: unused, restoreRecovery: unused, startFresh: unused,
+  } as unknown as InstalledProfileBridge
+
+  const real = createProfileRendererPersistence(bridge)
+  const persistence: ProfileRendererPersistence = wholeBoards
+    ? { ...real, updateIdeaBoard: (id, mutate, staged) => real.updateIdeaBoard!(id, (board) => mutate(board), staged) }
+    : real
+  configureGraphPersistence({ kind: 'packaged-profile', persistence })
+  useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
+  await useGraph.getState().hydrate()
+  expect(useGraph.getState().profileStartupState).toBe('ready')
+  return {
+    owner,
+    persistence,
+    sent,
+    databasePath,
+    readSnapshot,
+    readBoard: async (name: string) => (await readSnapshot()).boards[name]!,
+    setRevision: (next: number) => { revision = next },
+    hold: () => {
+      let release!: () => void
+      gate = new Promise((resolve) => { release = () => { gate = undefined; resolve() } })
+      return release
+    },
+  }
+}
+
+const store = () => useGraph.getState()
+const versionText = (board: SavedBoard, id: string) => (
+  board.outputs.flatMap(({ versions }) => versions).find((version) => version.id === id)?.text
+)
+const stream = (name: string, ...chunks: string[]) => {
+  for (const chunk of chunks) store().appendVersionText(`${name}-version-main`, chunk, name)
+}
+const withoutRandomIds = (value: unknown) => JSON.parse(
+  JSON.stringify(value).replace(/"(evt|commit|txn)_[\w-]{8}"/g, '"$1"'),
+) as unknown
+
+const withoutServiceFields = (boards: Readonly<Record<string, SavedBoard>>) => JSON.parse(
+  JSON.stringify(boards, (key, value: unknown) => (
+    key === 'lastModifiedBy' || (Array.isArray(value) && value.length === 0) ? undefined : value
+  )),
+) as unknown
+
+const mutations: Readonly<Record<string, () => Promise<unknown> | void>> = {
+  'streamed text': () => stream('away', ' one', ' two'),
+  'text for two Versions': () => {
+    stream('away', ' one')
+    store().appendVersionText('away-version-digest', ' short', 'away')
+  },
+  'a restarted answer': () => store().resetVersionText('away-version-main', 'away'),
+  'a tool step': () => store().recordRunToolStep('away-run-main', { kind: 'search', detail: 'synthetic' }, 'away'),
+  'a finished Run': () => {
+    stream('away', ' partial')
+    return store().finishRun('away-run-main', 'away', {
+      finalText: 'Whole answer', appendToolSteps: [{ kind: 'search', detail: 'synthetic' }],
+    })
+  },
+  'a finished Group compression': () => store().finishRun('away-run-digest', 'away', { finalText: 'Digest: done' }),
+  'a canceled Run': () => store().cancelRun('away-run-main', 'away', { finalText: 'Kept part' }),
+  'a canceled conversation': () => store().cancelRun('away-run-talk', 'away'),
+  'a failed Run': () => store().failRun('away-run-main', 'errGeneric', 'away'),
+  'a failed Run with an empty Result Card': () => (
+    store().failRun('away-run-lonely', 'errGeneric', 'away', { cleanupEmptyResult: true })
+  ),
+  'a stopped follow-up': () => store().stopFollowUpMessageDurably('away-version-old', 'away-reply', 'away'),
+}
+
+const wholeBoardMutations: typeof mutations = {
+  'a cleared research job': () => store().clearCardResearchJob('away-ask', 'job-standing', 'away'),
+  'finished research': () => store().finishRun('away-run-main', 'away', {
+    finalText: 'Research answer', clearResearchJob: { cardId: 'away-ask', expectedJobId: 'job-standing' },
+  }),
+}
+
+async function profileAfter(mutate: () => Promise<unknown> | void, wholeBoards: boolean) {
+  const profile = await openProfile(undefined, { wholeBoards })
+  const before = await profile.readBoard('away')
+  const cached = profile.persistence.getCachedBoards().away!
+  await mutate()
+  await store().flushBackgroundIdeaWrites('away')
+  await profile.persistence.flush()
+  const saved = await profile.readSnapshot()
+  expect(saved.boards.away).not.toEqual(before)
+  expect(cached).toEqual(before)
+  expect(withoutServiceFields(profile.persistence.getCachedBoards())).toEqual(withoutServiceFields(saved.boards))
+  expect(store().saveState).toBe('saved')
+  return { ...profile, saved }
+}
+
+it.each(Object.keys(mutations))('saves %s of a closed Board as a change, equal to saving the whole Board', async (kind) => {
+  const whole = await profileAfter(mutations[kind]!, true)
+  expect(whole.sent.every(({ boardDeltas }) => boardDeltas === undefined)).toBe(true)
+  const changed = await profileAfter(mutations[kind]!, false)
+
+  expect(withoutRandomIds(changed.saved)).toEqual(withoutRandomIds(whole.saved))
+  expect(changed.sent).toHaveLength(whole.sent.length)
+  for (const { boardDeltas, boardReplacements } of changed.sent) {
+    expect(boardReplacements).toEqual({})
+    expect(Object.keys(boardDeltas!)).toEqual(['away'])
+  }
+})
+
+it.each(Object.keys(wholeBoardMutations))('still saves %s of a closed Board as a whole Board', async (kind) => {
+  const whole = await profileAfter(wholeBoardMutations[kind]!, true)
+  const changed = await profileAfter(wholeBoardMutations[kind]!, false)
+
+  expect(withoutRandomIds(changed.saved)).toEqual(withoutRandomIds(whole.saved))
+  expect(Object.keys(changed.sent.at(-1)!.boardReplacements)).toEqual(['away'])
+  expect(changed.sent.at(-1)!.boardDeltas).toBeUndefined()
+})
+
+it('sends only the text part of a closed Board and keeps the parts that did not change', async () => {
+  const profile = await openProfile()
+  const before = profile.persistence.getCachedBoards().away!
+  stream('away', ' more')
+  await store().flushBackgroundIdeaWrites('away')
+
+  const delta = profile.sent.at(-1)!.boardDeltas!.away!
+  expect(Object.keys(delta).sort()).toEqual(['baseIntentLogLength', 'outputs', 'updatedAt', 'version'])
+  const after = profile.persistence.getCachedBoards().away!
+  for (const part of ['cards', 'connections', 'runs', 'intentLog'] as const) expect(after[part]).toBe(before[part])
+})
+
+it('refuses a change to a part of a closed Board that was not copied', async () => {
+  const profile = await openProfile()
+  const inPlace: ((board: SavedBoard) => void)[] = [
+    (board) => { board.cards[0]!.title = 'changed in place' },
+    (board) => { board.cards.pop() },
+    (board) => { board.connections[0]!.strength = 'weak' },
+    (board) => { board.intentLog!.pop() },
+  ]
+  const attempts = [
+    ...inPlace.map((attempt) => ['outputs', attempt] as const),
+    ['outputs', (board: SavedBoard) => { board.runs[1]!.status = 'done' }] as const,
+    ['runs', (board: SavedBoard) => { board.outputs.pop() }] as const,
+    ['runs', (board: SavedBoard) => { board.outputs[0]!.versions[1]!.text = 'changed in place' }] as const,
+  ]
+  const expectAllRefused = async () => {
+    const before = await profile.readBoard('away')
+    const saves = profile.sent.length
+    for (const [part, attempt] of attempts) {
+      await expect(profile.persistence.updateIdeaBoard!('away', editingOnly([part], (board) => {
+        attempt(board)
+        return board
+      }))).rejects.toThrow(TypeError)
+    }
+    expect(profile.sent).toHaveLength(saves)
+    expect(withoutServiceFields({ away: profile.persistence.getCachedBoards().away! }))
+      .toEqual(withoutServiceFields({ away: before }))
+  }
+
+  await expectAllRefused()
+  stream('away', ' later')
+  await store().flushBackgroundIdeaWrites('away')
+  store().recordRunToolStep('away-run-main', { kind: 'search', detail: 'synthetic' }, 'away')
+  await store().flushBackgroundIdeaWrites('away')
+  await expectAllRefused()
+  expect(versionText(await profile.readBoard('away'), 'away-version-main')).toBe('Start. later')
+})
+
+it('loses nothing when two closed Boards stream while the open Board is edited', async () => {
+  const profile = await openProfile()
+  const release = profile.hold()
+  stream('away', ' away-1')
+  const firstFlush = store().flushBackgroundIdeaWrites('away')
+  await vi.waitFor(() => expect(profile.sent).toHaveLength(1))
+  stream('other', ' other-1')
+  const secondFlush = store().flushBackgroundIdeaWrites('other')
+  store().setCardText('open-note-1', 'typed while both stream')
+  profile.persistence.schedule(captureCurrentProfileRendererCommitState())
+  stream('away', ' away-2')
+  release()
+  await Promise.all([firstFlush, secondFlush])
+  await store().flushBackgroundIdeaWrites()
+  await profile.persistence.flush()
+
+  const queued = profile.sent[1]!
+  expect(queued.boardReplacements).toEqual({})
+  expect(Object.keys(queued.boardDeltas!).sort()).toEqual(['open', 'other'])
+  const { boards } = await profile.readSnapshot()
+  expect(versionText(boards.away!, 'away-version-main')).toBe('Start. away-1 away-2')
+  expect(versionText(boards.other!, 'other-version-main')).toBe('Start. other-1')
+  expect(boards.open!.cards.find(({ id }) => id === 'open-note-1')!.blocks[0]!.text).toBe('typed while both stream')
+  expect(withoutServiceFields(profile.persistence.getCachedBoards())).toEqual(withoutServiceFields(boards))
+})
+
+const addText = (text: string) => editingOnly(['outputs'], (board) => {
+  board.outputs[0]!.versions[1]!.text += text
+  return board
+})
+const retitle = (title: string) => (board: SavedBoard) => {
+  board.cards[1]!.title = title
+  return board
+}
+
+it.each([
+  ['a whole Board, then text', [retitle('Renamed'), addText(' text')], 'boardDeltas'],
+  ['text, then a whole Board', [addText(' text'), retitle('Renamed')], 'boardReplacements'],
+  ['text, then more text', [addText(' te'), addText('xt'), retitle('Renamed'), addText('')], 'boardDeltas'],
+] as const)('keeps every change when %s wait behind another save', async (_name, changes, form) => {
+  const profile = await openProfile()
+  const release = profile.hold()
+  const saves = [profile.persistence.updateIdeaBoard!('other', addText(' first'))]
+  for (const change of changes) saves.push(profile.persistence.updateIdeaBoard!('away', change))
+  release()
+  await Promise.all(saves)
+
+  expect(profile.sent).toHaveLength(2)
+  expect(Object.keys(profile.sent[1]![form]!)).toEqual(['away'])
+  const { boards } = await profile.readSnapshot()
+  expect(versionText(boards.away!, 'away-version-main')).toBe('Start. text')
+  expect(boards.away!.cards[1]!.title).toBe('Renamed')
+  expect(versionText(boards.other!, 'other-version-main')).toBe('Start. first')
+  expect(withoutServiceFields(profile.persistence.getCachedBoards())).toEqual(withoutServiceFields(boards))
+})
+
+it.each([true, false])('keeps text that waits behind a save when a later save is for another Board (typing: %s)', async (typing) => {
+  const profile = await openProfile()
+  const release = profile.hold()
+  const saves = [
+    profile.persistence.updateIdeaBoard!('away', addText(' one')),
+    profile.persistence.updateIdeaBoard!('away', addText(' two')),
+    profile.persistence.updateIdeaBoard!('other', addText(' three')),
+  ]
+  if (typing) {
+    store().setCardText('open-note-2', 'typed last')
+    profile.persistence.schedule(captureCurrentProfileRendererCommitState())
+  }
+  release()
+  await Promise.all(saves)
+
+  expect(profile.sent).toHaveLength(2)
+  const { boards } = await profile.readSnapshot()
+  expect(versionText(boards.away!, 'away-version-main')).toBe('Start. one two')
+  expect(versionText(boards.other!, 'other-version-main')).toBe('Start. three')
+  expect(boards.open!.cards.find(({ id }) => id === 'open-note-2')!.blocks[0]!.text)
+    .toBe(typing ? 'typed last' : 'Synthetic note-2')
+})
+
+it('does not send a closed Board again while its save is on the way', async () => {
+  const profile = await openProfile()
+  const release = profile.hold()
+  const save = profile.persistence.updateIdeaBoard!('away', addText(' once'))
+  store().setCardText('open-note-1', 'typed')
+  profile.persistence.schedule(captureCurrentProfileRendererCommitState())
+  release()
+  await save
+  await profile.persistence.flush()
+
+  expect(profile.sent).toHaveLength(2)
+  expect(profile.sent[1]!.boardReplacements).toEqual({})
+  expect(Object.keys(profile.sent[1]!.boardDeltas!)).toEqual(['open'])
+  expect(versionText(await profile.readBoard('away'), 'away-version-main')).toBe('Start. once')
+})
+
+it('saves a small closed Board whole, and only once', async () => {
+  const profile = await openProfile({ open: 40, away: 2 })
+  stream('away', ' small')
+  await store().flushBackgroundIdeaWrites('away')
+  await profile.persistence.flush()
+
+  expect(Object.keys(profile.sent.at(-1)!.boardReplacements)).toEqual(['away'])
+  expect(profile.sent.at(-1)!.boardDeltas).toBeUndefined()
+  expect(versionText(await profile.readBoard('away'), 'away-version-main')).toBe('Start. small')
+  store().setCardText('open-note-1', 'typed later')
+  profile.persistence.schedule(captureCurrentProfileRendererCommitState())
+  await profile.persistence.flush()
+  expect(profile.sent.at(-1)!.boardReplacements).toEqual({})
+  expect(Object.keys(profile.sent.at(-1)!.boardDeltas!)).toEqual(['open'])
+})
+
+it.each([
+  ['done', () => store().finishRun('away-run-main', 'away', { finalText: 'Whole answer' })],
+  ['canceled', () => store().cancelRun('away-run-main', 'away')],
+  ['failed', () => store().failRun('away-run-main', 'errGeneric', 'away')],
+] as const)('keeps who changed each Card of a closed Board when its Run ends as %s', async (status, settle) => {
+  const profile = await openProfile()
+  const before = await profile.readBoard('away')
+  stream('away', ' text')
+  await store().flushBackgroundIdeaWrites('away')
+  await settle()
+  await profile.persistence.flush()
+
+  const after = await profile.readBoard('away')
+  expect(after.cards).toEqual(before.cards)
+  expect(after.cards.filter(({ lastModifiedBy }) => lastModifiedBy?.kind === 'agent')).toHaveLength(42)
+  expect(after.runs.map((run) => [run.id, run.status])).toEqual(before.runs.map((run) => (
+    [run.id, run.id === 'away-run-main' ? status : run.status]
+  )))
+})
+
+it.each([true, false])('stops all saves after a conflict and keeps what the Profile holds (whole Boards: %s)', async (wholeBoards) => {
+  const profile = await openProfile(undefined, { wholeBoards })
+  stream('away', ' saved')
+  await store().flushBackgroundIdeaWrites('away')
+  profile.setRevision(1)
+  const release = profile.hold()
+  const failing = profile.persistence.updateIdeaBoard!('away', addText(' refused'))
+  const waiting = profile.persistence.updateIdeaBoard!('other', addText(' never sent'))
+  release()
+
+  await expect(failing).rejects.toThrow()
+  await expect(waiting).rejects.toThrow()
+  await expect(profile.persistence.updateIdeaBoard!('away', addText(' late'))).rejects.toThrow()
+  expect(profile.sent).toHaveLength(2)
+  expect(store()).toMatchObject({ saveState: 'failed', profileStartupState: 'failed' })
+  const { boards } = await profile.readSnapshot()
+  expect(versionText(boards.away!, 'away-version-main')).toBe('Start. saved')
+  expect(versionText(boards.other!, 'other-version-main')).toBe('Start.')
+})
+
+it('builds the next change on the Boards that another program saved', async () => {
+  const profile = await openProfile()
+  stream('away', ' mine')
+  await store().flushBackgroundIdeaWrites('away')
+  await profile.persistence.beginAuthoritativeMutation(captureCurrentProfileRendererCommitState())
+  const waiting = profile.persistence.updateIdeaBoard!('away', addText(' after'))
+  const { boardDeltas: _sent, ...earlier } = profile.sent.at(-1)!
+  const mine = profile.persistence.getCachedBoards().away!
+  const byAgent = await profile.owner.commitGuiProjection(JSON.parse(JSON.stringify({
+    generation: 100,
+    expectedRevision: (await profile.readSnapshot()).revision,
+    clientTxnId: 'txn-agent',
+    idempotencyKey: 'key-agent',
+    committedAt: new Date(NOW).toISOString(),
+    context: { trustedActorId: ACTOR, ordinaryNewIdeas: [] },
+    projection: {
+      ...earlier,
+      profileId: 'profile-background',
+      profileSettings: [],
+      boardReplacements: { away: {
+        ...mine,
+        outputs: (await profile.readBoard('away')).outputs,
+        cards: mine.cards.map((card) => (card.id === 'away-note-3' ? { ...card, title: 'By another program' } : card)),
+        intentLog: [...mine.intentLog!, { ...mine.intentLog!.at(-1)!, id: 'agent-event', actorId: ACTOR, at: new Date(NOW).toISOString() }],
+      } },
+    },
+  })))
+  if (!byAgent.ok) throw new Error(byAgent.message)
+  profile.setRevision(byAgent.value.revision)
+  expect(profile.persistence.applyAuthoritativeSnapshot(await profile.readSnapshot()).status).toBe('applied')
+  await profile.persistence.finishAuthoritativeMutation()
+  await waiting
+
+  expect(profile.sent.at(-1)!.boardDeltas!.away!.baseIntentLogLength).toBe(4)
+  const saved = await profile.readBoard('away')
+  expect(versionText(saved, 'away-version-main')).toBe('Start. mine after')
+  expect(saved.cards.find(({ id }) => id === 'away-note-3')!.title).toBe('By another program')
+  expect(saved.intentLog).toHaveLength(4)
+})
+
+it('reports saving until the text is in the Profile', async () => {
+  const profile = await openProfile()
+  const release = profile.hold()
+  stream('away', ' held')
+  const written = store().flushBackgroundIdeaWrites('away')
+  await vi.waitFor(() => expect(profile.sent).toHaveLength(1))
+  let durable = false
+  const flushed = profile.persistence.flush().then((receipt) => { durable = true; return receipt })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(store().saveState).toBe('saving')
+  expect(durable).toBe(false)
+  expect(versionText(await profile.readBoard('away'), 'away-version-main')).toBe('Start.')
+
+  release()
+  expect(await flushed).toMatchObject({ generation: 1, nativeGeneration: 1, revision: 2 })
+  await written
+  expect(store().saveState).toBe('saved')
+  expect(profile.persistence.getCommittedGeneration!()).toBe(1)
+  expect(versionText(await profile.readBoard('away'), 'away-version-main')).toBe('Start. held')
+})
+
+it('keeps all text when the Board is opened and left again while it streams', async () => {
+  const profile = await openProfile()
+  stream('away', ' closed-1')
+  await store().flushBackgroundIdeaWrites('away')
+  stream('away', ' closed-2')
+  const opening = store().loadIdea('away')
+  stream('away', ' opening')
+  const flushedWhileOpening = store().flushBackgroundIdeaWrites('away')
+  await opening
+  await flushedWhileOpening
+  expect(store().currentIdeaId).toBe('away')
+  await store().flushBackgroundIdeaWrites('away')
+  stream('away', ' live')
+  expect(versionText(store().snapshot(), 'away-version-main')).toBe('Start. closed-1 closed-2 opening live')
+  const leaving = store().loadIdea('open')
+  stream('away', ' leaving')
+  const flushedWhileLeaving = store().flushBackgroundIdeaWrites('away')
+  await leaving
+  await flushedWhileLeaving
+  stream('away', ' closed-3')
+  await store().finishRun('away-run-main', 'away')
+  await profile.persistence.flush()
+
+  const { boards } = await profile.readSnapshot()
+  expect(versionText(boards.away!, 'away-version-main'))
+    .toBe('Start. closed-1 closed-2 opening live leaving closed-3')
+  expect(boards.away!.runs.find(({ id }) => id === 'away-run-main')!.status).toBe('done')
+  expect(withoutServiceFields(profile.persistence.getCachedBoards())).toEqual(withoutServiceFields(boards))
+})
+
+it('keeps all text when the Board is renamed and duplicated while it streams', async () => {
+  const profile = await openProfile()
+  stream('away', ' one')
+  const renaming = store().renameIdea('away', 'New name')
+  stream('away', ' two')
+  await renaming
+  await store().flushBackgroundIdeaWrites('away')
+  const duplicating = profile.persistence.duplicateIdea('away', 'Copy')
+  const during = profile.persistence.updateIdeaBoard!('away', addText(' three'))
+  const { receipt } = await duplicating
+  await during
+  await profile.persistence.flush()
+
+  const saved = await profile.readSnapshot()
+  expect(saved.ideas.find(({ id }) => id === 'away')!.name).toBe('New name')
+  expect(versionText(saved.boards.away!, 'away-version-main')).toBe('Start. one two three')
+  const copy = saved.boards[receipt.targetIdeaId]!
+  expect(copy.outputs[0]!.versions[1]!.text).toBe('Start. one two')
+  expect(copy.cards).toHaveLength(saved.boards.away!.cards.length)
+})
+
+it('drops the text of a deleted Board and nothing else', async () => {
+  const profile = await openProfile()
+  stream('away', ' gone')
+  stream('other', ' kept-1')
+  const deleting = store().deleteIdea('away')
+  stream('away', ' later')
+  stream('other', ' kept-2')
+  await deleting
+  await store().flushBackgroundIdeaWrites()
+  await profile.persistence.flush()
+
+  expect(store()).toMatchObject({ saveState: 'saved', profileStartupState: 'ready' })
+  const saved = await profile.readSnapshot()
+  expect(saved.ideas.map(({ id }) => id)).toEqual(['open', 'other'])
+  expect(versionText(saved.boards.other!, 'other-version-main')).toBe('Start. kept-1 kept-2')
+})
+
+it('has all text in the Profile file when the app quits while a closed Board streams', async () => {
+  const profile = await openProfile()
+  const target = new EventTarget()
+  const acknowledged = new Promise<{ ok: boolean }>((resolve) => {
+    target.addEventListener(PROFILE_RENDERER_CHECKPOINT_ACK_EVENT, (event) => (
+      resolve((event as CustomEvent<{ ok: boolean }>).detail)
+    ))
+  })
+  const dispose = registerProfileRendererCheckpointHandler(
+    target, profileRendererCheckpointPersistence(), captureCurrentProfileRendererCommitState,
+  )
+  const release = profile.hold()
+  stream('away', ' first')
+  const written = store().flushBackgroundIdeaWrites('away')
+  await vi.waitFor(() => expect(profile.sent).toHaveLength(1))
+  stream('away', ' last words')
+  target.dispatchEvent(new CustomEvent(PROFILE_RENDERER_CHECKPOINT_REQUEST_EVENT, { detail: { token: 'quit' } }))
+  release()
+  expect(await acknowledged).toMatchObject({ ok: true })
+  await written
+  dispose()
+  await profile.owner.close()
+
+  const reopened = acquireSqliteProfileOwner({ databasePath: profile.databasePath, automaticRecoveryPoints: false })
+  if (!reopened.ok) throw new Error(reopened.message)
+  openOwners.push(reopened.value)
+  const saved = await reopened.value.snapshot()
+  if (!saved.ok) throw new Error(saved.message)
+  expect(versionText(saved.value.boards.away!, 'away-version-main')).toBe('Start. first last words')
+})
