@@ -2135,11 +2135,19 @@ export function validateProfileLogicalDocument(candidate: unknown): ProfileLogic
   if (typeof candidate === 'object' && candidate !== null && validatedDocuments.has(candidate)) {
     return candidate as ProfileLogicalDocument
   }
+  return validateProfileLogicalRoundTrip(candidate)
+}
+
+const roundTrippedDocuments = new WeakSet<object>()
+
+export function validateProfileLogicalRoundTrip(candidate: unknown): ProfileLogicalDocument {
   const document = decodeDocument(candidate)
+  if (roundTrippedDocuments.has(document)) return document
   hydrateProfileLogicalDocument(document, (payload) => (
     hydrateProfileLogicalAsset(payload, `data:${payload.mimeType};base64,`)
   ), { validateLocalAssetBytes: false, detach: false })
   validatedDocuments.add(document)
+  roundTrippedDocuments.add(document)
   return document
 }
 

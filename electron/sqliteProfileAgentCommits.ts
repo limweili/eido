@@ -27,6 +27,7 @@ import {
   type ProfileAgentEventPayload,
 } from '../src/persistence/profileAgentEvent'
 import {
+  enumerateProfileLogicalAssetIds,
   validateProfileLogicalDocument,
   type ProfileLogicalDocument,
   type ProfileLogicalRecordSpec,
@@ -114,10 +115,16 @@ export function createAgentCommandCommit(
     const candidateRequest = supersetValidation.value
     let currentRevision: number | undefined
     try {
-      return session.transaction(candidateRequest.dryRun ? 'read' : 'write', (connection) => {
-        const current = readDocument(connection)
-        hydrateRevisionDocument(current, options.hydrateAsset)
-        validateRevisionHistory(connection, current)
+      let committed: ReturnType<typeof session.stampDocument> | undefined
+      const result = session.transaction<
+        ProfileServiceResult<ProfileAgentCommandBatchReceipt>
+      >(candidateRequest.dryRun ? 'read' : 'write', (connection) => {
+        const current = session.currentDocument(connection)
+        const currentLogical = logicalDocumentInStoredOrder(current)
+        if (enumerateProfileLogicalAssetIds(currentLogical.records).length > 0) {
+          hydrateRevisionDocument(current, options.hydrateAsset)
+        }
+        session.checkHistory(connection, current)
         currentRevision = current.head.revision
 
         if (readIdempotentRevision(connection, candidateRequest.idempotencyKey)
@@ -179,7 +186,7 @@ export function createAgentCommandCommit(
           sessionId: trustedActor?.sessionId ?? options.agentActor?.sessionId ?? fallbackAgentSessionId,
         }
         const planned = planProfileAgentCommandBatch(
-          toLogicalDocument(current),
+          currentLogical,
           request,
           {
             profileId: current.head.profileId,
@@ -245,7 +252,7 @@ export function createAgentCommandCommit(
             committedAt: committedAt!,
             transport,
             actor: agentActor,
-            baseDocument: toLogicalDocument(current),
+            baseDocument: currentLogical,
           },
           {
             deriveId: deriveProfileAgentRecordId,
@@ -306,14 +313,23 @@ export function createAgentCommandCommit(
           !== canonicalProfileJson(agentLogicalDocumentEvidence(revisionPlan.candidate))) {
           throw new ProfileRevisionCorruptionError('Agent mutation readback differs from its plan')
         }
-        session.forgetDocument()
-        return { ok: true as const, value: receipt }
+        committed = session.stampDocument(connection, persisted)
+        return { ok: true, value: receipt }
       })
+      if (committed) session.adoptCommitted(committed)
+      return result
     } catch (error) {
       session.stopIfRollbackUncertain(error)
       return agentCommitFailure(error, currentRevision)
     }
   }
+}
+
+function logicalDocumentInStoredOrder(document: ProfileRevisionDocument): ProfileLogicalDocument {
+  const logical = validatedLogicalDocument(document)
+  return logical.records.every((record, index) => (
+    record.recordId === document.records[index]?.recordId
+  )) ? logical : validateProfileLogicalDocument(toLogicalDocument(document))
 }
 
 function agentCommitFailure(

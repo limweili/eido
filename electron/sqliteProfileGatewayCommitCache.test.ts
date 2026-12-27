@@ -1,0 +1,518 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createCompleteProfileFixture } from '../src/persistence/fixtures/profileLogicalProjectionFixture'
+import * as assetKernel from '../src/persistence/profileAssetKernel'
+import * as planner from '../src/persistence/profileAgentCommandPlan'
+import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgentCommandPlan'
+import type { ProfileAgentCommandSurfaceVersion } from '../src/persistence/profileAgentCommandManifest'
+import {
+  GUI_PROFILE_PROJECTION_VERSION,
+  type GuiProfileProjectionRequest,
+} from '../src/persistence/profileGuiProjection'
+import {
+  projectProfileSnapshot,
+  stampProfileCardAuthorship,
+  validateProfileLogicalDocument,
+  type ProfileLogicalDocument,
+} from '../src/persistence/profileLogicalProjection'
+import {
+  PROFILE_CONTRACT_VERSIONS,
+  type ProfileSnapshot,
+} from '../src/persistence/profileServiceContract'
+import * as historyCheck from './sqliteProfileHistoryCheck'
+import {
+  issueSqliteProfileOwnershipCapability,
+  type SqliteProfileOwnershipCapability,
+} from './sqliteProfileOwnerCapability'
+import * as profileRecords from './sqliteProfileRecords'
+import {
+  createSqliteProfileRevisionStore,
+  type SqliteProfileRevisionStoreOptions,
+} from './sqliteProfileRevisionStore'
+import {
+  createSqliteRuntimeOpener,
+  openSqliteExclusiveRuntime,
+  type SqliteDatabase,
+  type SqliteExclusiveRuntime,
+} from './sqliteRuntime'
+
+const ROOT_PREFIX = path.join(tmpdir(), 'eido-gateway-cache-')
+const roots: string[] = []
+const owners: SqliteExclusiveRuntime[] = []
+const stores: Array<{ close(): void }> = []
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  for (const store of stores.splice(0)) store.close()
+  for (const owner of owners.splice(0)) owner.close()
+  for (const root of roots.splice(0)) {
+    if (!root.startsWith(ROOT_PREFIX)) throw new Error('Refusing to remove an unexpected directory')
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+describe('Gateway edits on one open Profile', () => {
+  it('reads and verifies the disk before the first edit and audits it after every edit', async () => {
+    const { open } = profile()
+    const { store } = open()
+    const reads = vi.spyOn(profileRecords, 'readDocument')
+    const checks = vi.spyOn(historyCheck, 'validateRevisionHistory')
+    const passes = async (operation: () => Promise<unknown>) => {
+      reads.mockClear()
+      checks.mockClear()
+      expect(await operation()).toMatchObject({ ok: true })
+      return { reads: reads.mock.calls.length, checks: checks.mock.calls.length }
+    }
+
+    expect(await passes(() => store.applyAgentCommandBatch(create(7, 'first'), 'cli')))
+      .toEqual({ reads: 2, checks: 2 })
+    expect(await passes(() => store.applyAgentCommandBatch(create(8, 'second'), 'cli')))
+      .toEqual({ reads: 1, checks: 1 })
+    expect(await passes(() => store.applyAgentCommandBatch(create(9, 'dry', true), 'cli')))
+      .toEqual({ reads: 0, checks: 0 })
+    expect(await passes(() => store.query({ recordKinds: ['card'] })))
+      .toEqual({ reads: 0, checks: 0 })
+    expect(await passes(async () => store.commitGuiProjectionRevision(await moveCard(store, 9))))
+      .toEqual({ reads: 0, checks: 0 })
+  })
+
+  it.each([
+    ['a Card row', `UPDATE profile_records SET payload_json = '{}' WHERE record_id = 'card-note'`],
+    ['an extra row', `INSERT INTO profile_records SELECT profile_id, 'card-stray', kind, owner_id,
+      parent_id, 9, record_version, created_revision, 8, payload_json
+      FROM profile_records WHERE record_id = 'card-note'`],
+    ['a past receipt', `UPDATE profile_agent_command_events SET receipt_digest = '${'0'.repeat(64)}'`],
+    ['a past change', `UPDATE profile_agent_command_record_changes SET after_json = 'null'`],
+    ['a past revision', `UPDATE profile_revisions SET commit_id = 'forged' WHERE revision = 8`],
+  ])('refuses the next edit when another connection corrupts %s', async (_name, sql) => {
+    const { open, databasePath } = profile()
+    const { store } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    elsewhere(databasePath, sql)
+
+    for (const dryRun of [true, false]) {
+      expect(await store.applyAgentCommandBatch(create(8, 'second', dryRun), 'cli'))
+        .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
+    }
+  })
+
+  it('plans the next edit from what another connection wrote', async () => {
+    const { open, databasePath } = profile()
+    const { store } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    elsewhere(databasePath, `UPDATE profile_records
+      SET payload_json = replace(payload_json, 'Synthetic source note', 'Text from elsewhere')
+      WHERE record_id = 'block-note'`)
+
+    expect(await store.applyAgentCommandBatch({
+      ...create(8, 'delete'),
+      commands: [{
+        version: 1,
+        id: 'delete',
+        name: 'card.delete',
+        payload: { ideaId: 'idea-main', cardId: 'card-note' },
+      }],
+    }, 'cli')).toMatchObject({ ok: true, value: { revision: 9 } })
+    const database = new DatabaseSync(databasePath, { readOnly: true })
+    expect(database.prepare(`SELECT before_json FROM profile_agent_command_record_changes
+      WHERE revision = 9 AND record_id = 'block-note'`).get())
+      .toMatchObject({ before_json: expect.stringContaining('Text from elsewhere') })
+    database.close()
+  })
+
+  it.each([
+    ['an untouched row', `UPDATE profile_records SET payload_json = '{}' WHERE record_id = 'card-note'`],
+    ['a past change', `UPDATE profile_agent_command_record_changes SET after_json = 'null'
+      WHERE revision = 8`],
+    ['the new row', `UPDATE profile_records SET ordinal = 7 WHERE updated_revision = 9 AND kind = 'card'`],
+    ['the new receipt', `UPDATE profile_agent_command_events SET receipt_digest = '${'0'.repeat(64)}'
+      WHERE revision = 9`],
+    ['the new bindings', `UPDATE profile_agent_command_events SET command_bindings_json = '[]'
+      WHERE revision = 9`],
+  ])('refuses to commit when %s is wrong after the write', async (_name, sql) => {
+    let tamper = false
+    const { open } = profile()
+    const opened = open({ beforeCommit: () => { if (tamper) opened.database().exec(sql) } })
+    expect(await opened.store.applyAgentCommandBatch(create(7, 'first'), 'cli'))
+      .toMatchObject({ ok: true })
+    tamper = true
+    expect(await opened.store.applyAgentCommandBatch(create(8, 'second'), 'cli'))
+      .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
+    tamper = false
+
+    expect(await opened.store.applyAgentCommandBatch(create(8, 'second'), 'cli'))
+      .toMatchObject({ ok: true, value: { revision: 9, replayed: false } })
+    await expectSameAsReopened(opened.store, open)
+  })
+
+  it('checks the link from an earlier app save before the first edit of that record commits', async () => {
+    const { open, databasePath } = profile()
+    const { store } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    expect(await store.commitGuiProjectionRevision(await moveCard(store, 8))).toMatchObject({ ok: true })
+    elsewhere(databasePath, `UPDATE profile_gui_projection_record_changes
+      SET after_digest = '${'0'.repeat(64)}' WHERE record_id = 'card-note'`)
+
+    expect(await store.applyAgentCommandBatch({
+      ...create(9, 'delete'),
+      commands: [{
+        version: 1,
+        id: 'delete',
+        name: 'card.delete',
+        payload: { ideaId: 'idea-main', cardId: 'card-note' },
+      }],
+    }, 'cli')).toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
+    expect(store.currentRevision()).toBe(9)
+  })
+
+  it.each(['a throw before commit', 'a head that did not move'])('keeps nothing from %s', async (failure) => {
+    let failing = false
+    const { open } = profile()
+    const { store } = open({
+      beforeCommit: () => {
+        if (failing && failure === 'a throw before commit') throw new Error('synthetic failure')
+      },
+      refuseHeadMove: () => failing && failure === 'a head that did not move',
+    })
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    failing = true
+    expect(await store.applyAgentCommandBatch(create(8, 'lost'), 'cli'))
+      .toMatchObject({ ok: false, currentRevision: 8 })
+    failing = false
+
+    expect(await store.snapshot()).toMatchObject({ ok: true, value: { revision: 8 } })
+    expect(JSON.stringify(await store.snapshot())).not.toContain('lost')
+    expect(await store.applyAgentCommandBatch(create(8, 'kept'), 'cli'))
+      .toMatchObject({ ok: true, value: { revision: 9 } })
+    await expectSameAsReopened(store, open)
+  })
+
+  it('never lets the planner change the document it shares', async () => {
+    const { open } = profile()
+    const { store } = open()
+    const plan = vi.spyOn(planner, 'planProfileAgentCommandBatch')
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    const before = JSON.stringify(await store.logicalDocument())
+    plan.mockClear()
+    expect(await store.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
+    const shared = plan.mock.calls[0]![0]
+    expect(await store.applyAgentCommandBatch(create(8, 'dry-again', true), 'cli'))
+      .toMatchObject({ ok: true })
+    expect(plan.mock.calls.at(-1)![0]).toBe(shared)
+    expect(unfrozenPaths(shared)).toEqual([])
+    expect(JSON.stringify(await store.logicalDocument())).toBe(before)
+  })
+
+  it('round-trips a document once, and never trusts one that was only marked valid', () => {
+    const fixture = createCompleteProfileFixture()
+    const roundTrips = vi.spyOn(assetKernel, 'toProfileLogicalAssetPayload')
+    const plan = (document: ProfileLogicalDocument) => {
+      roundTrips.mockClear()
+      const planned = planner.planProfileAgentCommandBatch(document, create(7, 'dry', true), {
+        profileId: 'profile-synthetic',
+        deriveId: (input) => `derived-${JSON.stringify(input).length}`,
+        clientTxnId: 'txn-plan',
+        committedAt: '2026-01-03T00:00:01.000Z',
+        contentSha256: () => '0'.repeat(64),
+        actor: {
+          id: 'actor-planner', kind: 'agent', transport: 'test', client: 'test-client', sessionId: 'test-session',
+        },
+      })
+      expect(planned.ok).toBe(true)
+      return roundTrips.mock.calls.length
+    }
+    const fresh = projectProfileSnapshot(fixture.snapshot, fixture.projectAsset)
+    const checked = validateProfileLogicalDocument(structuredClone(fresh))
+    const marked = stampProfileCardAuthorship(checked, checked, {
+      kind: 'user', client: 'test-client', sessionId: 'test-session',
+    })
+
+    const afterCheck = plan(checked)
+    const firstMarked = plan(marked)
+    expect(firstMarked).toBeGreaterThan(afterCheck)
+    expect(plan(marked)).toBe(afterCheck)
+  })
+
+  it('plans in stored order after an app save that listed its records in another order', async () => {
+    const { open } = profile()
+    const { store } = open()
+    const save = await moveCard(store, 7)
+    expect(await store.commitGuiProjectionRevision({
+      ...save,
+      candidate: { ...save.candidate, records: [...save.candidate.records].reverse() },
+    })).toMatchObject({ ok: true })
+    const plan = vi.spyOn(planner, 'planProfileAgentCommandBatch')
+    expect(await store.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
+    store.close()
+    const { store: reopened } = open()
+    expect(await reopened.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
+
+    const [warm, cold] = plan.mock.calls.map(([document]) => (
+      (document as ProfileLogicalDocument).records.map((record) => record.recordId)
+    ))
+    expect(warm).toEqual(cold)
+  })
+
+  it('verifies referenced assets before every edit', async () => {
+    const fixture = createCompleteProfileFixture()
+    let assetsReadable = true
+    let hydrated = 0
+    const { open } = profile(fixture.snapshot, {
+      materializeAsset: fixture.projectAsset,
+      hydrateAsset: (payload) => {
+        hydrated += 1
+        if (!assetsReadable) throw new Error('synthetic unreadable asset')
+        return fixture.hydrateAsset(payload)
+      },
+    })
+    const { store } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    hydrated = 0
+    expect(await store.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
+    expect(hydrated).toBeGreaterThan(0)
+    assetsReadable = false
+    expect(await store.applyAgentCommandBatch(create(8, 'second'), 'cli')).toMatchObject({ ok: false })
+    expect(store.currentRevision()).toBe(8)
+  })
+
+  it.each([1, 2, 3, 4, 5] as const)(
+    'answers surface v%i exactly as a store reopened for every step',
+    async (surface) => {
+      const steps = (store: Store) => [
+        () => store.applyAgentCommandBatch(create(7, 'first'), 'cli'),
+        () => store.status(),
+        () => store.applyAgentCommandBatch(create(8, 'dry', true), 'cli'),
+        () => store.applyAgentCommandBatch(create(7, 'first'), 'cli'),
+        () => store.applyAgentCommandBatch({ ...create(7, 'other'), idempotencyKey: 'key-first' }, 'cli'),
+        () => store.applyAgentCommandBatch(create(7, 'stale'), 'cli'),
+        async () => store.commitGuiProjectionRevision(await moveCard(store, 8, 40)),
+        () => store.applyAgentCommandBatch(create(9, 'second'), 'mcp'),
+        async () => store.commitGuiProjectionRevision(await moveCard(store, 10, -40)),
+        () => store.query({ recordKinds: ['card', 'intent-event'] }),
+        () => store.changes({ since: 7 }),
+        () => store.logicalDocument(),
+        () => store.snapshot(),
+        () => store.profileHeaderAndSettings(),
+      ]
+      const run = async (reopen: boolean) => {
+        const { open } = profile(assetFreeSnapshot(), { agentCommandSurfaceVersion: surface })
+        let { store } = open()
+        const answers: string[] = []
+        for (let index = 0; index < steps(store).length; index += 1) {
+          if (reopen) {
+            store.close()
+            store = open().store
+          }
+          answers.push(JSON.stringify(await steps(store)[index]!()))
+        }
+        return answers
+      }
+
+      const warm = await run(false)
+      expect(warm).toEqual(await run(true))
+      expect(warm.map((answer) => JSON.parse(answer).ok)).toEqual([
+        true, true, true, true, false, false, true, true, true, true, true, true, true, true,
+      ])
+    },
+  )
+})
+
+type Store = ReturnType<typeof createSqliteProfileRevisionStore>
+type OpenHooks = Readonly<{ beforeCommit?: () => void; refuseHeadMove?: () => boolean }>
+
+function profile(
+  seed: ProfileSnapshot = assetFreeSnapshot(),
+  options: Pick<SqliteProfileRevisionStoreOptions, 'materializeAsset' | 'hydrateAsset'> & Readonly<{
+    agentCommandSurfaceVersion?: ProfileAgentCommandSurfaceVersion
+  }> = {},
+) {
+  const root = mkdtempSync(ROOT_PREFIX)
+  roots.push(root)
+  const databasePath = path.join(root, 'profile.sqlite')
+  const ownershipCapability = own(databasePath)
+  let sequence = 0
+  let seeded = false
+  const next = (name: string) => () => `${name}-${++sequence}`
+  const open = (hooks: OpenHooks = {}) => {
+    let connection: DatabaseSync | undefined
+    const openRuntime = createSqliteRuntimeOpener({
+      openDatabase: (location) => {
+        connection = new DatabaseSync(location)
+        const prepare = connection.prepare.bind(connection)
+        connection.prepare = (sql) => prepare(
+          sql.includes('SET current_revision') && hooks.refuseHeadMove?.() === true
+            ? sql.replace('AND current_revision = ?', 'AND current_revision = -?')
+            : sql,
+        )
+        return connection as unknown as SqliteDatabase
+      },
+    })
+    const store = createSqliteProfileRevisionStore({
+      ...options,
+      databasePath,
+      ownershipCapability,
+      ...(seeded ? {} : { seed }),
+      openRuntime,
+      now: () => '2026-01-03T00:00:01.000Z',
+      agentActor: { client: 'test-client', sessionId: 'test-session' },
+      createAgentClientTxnId: next('txn'),
+      createIntentEventId: next('event'),
+      createProfileAgentEventId: next('profile-event'),
+      ...(hooks.beforeCommit ? { testHooks: { beforeCommit: hooks.beforeCommit } } : {}),
+    })
+    seeded = true
+    stores.push(store)
+    return { store, database: () => connection! }
+  }
+  return { databasePath, open }
+}
+
+function own(databasePath: string): SqliteProfileOwnershipCapability {
+  const sidecarPath = `${databasePath}.owner.sqlite`
+  const sidecarRuntime = openSqliteExclusiveRuntime(sidecarPath)
+  owners.push(sidecarRuntime)
+  sidecarRuntime.exec(`
+CREATE TABLE profile_owner_generation (
+  identity INTEGER PRIMARY KEY CHECK (identity = 1),
+  generation INTEGER NOT NULL CHECK (generation >= 1),
+  owner_token TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  acquired_at TEXT NOT NULL
+);
+INSERT INTO profile_owner_generation VALUES (
+  1, 1, '${'synthetic-gateway-owner'.repeat(3)}', 'owner-synthetic', '2026-01-03T00:00:00.000Z'
+);
+`)
+  return issueSqliteProfileOwnershipCapability({
+    profileDatabasePath: databasePath,
+    sidecarPath,
+    sidecarRuntime,
+  })
+}
+
+function elsewhere(databasePath: string, sql: string): void {
+  const database = new DatabaseSync(databasePath)
+  expect(Number(database.prepare(sql).run().changes)).toBeGreaterThan(0)
+  database.close()
+}
+
+async function expectSameAsReopened(
+  store: Store,
+  open: () => { store: Store },
+): Promise<void> {
+  const answers = async (from: Store) => ({
+    status: await from.status(),
+    snapshot: await from.snapshot(),
+    document: await from.logicalDocument(),
+    changes: await from.changes({ since: 7 }),
+    query: await from.query({ recordKinds: ['card'] }),
+  })
+  const warm = await answers(store)
+  store.close()
+  expect(warm).toEqual(await answers(open().store))
+}
+
+function unfrozenPaths(value: unknown, at = '$'): string[] {
+  if (typeof value !== 'object' || value === null) return []
+  return [
+    ...(Object.isFrozen(value) ? [] : [at]),
+    ...Object.entries(value).flatMap(([key, child]) => unfrozenPaths(child, `${at}.${key}`)),
+  ]
+}
+
+function create(
+  expectedRevision: number,
+  name: string,
+  dryRun = false,
+): ProfileAgentCommandRequest {
+  return {
+    version: 1,
+    schemaVersion: 1,
+    expectedRevision,
+    idempotencyKey: `key-${name}`,
+    dryRun,
+    commands: [{
+      version: 1,
+      id: `create-${name}`,
+      name: 'card.create',
+      payload: { ideaId: 'idea-main', kind: 'note', position: { x: 900, y: 300 }, text: name },
+    }],
+  }
+}
+
+async function moveCard(store: Store, expectedRevision: number, by = 1): Promise<{
+  request: GuiProfileProjectionRequest
+  candidate: ProfileLogicalDocument
+}> {
+  const read = await store.logicalDocument()
+  if (!read.ok) throw new Error('Synthetic Profile is unreadable')
+  const current = read.value
+  return {
+    request: {
+      generation: 1,
+      expectedRevision,
+      clientTxnId: `gui-txn-${expectedRevision}`,
+      idempotencyKey: `gui-key-${expectedRevision}`,
+      committedAt: '2026-01-03T00:00:02.000Z',
+      context: { trustedActorId: 'actor-gui', ordinaryNewIdeas: [] },
+      projection: {
+        projectionVersion: GUI_PROFILE_PROJECTION_VERSION,
+        profileId: 'profile-synthetic',
+        activeIdeaId: 'idea-main',
+        ideas: [],
+        boardReplacements: {},
+        userModTemplates: [],
+        profileSettings: [],
+        newModOrigins: {},
+      },
+    },
+    candidate: {
+      head: { ...current.head, revision: expectedRevision + 1 },
+      records: current.records.map((record) => {
+        if (record.recordId !== 'card-note') return record
+        const payload = record.payload as { position: { x: number; y: number } }
+        return {
+          ...record,
+          payload: { ...payload, position: { ...payload.position, x: payload.position.x + by } },
+        } as typeof record
+      }),
+    },
+  }
+}
+
+function assetFreeSnapshot(): ProfileSnapshot {
+  const at = '2026-01-01T00:00:00.000Z'
+  return {
+    profileId: 'profile-synthetic',
+    revision: 7,
+    versions: PROFILE_CONTRACT_VERSIONS,
+    activeIdeaId: 'idea-main',
+    ideas: [{
+      id: 'idea-main', name: 'Synthetic Main', createdAt: at, updatedAt: at, lastOpenedAt: at,
+    }],
+    boards: {
+      'idea-main': {
+        version: 1,
+        cards: [{
+          id: 'card-note',
+          kind: 'note',
+          position: { x: 120, y: 80 },
+          blocks: [{ id: 'block-note', text: 'Synthetic source note', kind: 'line' }],
+        }],
+        connections: [],
+        outputs: [],
+        runs: [],
+        updatedAt: at,
+      },
+    },
+    modTemplates: [],
+    modInstances: [],
+    profileSettings: [],
+    migrationLedger: [],
+    recoveryPoints: [],
+    compatibility: { read: 'supported', write: 'supported', source: 'friends-alpha' },
+  }
+}
