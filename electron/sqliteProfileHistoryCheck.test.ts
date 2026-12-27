@@ -94,7 +94,7 @@ describe('SQLite Profile history check', { timeout: 20_000 }, () => {
     expect(await readsPerRevision(36)).toBeLessThanOrEqual(few + 1)
   })
 
-  it('finds the Intent event of each command save without another pass over the records', async () => {
+  it('runs no additional records.some search for each additional command save', async () => {
     const profile = createProfile()
     const passes = async (saves: number) => {
       for (let index = 0; index < saves; index += 1) await profile.command(`edit ${index}`)
@@ -198,6 +198,23 @@ SET idea_id = '${ideaId}', board_id = 'board:${ideaId}'
     profile.check()
 
     profile.damage(`DELETE FROM profile_records WHERE record_id = '${eventId}'`)
+    expect(() => profile.check()).toThrow('SQLite Profile Intent event is claimed by multiple receipts')
+  })
+
+  it('rejects a command save whose Intent event is missing and whose event id belongs to a Block', async () => {
+    const profile = createProfile()
+    const eventId = await profile.command('edited')
+    await profile.saveBoard((board) => { board.cards[0]!.position.x += 1 })
+    await profile.close()
+    profile.check()
+
+    profile.damage(`
+DELETE FROM profile_records WHERE record_id = '${eventId}';
+UPDATE profile_records
+SET record_id = '${eventId}', payload_json = replace(payload_json, 'block-card-second', '${eventId}')
+WHERE record_id = 'block-card-second';
+`)
+    expect(profile.document().records.find((record) => record.recordId === eventId)?.kind).toBe('block')
     expect(() => profile.check()).toThrow('SQLite Profile Intent event is claimed by multiple receipts')
   })
 
@@ -382,13 +399,16 @@ UPDATE profile_meta SET current_revision = ${revision};
 `)
       return revision
     },
-    head() {
+    document() {
       const runtime = openTestRuntime(databasePath)
       try {
-        return readDocument(runtime).head.revision
+        return readDocument(runtime)
       } finally {
         runtime.close()
       }
+    },
+    head() {
+      return profile.document().head.revision
     },
     check({ observeRevisions, observeDocument = (document) => document }: {
       observeRevisions?: (rows: SqliteRow[]) => SqliteRow[]
