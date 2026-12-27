@@ -72,7 +72,7 @@ export type CardAiActions = {
   updateAskV3State: (
     id: string,
     updater: (current: AskV3State) => AskV3State,
-    options?: Readonly<{ quietSave?: boolean }>,
+    options?: Readonly<{ streamedText?: boolean }>,
   ) => void
   createDebateFromSelection: (noteIds: string[]) => string | undefined
   createNoteFromAskMessage: (askCardId: string, text: string, title?: string) => string | undefined
@@ -342,7 +342,9 @@ export function createCardAiActions(
         })
         const next = updater(current)
         card.meta = writeAskV3Meta(card.meta, next)
-      }, options?.quietSave ? { persist: false, refreshBrowserPendingSave: true } : {})
+      }, options?.streamedText
+        ? { persist: false, refreshBrowserPendingSave: true, pendingSaveTiming: 'after-current-save' }
+        : {})
     },
 
     createDebateFromSelection: (noteIds) => {

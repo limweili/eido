@@ -33,6 +33,7 @@ export const PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS = 4_000
 let deferredPackagedProfileCaptureTimer: ReturnType<typeof setTimeout> | null = null
 let deferredPackagedProfileMaxWaitTimer: ReturnType<typeof setTimeout> | null = null
 let deferredPackagedProfileCaptureFrame: number | null = null
+let captureWhenSaveEnds = false
 
 let lastScheduledPackagedSaveAt: string | null = null
 let lastScheduledPackagedSaveIdeaId: string | null = null
@@ -128,6 +129,21 @@ function clearDeferredPackagedProfileTimers(): void {
 export function cancelDeferredPackagedProfileCapture(): void {
   clearDeferredPackagedProfileTimers()
   shared.deferredPackagedProfileCapturePending = false
+  captureWhenSaveEnds = false
+}
+
+export function captureAfterCurrentSave(): void {
+  captureWhenSaveEnds = true
+}
+
+function captureTextHeldForSave(): void {
+  if (!captureWhenSaveEnds) return
+  if (activeProfileTransitions.size > 0 || shared.activeCandidateCommitCount > 0) return
+  try {
+    flushDeferredPackagedProfileState(requirePackagedProfilePersistence())
+  } catch {
+    shared.useGraph.setState({ saveState: 'failed' })
+  }
 }
 
 export function deferPackagedProfileState(
@@ -343,10 +359,12 @@ export function applyProfileRendererSaveStatus(
           ? maxIsoTimestampString(state.lastSavedAt, nextSavedAt)
           : nextSavedAt,
       }))
+      captureTextHeldForSave()
       return
     }
   }
   shared.useGraph.setState({ saveState: status })
+  if (status === 'saved') captureTextHeldForSave()
 }
 
 export function configureGraphPersistence(selection: ProfileRendererPersistenceSelection): void {

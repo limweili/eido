@@ -181,7 +181,7 @@ function isOriginIdeaActive(originIdeaId: string | null): boolean {
   return !isActiveBoardReplacing() && useGraph.getState().currentIdeaId === originIdeaId
 }
 
-type AskWriteOptions = Readonly<{ quietSave?: boolean }>
+type AskWriteOptions = Readonly<{ streamedText?: boolean }>
 
 function updateCardAskState(
   askCardId: string,
@@ -660,7 +660,7 @@ async function executeRoom(
       editMessage((m) => {
         handled = true
         return { ...m, text: m.text + text }
-      }, { quietSave: true })
+      }, { streamedText: true })
       return handled
     })
     const unregisterAnswer = registerLiveTextFlusher(answer.flush)

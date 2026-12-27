@@ -35,6 +35,7 @@ import {
   resetGraphPersistenceForTests,
   useGraph,
 } from './store'
+import { activeProfileTransitions, shared } from './store/sharedState'
 import type { Card, IdeaSummary, SavedBoard } from './types'
 
 type StreamOptions = Parameters<typeof streamCompletionWithAccess>[1]
@@ -94,6 +95,7 @@ async function openProfile(cards: Card[], away: Card[] = [card('away-note', 'not
   let generation = 0
   let revision = snapshot.revision
   const saves: Array<Parameters<InstalledProfileBridge['commitGuiProjection']>[0]> = []
+  const disk = { saveMs: 0, onStart: () => {} }
   const bridge = {
     hydrate: vi.fn(async () => ({
       ok: true as const,
@@ -109,13 +111,17 @@ async function openProfile(cards: Card[], away: Card[] = [card('away-note', 'not
     })),
     commitGuiProjection: vi.fn(async (projection: Parameters<InstalledProfileBridge['commitGuiProjection']>[0]) => {
       saves.push(projection)
+      disk.onStart()
+      if (disk.saveMs) await new Promise((resolve) => setTimeout(resolve, disk.saveMs))
       generation += 1
       revision += 1
       return { ok: true as const, value: { generation, revision, durable: true as const, dirty: false as const } }
     }),
     flush: vi.fn(async () => ({ ok: true as const, value: { generation, revision } })),
   } as unknown as InstalledProfileBridge
-  const persistence = createProfileRendererPersistence(bridge)
+  const live = createProfileRendererPersistence(bridge)
+  const copyBoard = vi.fn(live.schedule)
+  const persistence = { ...live, schedule: copyBoard }
   configureGraphPersistence({ kind: 'packaged-profile', persistence })
   useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
   await useGraph.getState().hydrate()
@@ -128,6 +134,8 @@ async function openProfile(cards: Card[], away: Card[] = [card('away-note', 'not
     bridge,
     persistence,
     saves,
+    disk,
+    copyBoard,
     publish(next: ProfileSnapshot) {
       snapshot = next
       revision = next.revision
@@ -177,7 +185,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  for (const id of ['ask', 'ask-b']) cancelAskV3Run(id)
+  for (const id of ['ask', 'ask-b', 'ask-c', 'ask-d']) cancelAskV3Run(id)
   for (const stream of streams) stream.fail(new AiError('canceled'))
   await vi.advanceTimersByTimeAsync(100)
   while (disposers.length) disposers.pop()!()
@@ -187,27 +195,114 @@ afterEach(async () => {
 })
 
 describe('saves while an Ask AI answer streams', () => {
-  it('does not save per chunk, yet saves within the maximum wait during a stream that never pauses', async () => {
-    const { saves, savedReply } = await openProfile([card('ask', 'askAi')])
+  it('starts each save when the last one ends, with all the text received, and copies the Board once per save', async () => {
+    const { saves, savedReply, disk, copyBoard } = await openProfile([card('ask', 'askAi')])
     const { stream, done } = await startAnswer()
-    const before = saves.length
+    disk.saveMs = 120
+    const started: Array<{ at: number; saved: string | undefined; shown: string | undefined }> = []
+    disk.onStart = () => started.push({ at: Date.now(), saved: savedReply()?.text, shown: liveReply()?.text })
+    copyBoard.mockClear()
 
-    const first = await streamFor(stream, PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS - 200, 16)
-    expect(saves).toHaveLength(before)
+    const sent = await streamFor(stream, 6_000, 15)
+    expect(started).toHaveLength(51)
+    expect(started.every(({ saved, shown }) => saved === shown)).toBe(true)
+    expect(new Set(started.slice(1).map(({ at }, index) => at - started[index]!.at))).toEqual(new Set([120]))
+    expect(copyBoard.mock.calls.length).toBeLessThanOrEqual(started.length + 1)
 
-    const second = await streamFor(stream, 400, 16)
-    expect(saves).toHaveLength(before + 1)
-    expect(savedReply()?.text.startsWith(first)).toBe(true)
-
-    const rest = await streamFor(stream, 60_000 - PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS - 200, 16)
-    const during = saves.length - before
-    expect(during).toBeGreaterThanOrEqual(14)
-    expect(during).toBeLessThanOrEqual(16)
-
-    stream.finish(first + second + rest)
-    await vi.advanceTimersByTimeAsync(0)
+    disk.saveMs = 0
+    stream.finish(sent)
+    await vi.advanceTimersByTimeAsync(200)
     await expect(done).resolves.toBe('done')
-    expect(savedReply()).toMatchObject({ text: first + second + rest, streaming: false })
+    expect(savedReply()).toMatchObject({ text: sent, streaming: false })
+    expect(saves[saves.length - 1]!.boardReplacements[HOME.id]).toBeDefined()
+  })
+
+  it('saves at once when no save is running', async () => {
+    const { saves, savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    const before = saves.length
+    stream.send('first')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(saves).toHaveLength(before + 1)
+    expect(savedReply()?.text).toBe('first')
+  })
+
+  it('copies the Board within the maximum wait when a save does not end', async () => {
+    const { disk, copyBoard } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    disk.saveMs = 20_000
+    stream.send('first ')
+    await vi.advanceTimersByTimeAsync(0)
+    copyBoard.mockClear()
+    await streamFor(stream, PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS - 200, 20)
+    expect(copyBoard).not.toHaveBeenCalled()
+    await streamFor(stream, 400, 20)
+    expect(copyBoard).toHaveBeenCalledTimes(1)
+    disk.saveMs = 0
+    await vi.advanceTimersByTimeAsync(20_000)
+  })
+
+  it.each([
+    ['another change is being committed', () => {
+      shared.activeCandidateCommitCount += 1
+      return () => { shared.activeCandidateCommitCount -= 1 }
+    }],
+    ['the Board is changing', () => {
+      const change = Promise.resolve()
+      activeProfileTransitions.add(change)
+      return () => { activeProfileTransitions.delete(change) }
+    }],
+  ])('keeps waiting text for later when a save ends while %s', async (_name, begin) => {
+    const { disk, copyBoard, savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    disk.saveMs = 120
+    stream.send('first ')
+    await vi.advanceTimersByTimeAsync(60)
+    stream.send('second')
+    await vi.advanceTimersByTimeAsync(10)
+    copyBoard.mockClear()
+    const end = begin()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(copyBoard).not.toHaveBeenCalled()
+    end()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(savedReply()?.text).toBe('first second')
+    disk.saveMs = 0
+  })
+
+  it('keeps the quiet save for typing after an answer has streamed', async () => {
+    const { disk, copyBoard } = await openProfile([card('ask', 'askAi'), card('note', 'note')])
+    const { stream, done } = await startAnswer()
+    disk.saveMs = 120
+    stream.send('first ')
+    await vi.advanceTimersByTimeAsync(60)
+    stream.send('second')
+    await vi.advanceTimersByTimeAsync(300)
+    stream.finish('first second')
+    await vi.advanceTimersByTimeAsync(0)
+    await done
+    useGraph.getState().recordCardContentEdited('note')
+    copyBoard.mockClear()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(useGraph.getState().saveState).toBe('saved')
+    expect(copyBoard).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(copyBoard).toHaveBeenCalledTimes(1)
+    disk.saveMs = 0
+  })
+
+  it('leaves the save state on saving while text still waits', async () => {
+    const { disk } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    disk.saveMs = 120
+    stream.send('first ')
+    await vi.advanceTimersByTimeAsync(60)
+    stream.send('second')
+    await vi.advanceTimersByTimeAsync(60)
+    expect(useGraph.getState().saveState).toBe('saving')
+    await vi.advanceTimersByTimeAsync(120)
+    expect(useGraph.getState().saveState).toBe('saved')
+    disk.saveMs = 0
   })
 
   it('saves the start, a restart and the finish at once', async () => {
@@ -221,10 +316,10 @@ describe('saves while an Ask AI answer streams', () => {
     stream.restart()
     await vi.advanceTimersByTimeAsync(0)
     expect(saves).toHaveLength(beforeRestart + 1)
+    expect(savedReply()?.text).toBe('')
 
     stream.send('Final')
     await vi.advanceTimersByTimeAsync(100)
-    expect(saves).toHaveLength(beforeRestart + 1)
     stream.finish('Final')
     await vi.advanceTimersByTimeAsync(0)
     await done
@@ -427,7 +522,7 @@ describe('batched answer text', () => {
     target.dispatchEvent(new CustomEvent(PROFILE_RENDERER_CHECKPOINT_REQUEST_EVENT, { detail: { token: 'quit' } }))
     await vi.advanceTimersByTimeAsync(0)
     expect(acknowledged).toHaveBeenCalledWith(expect.objectContaining({ token: 'quit', ok: true }))
-    expect(saves).toHaveLength(before + 1)
+    expect(saves.length).toBeGreaterThan(before)
     expect(savedReply()?.text).toBe('kept on quit')
   })
 
@@ -516,6 +611,63 @@ describe('batched answer text', () => {
     await second.done
     expect(liveReply('ask-b')).toMatchObject({ text: 'xyz!', streaming: false })
     expect(liveReply('ask')?.text).toBe('123')
+  })
+
+  it('puts the text of four streams in the same save and copies the Board once per save', async () => {
+    const ids = ['ask', 'ask-b', 'ask-c', 'ask-d']
+    const { disk, copyBoard, savedReply } = await openProfile(ids.map((id) => card(id, 'askAi')))
+    const runs: Awaited<ReturnType<typeof startAnswer>>[] = []
+    for (const id of ids) runs.push(await startAnswer(id))
+    disk.saveMs = 120
+    let started = 0
+    let complete = 0
+    disk.onStart = () => {
+      started += 1
+      if (ids.every((id) => savedReply(id)?.text === liveReply(id)?.text)) complete += 1
+    }
+    copyBoard.mockClear()
+    const sent = ids.map(() => '')
+    for (let round = 0; round < 150; round += 1) {
+      runs.forEach(({ stream }, index) => {
+        const piece = `${ids[index]}-${round} `
+        sent[index] += piece
+        stream.send(piece)
+      })
+      await vi.advanceTimersByTimeAsync(16)
+    }
+    expect(started).toBeGreaterThanOrEqual(19)
+    expect(complete).toBe(started)
+    expect(copyBoard.mock.calls.length).toBeLessThanOrEqual(started + 1)
+    disk.saveMs = 0
+    runs.forEach(({ stream }, index) => stream.finish(sent[index]!))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(await Promise.all(runs.map(({ done }) => done))).toEqual(ids.map(() => 'done'))
+    expect(ids.map((id) => savedReply(id)?.text)).toEqual(sent)
+  })
+
+  it('keeps all text in order when another change is undone and redone mid-answer', async () => {
+    const { savedReply } = await openProfile([card('ask', 'askAi'), card('note', 'note')])
+    useGraph.getState().commit('Rename note', (draft) => {
+      draft.cards.find((candidate) => candidate.id === 'note')!.title = 'Renamed'
+    }, [])
+    const title = () => useGraph.getState().cards.find((candidate) => candidate.id === 'note')!.title
+    const { stream, done } = await startAnswer()
+    stream.send('one ')
+    stream.send('two ')
+    useGraph.getState().undo()
+    expect(title()).toBeUndefined()
+    stream.send('three ')
+    await vi.advanceTimersByTimeAsync(CHUNK_BATCH_MS)
+    stream.send('four ')
+    useGraph.getState().redo()
+    expect(title()).toBe('Renamed')
+    stream.send('five')
+    await vi.advanceTimersByTimeAsync(CHUNK_BATCH_MS)
+    expect(liveReply()?.text).toBe('one two three four five')
+    stream.finish('one two three four five')
+    await vi.advanceTimersByTimeAsync(0)
+    await done
+    expect(savedReply()?.text).toBe('one two three four five')
   })
 
   it('gives each speaker in a debate only its own text', async () => {
