@@ -28,6 +28,7 @@ import {
   canonicalProfileJson,
   type ProfileAssetHydrator,
 } from '../src/persistence/profileRevisionKernel'
+import { reportProfileProgress } from '../src/persistence/profileProgress'
 import {
   PROFILE_CONTRACT_VERSIONS,
   profileServiceFailure,
@@ -454,7 +455,9 @@ SELECT profile_id FROM profile_recovery_state WHERE identity = 1
         const source = `${profileDatabasePath}${suffix}`
         if (!existsSync(source)) continue
         const target = path.join(directory, `${path.basename(profileDatabasePath)}${suffix}`)
+        reportProfileProgress()
         copyFileSync(source, target, constants.COPYFILE_FICLONE)
+        reportProfileProgress()
         requireSingleLinkRegularFile(target)
         flushFile(target)
         if (suffix === '') copiedDatabasePath = target

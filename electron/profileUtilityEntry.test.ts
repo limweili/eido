@@ -5,6 +5,7 @@ import {
   createProfileUtilityFatal,
   createProfileUtilityCloseAcknowledgement,
   createProfileUtilityInitialize,
+  createProfileUtilityProgress,
   createProfileUtilityReady,
   createProfileUtilityRequest,
   createProfileUtilityResponse,
@@ -90,6 +91,26 @@ describe('Profile utility entry termination', () => {
     emit(createProfileUtilityCloseAcknowledgement('close-1'))
 
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0))
+  })
+
+  it('posts each reported step while the Profile opens, and none after it', async () => {
+    const { reportProfileProgress } = await import('../src/persistence/profileProgress')
+    const ready = createProfileUtilityReady('active-owner', 'ready', 0)
+    fakes.initialize.mockImplementation(async () => {
+      reportProfileProgress()
+      return ready
+    })
+    await import('./profileUtilityEntry')
+
+    emit(createProfileUtilityInitialize({
+      route: 'active-owner',
+      databasePath: path.resolve('synthetic-profile.sqlite'),
+      portableTempRoot: path.resolve('synthetic-portable'),
+    }))
+    await vi.waitFor(() => expect(fakes.postMessage).toHaveBeenCalledTimes(2))
+    reportProfileProgress()
+
+    expect(fakes.postMessage.mock.calls).toEqual([[createProfileUtilityProgress()], [ready]])
   })
 
   it('posts startup fatal before exiting unsuccessfully', async () => {

@@ -14,6 +14,7 @@ import {
   type ProfileLogicalRecordSpec,
 } from '../src/persistence/profileLogicalProjection'
 import { PROFILE_PORTABLE_ARCHIVE_V1_BOUNDS } from '../src/persistence/profilePortableArchive'
+import { reportProfileProgress } from '../src/persistence/profileProgress'
 import {
   canonicalProfileJson,
   ProfileRevisionCorruptionError,
@@ -359,6 +360,7 @@ WHERE profile_id = ?
   const guiReceiptByRevision = new Map<number, SqliteProfileGuiProjectionCommitReceipt>()
   const guiDeletionRevisionsByRecordId = new Map<string, number[]>()
   for (const row of guiRows) {
+    reportProfileProgress()
     const revision = readInteger(row, 'revision')
     const receipt = parseGuiProjectionReceipt(readString(row, 'receipt_json'), row, document)
     guiReceiptByRevision.set(revision, receipt)
@@ -372,6 +374,7 @@ WHERE profile_id = ?
   const agentChangesByRevision = new Map<number, readonly DurableRecordTransition[]>()
   const agentDeletionRevisionsByRecordId = new Map<string, number[]>()
   for (const [revision, row] of agentByRevision) {
+    reportProfileProgress()
     agentReceiptByRevision.set(revision, parseAgentCommandReceipt(row, document))
     const changes = parseAgentRecordChanges(agentRecordChangesByRevision.get(revision) ?? [])
     const changesJson = canonicalProfileJson(changes)
@@ -499,6 +502,7 @@ ORDER BY revision
   }
 
   for (const row of revisions.slice(1)) {
+    reportProfileProgress()
     const revision = readInteger(row, 'revision')
     const persistedPrevious = readInteger(row, 'previous_revision')
     const recovery = recoveryByRevision.get(revision)

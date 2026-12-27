@@ -45,6 +45,7 @@ import {
   PROFILE_AGENT_EVENT_RECORD_VERSION,
   type ProfileAgentEventRecord,
 } from './profileAgentEvent'
+import { reportProfileProgress } from './profileProgress'
 import {
   PROFILE_CONTRACT_VERSIONS,
   PROFILE_SETTING_RECORD_VERSION,
@@ -623,6 +624,7 @@ export function projectProfileSnapshot(
   { validateLocalAssetBytes = true }: Readonly<{ validateLocalAssetBytes?: boolean }> = {},
 ): ProfileLogicalDocument {
   assertInertJson(candidate, '$snapshot')
+  reportProfileProgress()
   const snapshot = strictClone(candidate)
   validateSnapshotEnvelope(snapshot)
 
@@ -926,6 +928,7 @@ export function hydrateProfileLogicalDocument(
   validateRecordOrdinals(document.records)
   const consumed = new Set<string>()
   const consume = (record: ProfileLogicalRecordSpec) => {
+    reportProfileProgress()
     if (consumed.has(record.recordId)) fail(`Profile record ${record.recordId} was consumed more than once`)
     consumed.add(record.recordId)
     return record
@@ -2248,6 +2251,7 @@ function decodeDocument(candidate: unknown): ProfileLogicalDocument {
 }
 
 function decodeRecord(value: unknown, index: number): ProfileLogicalRecordSpec {
+  reportProfileProgress()
   if (!hasExactKeys(value, [
     'kind',
     'ordinal',
@@ -2276,6 +2280,7 @@ function record(
   ordinal: number,
   payload: unknown,
 ): ProfileLogicalRecordSpec {
+  reportProfileProgress()
   if (!nonEmptyString(recordId) || !nonEmptyString(ownerId)
     || (parentId !== null && !nonEmptyString(parentId)) || !nonNegativeSafeInteger(ordinal)) {
     fail(`Profile ${kind} record identity is invalid`)
@@ -3231,6 +3236,7 @@ function canonicalDocument(document: ProfileLogicalDocument): string {
 
 function canonicalJson(value: unknown): string {
   assertInertJson(value, '$canonical')
+  reportProfileProgress()
   return JSON.stringify(sortJson(value))
 }
 

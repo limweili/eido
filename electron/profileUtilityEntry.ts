@@ -1,8 +1,10 @@
+import { withProfileProgress } from '../src/persistence/profileProgress'
 import { profileServiceFailure } from '../src/persistence/profileServiceContract'
 import { createProfileUtilityHost } from './profileUtilityHost'
 import {
   assertProfileUtilityParentMessage,
   createProfileUtilityFatal,
+  createProfileUtilityProgress,
 } from './profileUtilityProtocol'
 
 const utilityParentPort = process.parentPort
@@ -43,7 +45,10 @@ utilityParentPort.on('message', (event) => {
     if (message.kind === 'initialize') {
       if (initialized) throw new Error('Profile utility was initialized more than once')
       initialized = true
-      const startup = await host.initialize(message.payload)
+      const startup = await withProfileProgress(
+        () => utilityParentPort.postMessage(createProfileUtilityProgress()),
+        () => host.initialize(message.payload),
+      )
       if (startup.kind === 'fatal') {
         postTerminal(startup, 1)
       } else {
