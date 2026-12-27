@@ -857,7 +857,7 @@ describe('a recovery copy this app has already read', () => {
   it('completes nothing and removes nothing when the new copy does not rebuild to the same Boards', async () => {
     let addDetail = false
     const { save, coordinator, generations } = countedCopies({
-      openCopy: (location, runtime) => (addDetail ? withUnknownBoardDetail(runtime) : runtime),
+      openCopy: (_location, runtime) => (addDetail ? withUnknownBoardDetail(runtime) : runtime),
     })
     const good: string[] = []
     for (const minute of ['00', '01', '02']) good.push(await save(`2026-03-10T12:${minute}:00.000Z`))
