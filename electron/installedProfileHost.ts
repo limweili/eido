@@ -83,6 +83,8 @@ export type InstalledProfileHostOptions = Readonly<{
   onTerminalLoss?: (loss: ProfileUtilityTerminalLoss) => void
 }>
 
+export const QUIT_WAITS_FOR_OPEN_MS = 15_000
+
 export async function createInstalledProfileHost(
   options: InstalledProfileHostOptions,
 ): Promise<InstalledProfileHost> {
@@ -100,7 +102,13 @@ export async function createInstalledProfileHost(
   const stopTrackingStartupLoss = client.onTerminalLoss((loss) => {
     startupLoss = loss
   })
-  const stopStarting = () => { void client.terminate().catch(() => undefined) }
+  const startedAt = performance.now()
+  let quitTimer: ReturnType<typeof setTimeout> | undefined
+  const stopStarting = () => {
+    quitTimer = setTimeout(() => {
+      void client.terminate().catch(() => undefined)
+    }, QUIT_WAITS_FOR_OPEN_MS - (performance.now() - startedAt))
+  }
   options.quitSignal?.addEventListener('abort', stopStarting)
   let router: InstalledProfileRouter
   let startup: InstalledProfileHostStartup
@@ -133,6 +141,7 @@ export async function createInstalledProfileHost(
     options.quitSignal?.throwIfAborted()
     throw error
   } finally {
+    clearTimeout(quitTimer)
     options.quitSignal?.removeEventListener('abort', stopStarting)
   }
 

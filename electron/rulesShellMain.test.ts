@@ -24,7 +24,7 @@ describe('how the desktop app starts', () => {
     expect(main).toContain("if (process.platform !== 'darwin') session.defaultSession.setSpellCheckerEnabled(false)")
   })
 
-  it('quits at once while the Profile still opens, and does not report that as a failure', () => {
+  it('stops a Profile that still opens when the app quits, and does not report that as a failure', () => {
     expect(main).toContain('quitSignal: startupQuit.signal,')
     expect(main).toContain('yield* shellCall(async () => { startupQuit.abort() const activeHost = installedHost ?? await installedHostStartup')
     expect(main).toContain('yield* shellCall(() => stopInstalledProfileLiveGateway(true)) startupQuit.abort()')

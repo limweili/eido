@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createInstalledProfileHost } from './installedProfileHost'
 import { MACOS_UPDATE_PROFILE_SHUTDOWN_CAPABILITY } from './installedProfileRouter'
 import { createInstalledProfileSessionFactory } from './installedProfileSession'
@@ -51,6 +51,10 @@ class FakeProfileUtilityTransport extends EventEmitter {
     return true
   }
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('installed Profile host', () => {
   it('withdraws external terminal-loss forwarding during router-owned shutdown termination', async () => {
@@ -137,70 +141,77 @@ describe('installed Profile host', () => {
     await expect(host.terminate()).resolves.toBeUndefined()
   })
 
-  it('stops a Profile that is still opening as soon as the app quits', async () => {
-    const transport = new FakeProfileUtilityTransport()
-    const onTerminalLoss = vi.fn()
-    const quit = new AbortController()
-    const hostPromise = createHost(transport, onTerminalLoss, quit.signal)
+  it('lets a Profile that opens within 15 seconds finish when the app quits', async () => {
+    const { hostPromise, quit, transport } = openAndQuitAfter(1_000)
 
-    quit.abort()
+    await vi.advanceTimersByTimeAsync(13_999)
+    expect(transport.kills).toBe(0)
+    emitReady(transport)
+    await expect((await hostPromise).terminate()).resolves.toBeUndefined()
 
     expect(transport.kills).toBe(1)
-    await expect(hostPromise).rejects.toBe(quit.signal.reason)
+    expect(quit.signal.aborted).toBe(true)
+  })
+
+  it('stops a Profile that still opens after 15 seconds when the app quits', async () => {
+    const { hostPromise, onTerminalLoss, quit, transport } = openAndQuitAfter(1_000)
+    const outcome = expect(hostPromise).rejects.toBe(quit.signal.reason)
+
+    await vi.advanceTimersByTimeAsync(14_000)
+
+    expect(transport.kills).toBe(1)
+    await outcome
     expect(onTerminalLoss).not.toHaveBeenCalled()
   })
 
-  it('stops a session that is still opening as soon as the app quits', async () => {
-    const transport = new FakeProfileUtilityTransport()
-    const quit = new AbortController()
-    const opening = createInstalledProfileSessionFactory({
-      installation: resolveProfileInstallation({ appData: path.resolve('synthetic-app-data') }),
-      createTransport: () => transport,
-      createRequestId: () => 'installed-host-test',
-    }).openActive({
-      trustedActorId: 'eido-desktop-gui',
-      createIdentity,
-      createHydrationEpoch: () => 'hydration-epoch',
-      quitSignal: quit.signal,
-    })
+  it('quits at once when the Profile already took longer than 15 seconds', async () => {
+    const { hostPromise, quit, transport } = openAndQuitAfter(20_000)
+    const outcome = expect(hostPromise).rejects.toBe(quit.signal.reason)
 
-    quit.abort()
+    await vi.advanceTimersByTimeAsync(1)
 
-    await expect(opening).rejects.toBe(quit.signal.reason)
     expect(transport.kills).toBe(1)
+    await outcome
   })
 
-  it('does not wait for a Profile that starts to open after the app quits', async () => {
-    const transport = new FakeProfileUtilityTransport()
-    const quit = new AbortController()
-    quit.abort()
+  it('keeps a slow Profile opening while nobody quits', async () => {
+    const { hostPromise, transport } = openAndQuitAfter(undefined)
 
-    const hostPromise = createHost(transport, vi.fn(), quit.signal)
+    await vi.advanceTimersByTimeAsync(25_000)
 
-    expect(transport.kills).toBe(1)
-    await expect(hostPromise).rejects.toBe(quit.signal.reason)
+    expect(transport.kills).toBe(0)
+    emitReady(transport)
+    await expect(hostPromise).resolves.toBeDefined()
   })
 
   it('reports the failure when the Profile process does not stop at quit', async () => {
-    const transport = new FakeProfileUtilityTransport()
+    const { hostPromise, transport } = openAndQuitAfter(20_000)
     transport.kill = () => false
-    const quit = new AbortController()
-    const hostPromise = createHost(transport, vi.fn(), quit.signal)
+    const outcome = expect(hostPromise).rejects.toThrow('Profile utility transport rejected termination')
 
-    quit.abort()
+    await vi.advanceTimersByTimeAsync(1)
 
-    await expect(hostPromise).rejects.toThrow('Profile utility transport rejected termination')
+    await outcome
   })
 
   it('leaves an open Profile to the normal shutdown when the app quits', async () => {
-    const transport = new FakeProfileUtilityTransport()
-    const onTerminalLoss = vi.fn()
-    const quit = new AbortController()
-    const hostPromise = createHost(transport, onTerminalLoss, quit.signal)
+    const { hostPromise, onTerminalLoss, quit, transport } = openAndQuitAfter(undefined)
     emitReady(transport)
     await hostPromise
 
     quit.abort()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(transport.kills).toBe(0)
+    expect(onTerminalLoss).not.toHaveBeenCalled()
+  })
+
+  it('leaves a Profile alone that opened while the app was quitting', async () => {
+    const { hostPromise, onTerminalLoss, transport } = openAndQuitAfter(1_000)
+    emitReady(transport)
+    await hostPromise
+
+    await vi.advanceTimersByTimeAsync(60_000)
 
     expect(transport.kills).toBe(0)
     expect(onTerminalLoss).not.toHaveBeenCalled()
@@ -225,10 +236,32 @@ const createIdentity = () => ({
   committedAt: '2026-07-23T00:00:00.000Z',
 })
 
+function openAndQuitAfter(quitAfterMs: number | undefined) {
+  vi.useFakeTimers()
+  const transport = new FakeProfileUtilityTransport()
+  const onTerminalLoss = vi.fn()
+  const quit = new AbortController()
+  const hostPromise = createInstalledProfileSessionFactory({
+    installation: resolveProfileInstallation({ appData: path.resolve('synthetic-app-data') }),
+    createTransport: () => transport,
+    createRequestId: () => 'installed-host-test',
+  }).openActive({
+    trustedActorId: 'eido-desktop-gui',
+    createIdentity,
+    createHydrationEpoch: () => 'hydration-epoch',
+    onTerminalLoss,
+    quitSignal: quit.signal,
+  })
+  if (quitAfterMs !== undefined) {
+    vi.advanceTimersByTime(quitAfterMs)
+    quit.abort()
+  }
+  return { hostPromise, onTerminalLoss, quit, transport }
+}
+
 function createHost(
   transport: FakeProfileUtilityTransport,
   onTerminalLoss: (loss: ProfileUtilityTerminalLoss) => void,
-  quitSignal?: AbortSignal,
 ) {
   return createInstalledProfileHost({
     transport,
@@ -242,7 +275,6 @@ function createHost(
     createIdentity,
     createHydrationEpoch: () => 'hydration-epoch',
     onTerminalLoss,
-    quitSignal,
     utilityReadyTimeoutMs: 1_000,
     utilityExitTimeoutMs: 1_000,
   })
