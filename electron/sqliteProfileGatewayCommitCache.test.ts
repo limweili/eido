@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -32,6 +32,7 @@ import {
   createSqliteProfileRevisionStore,
   type SqliteProfileRevisionStoreOptions,
 } from './sqliteProfileRevisionStore'
+import * as sessions from './sqliteProfileSession'
 import {
   createSqliteRuntimeOpener,
   openSqliteExclusiveRuntime,
@@ -99,13 +100,33 @@ describe('Gateway edits on one open Profile', () => {
     }
   })
 
-  it('plans the next edit from what another connection wrote', async () => {
+  it.each([
+    ['a replay', create(7, 'first')],
+    ['a stale request', create(7, 'stale')],
+    ['an edit', create(8, 'second')],
+  ])('refuses %s when the file was damaged outside SQLite', async (_name, request) => {
     const { open, databasePath } = profile()
-    const { store } = open()
+    const { store, database } = open()
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
-    elsewhere(databasePath, `UPDATE profile_records
-      SET payload_json = replace(payload_json, 'Synthetic source note', 'Text from elsewhere')
-      WHERE record_id = 'block-note'`)
+    database().exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA cache_size = 0; PRAGMA shrink_memory')
+    const offset = readFileSync(databasePath).indexOf('Synthetic source note')
+    expect(offset).toBeGreaterThan(0)
+    const file = openSync(databasePath, 'r+')
+    writeSync(file, Buffer.from('"'), 0, 1, offset)
+    closeSync(file)
+
+    expect(await store.applyAgentCommandBatch(request, 'cli'))
+      .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
+    expect(database().prepare('SELECT current_revision FROM profile_meta').get())
+      .toEqual({ current_revision: 8 })
+  })
+
+  it.each(['another connection', 'the same connection'])('plans the next edit from what %s wrote', async (writer) => {
+    const { open, databasePath } = profile()
+    const { store, database } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    if (writer === 'another connection') elsewhere(databasePath, CHANGE_NOTE_TEXT)
+    else database().exec(CHANGE_NOTE_TEXT)
 
     expect(await store.applyAgentCommandBatch({
       ...create(8, 'delete'),
@@ -116,14 +137,13 @@ describe('Gateway edits on one open Profile', () => {
         payload: { ideaId: 'idea-main', cardId: 'card-note' },
       }],
     }, 'cli')).toMatchObject({ ok: true, value: { revision: 9 } })
-    const database = new DatabaseSync(databasePath, { readOnly: true })
-    expect(database.prepare(`SELECT before_json FROM profile_agent_command_record_changes
+    expect(database().prepare(`SELECT before_json FROM profile_agent_command_record_changes
       WHERE revision = 9 AND record_id = 'block-note'`).get())
       .toMatchObject({ before_json: expect.stringContaining('Text from elsewhere') })
-    database.close()
   })
 
   it.each([
+    ['valid text that no command planned', CHANGE_NOTE_TEXT],
     ['an untouched row', `UPDATE profile_records SET payload_json = '{}' WHERE record_id = 'card-note'`],
     ['a past change', `UPDATE profile_agent_command_record_changes SET after_json = 'null'
       WHERE revision = 8`],
@@ -168,7 +188,7 @@ describe('Gateway edits on one open Profile', () => {
     expect(store.currentRevision()).toBe(9)
   })
 
-  it.each(['a throw before commit', 'a head that did not move'])('keeps nothing from %s', async (failure) => {
+  it.each(['a throw before commit', 'a head that did not move', 'a failed COMMIT'])('keeps nothing from %s', async (failure) => {
     let failing = false
     const { open } = profile()
     const { store } = open({
@@ -176,6 +196,7 @@ describe('Gateway edits on one open Profile', () => {
         if (failing && failure === 'a throw before commit') throw new Error('synthetic failure')
       },
       refuseHeadMove: () => failing && failure === 'a head that did not move',
+      failCommit: () => failing && failure === 'a failed COMMIT',
     })
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
     failing = true
@@ -188,6 +209,45 @@ describe('Gateway edits on one open Profile', () => {
     expect(await store.applyAgentCommandBatch(create(8, 'kept'), 'cli'))
       .toMatchObject({ ok: true, value: { revision: 9 } })
     await expectSameAsReopened(store, open)
+  })
+
+  it('keeps an edit only after its COMMIT succeeds', async () => {
+    let failing = false
+    const kept: boolean[] = []
+    const { open } = profile()
+    watchSession((session) => ({
+      ...session,
+      adoptCommitted: (read) => {
+        kept.push(opened.database().isTransaction)
+        session.adoptCommitted(read)
+      },
+    }))
+    const opened = open({ failCommit: () => failing })
+    failing = true
+    expect(await opened.store.applyAgentCommandBatch(create(7, 'lost'), 'cli'))
+      .toMatchObject({ ok: false, currentRevision: 7 })
+    expect(kept).toEqual([])
+    failing = false
+    expect(await opened.store.applyAgentCommandBatch(create(7, 'kept'), 'cli')).toMatchObject({ ok: true })
+    expect(kept).toEqual([false])
+  })
+
+  it.each([
+    ['revision', { revision: 8 }],
+    ['active Board', { activeIdeaId: 'idea-lost' }],
+  ])('never serves a kept document whose %s is not the stored one', (_name, wrong) => {
+    let session!: sessions.SqliteProfileSession
+    watchSession((opened) => (session = opened))
+    profile().open()
+
+    session.transaction('read', (connection) => {
+      const stored = session.currentDocument(connection)
+      session.adoptCommitted(session.stampDocument(connection, {
+        ...stored,
+        head: { ...stored.head, ...wrong },
+      }))
+      expect(session.currentDocument(connection)).toEqual(stored)
+    })
   })
 
   it('never lets the planner change the document it shares', async () => {
@@ -321,7 +381,23 @@ describe('Gateway edits on one open Profile', () => {
 })
 
 type Store = ReturnType<typeof createSqliteProfileRevisionStore>
-type OpenHooks = Readonly<{ beforeCommit?: () => void; refuseHeadMove?: () => boolean }>
+type OpenHooks = Readonly<{
+  beforeCommit?: () => void
+  refuseHeadMove?: () => boolean
+  failCommit?: () => boolean
+}>
+
+const CHANGE_NOTE_TEXT = `UPDATE profile_records
+  SET payload_json = replace(payload_json, 'Synthetic source note', 'Text from elsewhere')
+  WHERE record_id = 'block-note'`
+
+function watchSession(
+  wrap: (session: sessions.SqliteProfileSession) => sessions.SqliteProfileSession,
+): void {
+  const openSession = sessions.openSqliteProfileSession
+  vi.spyOn(sessions, 'openSqliteProfileSession')
+    .mockImplementation((options) => wrap(openSession(options)))
+}
 
 function profile(
   seed: ProfileSnapshot = assetFreeSnapshot(),
@@ -347,6 +423,11 @@ function profile(
             ? sql.replace('AND current_revision = ?', 'AND current_revision = -?')
             : sql,
         )
+        const exec = connection.exec.bind(connection)
+        connection.exec = (sql) => {
+          if (sql === 'COMMIT' && hooks.failCommit?.() === true) throw new Error('synthetic COMMIT failure')
+          exec(sql)
+        }
         return connection as unknown as SqliteDatabase
       },
     })

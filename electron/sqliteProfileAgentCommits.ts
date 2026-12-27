@@ -72,7 +72,7 @@ import {
   toLogicalDocument,
   validatedLogicalDocument,
 } from './sqliteProfileRecords'
-import { isObjectRecord, readString, sha256Hex } from './sqliteProfileRowValues'
+import { isObjectRecord, readInteger, readString, sha256Hex } from './sqliteProfileRowValues'
 import {
   ensureAgentHistorySurfaceV4Schema,
   ensureAgentHistorySurfaceV5Schema,
@@ -119,6 +119,7 @@ export function createAgentCommandCommit(
       const result = session.transaction<
         ProfileServiceResult<ProfileAgentCommandBatchReceipt>
       >(candidateRequest.dryRun ? 'read' : 'write', (connection) => {
+        if (expectsAnotherRevision(connection, candidateRequest)) session.forgetDocument()
         const current = session.currentDocument(connection)
         const currentLogical = logicalDocumentInStoredOrder(current)
         if (enumerateProfileLogicalAssetIds(currentLogical.records).length > 0) {
@@ -323,6 +324,14 @@ export function createAgentCommandCommit(
       return agentCommitFailure(error, currentRevision)
     }
   }
+}
+
+function expectsAnotherRevision(
+  connection: SqliteRuntime,
+  request: ProfileAgentCommandRequest,
+): boolean {
+  const head = connection.prepare('SELECT current_revision FROM profile_meta').get()
+  return readInteger(head, 'current_revision') !== request.expectedRevision
 }
 
 function logicalDocumentInStoredOrder(document: ProfileRevisionDocument): ProfileLogicalDocument {
