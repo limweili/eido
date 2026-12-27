@@ -30,13 +30,11 @@ import {
   type GuiProjectionRequestEvidence,
   type SqliteProfileGuiProjectionCommitReceipt,
 } from './sqliteProfileGuiEvidence'
-import { validateRevisionHistory } from './sqliteProfileHistoryCheck'
 import { readLifecycleRevisionByIdempotency } from './sqliteProfileLifecycleEvidence'
 import {
   logicalRecordDigest,
   moveProfileHead,
   ProfileHeadMoved,
-  readDocument,
   readRecordRow,
   validatedLogicalDocument,
   validatedLogicalDocuments,
@@ -84,9 +82,10 @@ export function createGuiCommits(session: SqliteProfileSession): SqliteProfileGu
       }
       let currentRevision: number | undefined
       try {
-        return session.transaction('write', (connection) => {
-          const document = readDocument(connection)
-          validateRevisionHistory(connection, document)
+        let issued: ReturnType<typeof session.stampDocument> | undefined
+        const result = session.transaction('write', (connection) => {
+          const document = session.currentDocument(connection)
+          session.checkHistory(connection, document)
           currentRevision = document.head.revision
           if (authorization.profileId !== document.head.profileId
             || authorization.baseRevision !== document.head.revision
@@ -123,7 +122,7 @@ export function createGuiCommits(session: SqliteProfileSession): SqliteProfileGu
             }
             if (existing.baseRevision === document.head.revision
               && candidateCreatedAt < Date.parse(existing.expiresAt)) {
-              return { ok: true, value: existing }
+              return { ok: true as const, value: existing }
             }
             if (byAuthorizationId) {
               return profileServiceFailure('invalid', { currentRevision })
@@ -153,9 +152,12 @@ INSERT INTO profile_gui_idea_authorizations (
             authorization.createdAt,
             authorization.expiresAt,
           )
-          session.forgetDocument()
-          return { ok: true, value: Object.freeze({ ...authorization }) }
+          verifyIssuedGuiAuthorization(connection, authorization)
+          issued = session.stampDocument(connection, document)
+          return { ok: true as const, value: Object.freeze({ ...authorization }) }
         })
+        if (issued) session.adoptCommitted(issued)
+        return result
       } catch (error) {
         return guiCommitFailure(error, currentRevision)
       }
@@ -518,6 +520,19 @@ function guiAuthorizationFromRow(row: SqliteRow): GuiOrdinaryNewIdeaAuthorizatio
     createdAt: readString(row, 'created_at'),
     expiresAt: readString(row, 'expires_at'),
   })
+}
+
+function verifyIssuedGuiAuthorization(
+  runtime: SqliteRuntime,
+  authorization: GuiOrdinaryNewIdeaAuthorization,
+): void {
+  const row = readGuiAuthorizationById(runtime, authorization.authorizationId)
+  if (!row
+    || !deepEqualJson(guiAuthorizationFromRow(row), authorization)
+    || readColumn(row, 'consumed_revision') !== null
+    || readColumn(row, 'consumed_idempotency_key') !== null) {
+    throw new ProfileRevisionCorruptionError('Issued GUI Idea authorization differs from its planned row')
+  }
 }
 
 function guiProjectionReplayCollision(
