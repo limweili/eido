@@ -418,10 +418,8 @@ export function acquireSqliteProfileOwner(
           mode = 'recovery'
         } else {
           mode = 'healthy'
-          if (startupSafetyCopy) {
-            recoveryManager.discardStartupSafetyCopy(startupSafetyCopy)
-            startupSafetyCopy = undefined
-          }
+          startupSafetyCopy = undefined
+          recoveryManager.removeUnfinishedCopies()
         }
       } catch (error) {
         if (profileOpen && store) {
@@ -441,6 +439,7 @@ export function acquireSqliteProfileOwner(
         }
       }
     }
+    if (mode === 'recovery') recoveryManager.keepUnfinishedCopies()
     assertSamePhysicalFile(expectedSidecarIdentity, requirePhysicalFile(sidecarPath))
   } catch (error) {
     if (profileOpen && store) {

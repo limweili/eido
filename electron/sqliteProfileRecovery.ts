@@ -178,7 +178,8 @@ export type SqliteProfileRecoveryManager = Readonly<{
   retainedBlobDigests(): readonly string[]
   highestRetainedRevisionForProfile(profileId: string): number | undefined
   captureStartupSafetyCopy(): SqliteProfileStartupSafetyCopy | undefined
-  discardStartupSafetyCopy(copy: SqliteProfileStartupSafetyCopy): void
+  keepUnfinishedCopies(): void
+  removeUnfinishedCopies(): void
   createRecoveryPoint(
     store: SqliteProfileRevisionStore,
     pointOptions?: SqliteProfileRecoveryPointOptions,
@@ -274,6 +275,13 @@ CREATE TABLE IF NOT EXISTS profile_start_fresh_operations (
       AND fresh_database_sha256 IS NOT NULL AND fresh_database_size IS NOT NULL)
   ),
   CHECK (state NOT IN ('staged', 'promoted', 'completed') OR fresh_profile_id IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS profile_unfinished_copies (
+  copy_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('startup', 'generation')),
+  source_file TEXT NOT NULL,
+  started_at TEXT NOT NULL
 );
 `
 
@@ -449,18 +457,23 @@ SELECT profile_id FROM profile_recovery_state WHERE identity = 1
       const id = `startup-${createOperationId()}`
       requireCandidateId(id)
       const directory = ownedCandidateDirectory(quarantineRoot, id)
-      mkdirSync(directory)
+      startCopy(id, 'startup', directory)
       let copiedDatabasePath: string | undefined
-      for (const suffix of ['', '-wal', '-shm'] as const) {
-        const source = `${profileDatabasePath}${suffix}`
-        if (!existsSync(source)) continue
-        const target = path.join(directory, `${path.basename(profileDatabasePath)}${suffix}`)
-        reportProfileProgress()
-        copyFileSync(source, target, constants.COPYFILE_FICLONE)
-        reportProfileProgress()
-        requireSingleLinkRegularFile(target)
-        flushFile(target)
-        if (suffix === '') copiedDatabasePath = target
+      try {
+        for (const suffix of ['', '-wal', '-shm'] as const) {
+          const source = `${profileDatabasePath}${suffix}`
+          if (!existsSync(source)) continue
+          const target = path.join(directory, `${path.basename(profileDatabasePath)}${suffix}`)
+          reportProfileProgress()
+          copyFileSync(source, target, constants.COPYFILE_FICLONE)
+          reportProfileProgress()
+          requireSingleLinkRegularFile(target)
+          flushFile(target)
+          if (suffix === '') copiedDatabasePath = target
+        }
+      } catch (error) {
+        if (removeUnfinishedCopy(id, 'startup')) forgetUnfinishedCopy(id)
+        throw error
       }
       if (!copiedDatabasePath) {
         rmSync(directory, { recursive: true })
@@ -471,17 +484,25 @@ SELECT profile_id FROM profile_recovery_state WHERE identity = 1
       flushDirectory(quarantineRoot)
       return Object.freeze({ id, databasePath: copiedDatabasePath })
     },
-    discardStartupSafetyCopy(copy) {
-      requireCandidateId(copy.id)
-      const directory = ownedCandidateDirectory(quarantineRoot, copy.id)
-      const expectedDatabasePath = path.join(directory, path.basename(profileDatabasePath))
-      if (path.resolve(copy.databasePath) !== path.resolve(expectedDatabasePath)) {
-        throw new Error('SQLite startup safety copy is outside its owned directory')
+    keepUnfinishedCopies() {
+      options.sidecarRuntime.transaction('write', (connection) => {
+        connection.prepare('DELETE FROM profile_unfinished_copies').run()
+      })
+    },
+    removeUnfinishedCopies() {
+      try {
+        const copies = options.sidecarRuntime.transaction('read', (connection) => connection.prepare(`
+SELECT copy_id, kind, source_file FROM profile_unfinished_copies
+`).all())
+        for (const row of copies) {
+          const copyId = readString(row, 'copy_id')
+          const replaced = readString(row, 'source_file') !== currentProfileFile()
+          if (replaced || removeUnfinishedCopy(copyId, readString(row, 'kind'))) {
+            forgetUnfinishedCopy(copyId)
+          }
+        }
+      } catch {
       }
-      if (!existsSync(directory)) return
-      requireDirectory(directory)
-      rmSync(directory, { recursive: true })
-      flushDirectory(quarantineRoot)
     },
     createRecoveryPoint: (store, pointOptions) => Effect.gen(function* () {
       const point = yield* Effect.try({
@@ -705,7 +726,7 @@ WHERE identity = 1
     ensureDirectory(recoveryRoot)
     ensureDirectory(generationsRoot)
     const candidateDirectory = ownedCandidateDirectory(generationsRoot, candidateId)
-    mkdirSync(candidateDirectory)
+    startCopy(candidateId, 'generation', candidateDirectory)
     const databasePath = path.join(candidateDirectory, 'profile.sqlite')
     return { candidateId, candidateDirectory, databasePath, revision }
   }
@@ -1232,6 +1253,53 @@ SELECT candidate_id, kept_at FROM profile_recovery_kept_copies
       }
       return kept
     })
+  }
+
+  function startCopy(copyId: string, kind: 'startup' | 'generation', directory: string): void {
+    if (existsSync(directory)) throw new Error('SQLite recovery copy already exists')
+    const sourceFile = existsSync(profileDatabasePath) ? currentProfileFile() : 'missing'
+    options.sidecarRuntime.transaction('write', (connection) => {
+      connection.prepare(`
+INSERT OR REPLACE INTO profile_unfinished_copies (copy_id, kind, source_file, started_at)
+VALUES (?, ?, ?, ?)
+`).run(copyId, kind, sourceFile, now())
+    })
+    mkdirSync(directory)
+  }
+
+  function forgetUnfinishedCopy(copyId: string): void {
+    options.sidecarRuntime.transaction('write', (connection) => {
+      connection.prepare('DELETE FROM profile_unfinished_copies WHERE copy_id = ?').run(copyId)
+    })
+  }
+
+  function currentProfileFile(): string {
+    const { ino, birthtimeNs } = requireSingleLinkRegularFile(profileDatabasePath)
+    return `${ino}:${birthtimeNs}`
+  }
+
+  function removeUnfinishedCopy(copyId: string, kind: string): boolean {
+    try {
+      const startup = kind === 'startup'
+      if (startup !== copyId.startsWith('startup-')) return false
+      const root = startup ? quarantineRoot : generationsRoot
+      const directory = ownedCandidateDirectory(root, copyId)
+      if (!existsSync(directory)) return true
+      if (!startup && existsSync(path.join(directory, 'complete.json'))) return true
+      for (const location of [recoveryRoot, root, directory]) requireDirectory(location)
+      const database = startup ? path.basename(profileDatabasePath) : 'profile.sqlite'
+      const ownFiles = new Set(['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`))
+      if (!startup) ownFiles.add('manifest.json')
+      for (const name of readdirSync(directory)) {
+        if (!ownFiles.has(name)) return false
+        requireSingleLinkRegularFile(path.join(directory, name))
+      }
+      rmSync(directory, { recursive: true })
+      flushDirectory(root)
+      return true
+    } catch {
+      return false
+    }
   }
 
   function removeGeneration(candidateId: string): void {
