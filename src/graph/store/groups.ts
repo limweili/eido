@@ -67,7 +67,7 @@ export function createGroupActions(
           {
             type: 'group.created',
             cardId: groupId,
-            data: { card: cloneForLog(group), memberChanges },
+            data: { card: cloneForLog(group), ...(memberChanges ? { memberChanges } : {}) },
           },
         ],
       )
