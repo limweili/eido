@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { deleteCardsOneByOne } from './fixtures/deleteCardsOneByOne'
 import { registerFollowUpStreamStopper, resetGraphPersistenceForTests, useGraph } from './store'
 import { createTimelineProjector } from './timeline'
 import type { Card, Connection, Highlight, IntentLogEvent, Output } from './types'
@@ -98,6 +99,22 @@ function randomBoard(random: () => number): TestBoard {
   }
 }
 
+function damagedBoard(random: () => number): TestBoard {
+  const input = randomBoard(random)
+  const ids = [...input.cards.map(({ id }) => id), 'missing']
+  const anyId = () => ids[Math.floor(random() * ids.length)]!
+  return {
+    cards: input.cards.map((item) => random() < 0.5 ? { ...item, groupId: anyId() } : item),
+    connections: input.connections.map((item) => ({
+      ...item,
+      id: random() < 0.2 ? 'connection-0' : item.id,
+      to: { cardId: anyId() },
+    })),
+    outputs: [...input.outputs, ...input.outputs.slice(0, 2).map((item) => ({ ...item, id: `${item.id}-again` })), output('missing')],
+    highlights: [...input.highlights, highlight('missing')],
+  }
+}
+
 describe('deleting a selection', () => {
   beforeEach(() => {
     show({})
@@ -192,25 +209,71 @@ describe('deleting a selection', () => {
     expect(state().highlights).toBe(highlights)
   })
 
-  it('records the same Board, change events and Playback as deleting one Card at a time', () => {
-    for (let seed = 1; seed <= 150; seed += 1) {
+  it.each([
+    ['ordinary', randomBoard],
+    ['damaged', damagedBoard],
+  ] as const)('matches deleting one Card at a time on %s Boards, also after undo and redo', (_kind, boardFor) => {
+    for (let seed = 1; seed <= 80; seed += 1) {
       const random = seededRandom(seed * 7_919)
-      const input = randomBoard(random)
-      const doomed = input.cards.map(({ id }) => id).filter(() => random() < 0.6).sort(() => random() - 0.5)
-      if (!doomed.length) continue
+      const input = boardFor(random)
+      const doomed = [...input.cards.map(({ id }) => id), 'gone', 'card-0']
+        .filter(() => random() < 0.6).sort(() => random() - 0.5)
       const doomedConnections = input.connections.map(({ id }) => id).filter(() => random() < 0.4)
+      const outcome = (run: () => void) => {
+        show(input)
+        useGraph.setState({ selectedCardIds: input.cards.map(({ id }) => id) })
+        run()
+        const deleted = board()
+        const { selectedCardIds, intentLog } = state()
+        const played = playback()
+        while (state().undoStack.length) state().undo()
+        const undone = board()
+        while (state().redoStack.length) state().redo()
+        return { deleted, selectedCardIds, events: intentLog.map(withoutStamp), played, undone, redone: board() }
+      }
 
-      show(input)
-      for (const id of doomed) state().deleteCard(id)
-      state().deleteConnections(doomedConnections)
-      const oneByOne = { board: board(), events: state().intentLog.map(withoutStamp), playback: playback() }
-
-      show(input)
-      state().deleteCardsAndConnections(doomed, doomedConnections)
-      const together = { board: board(), events: state().intentLog.map(withoutStamp), playback: playback() }
-
-      expect(together, `seed ${seed}`).toEqual(oneByOne)
+      expect(outcome(() => state().deleteCardsAndConnections(doomed, doomedConnections)), `seed ${seed}`)
+        .toEqual(outcome(() => deleteCardsOneByOne(doomed, doomedConnections)))
     }
+  })
+
+  it('keeps every result of deleting a single Card', () => {
+    for (let seed = 1; seed <= 80; seed += 1) {
+      const random = seededRandom(seed * 7_919)
+      const input = damagedBoard(random)
+      const { id } = input.cards[Math.floor(random() * input.cards.length)]!
+      const outcome = (run: () => void) => {
+        show(input)
+        useGraph.setState({ selection: { kind: 'card', id }, selectedCardIds: ['card-0', id], connectionEditorId: 'x' })
+        const updates = updatesDuring(run)
+        const { selection, selectedCardIds, connectionEditorId, undoStack, intentLog, lastBoardChange } = state()
+        const { commitId: _commitId, seq: _seq, ...change } = lastBoardChange!
+        return {
+          updates, board: board(), selection, selectedCardIds, connectionEditorId, change,
+          labels: undoStack.map((entry) => 'label' in entry && entry.label), events: intentLog.map(withoutStamp),
+        }
+      }
+      expect(outcome(() => state().deleteCard(id)), `seed ${seed}`)
+        .toEqual(outcome(() => deleteCardsOneByOne([id], [])))
+    }
+  })
+
+  it('names the undo step after what was deleted', () => {
+    const labelAfter = (ids: string[]) => {
+      show({ cards: [card('a'), card('b'), card('group', 'group')] })
+      state().deleteCardsAndConnections(ids, [])
+      return state().lastBoardChange?.label
+    }
+    expect(labelAfter(['a'])).toBe('Delete card')
+    expect(labelAfter(['group'])).toBe('Delete group')
+    expect(labelAfter(['group', 'a'])).toBe('Delete cards')
+  })
+
+  it('adds no undo step when the Card disappears while its follow-ups stop', () => {
+    show({ cards: [card('a', 'result')], outputs: [output('a')] })
+    registerFollowUpStreamStopper(() => useGraph.setState({ cards: [] }))
+    state().deleteCard('a')
+    expect(state().undoStack).toEqual([])
   })
 
   it('stops the follow-ups of every deleted answer and of no other', () => {
