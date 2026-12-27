@@ -174,6 +174,18 @@ describe('installed Profile host', () => {
     await outcome
   })
 
+  it('stops a slow Profile when the app was already quitting before the open began', async () => {
+    const quit = new AbortController()
+    quit.abort()
+    const { hostPromise, transport } = openAndQuitAfter(undefined, quit)
+    const outcome = expect(hostPromise).rejects.toBe(quit.signal.reason)
+
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    expect(transport.kills).toBe(1)
+    await outcome
+  })
+
   it('keeps a slow Profile opening while nobody quits', async () => {
     const { hostPromise, transport } = openAndQuitAfter(undefined)
 
@@ -236,11 +248,10 @@ const createIdentity = () => ({
   committedAt: '2026-07-23T00:00:00.000Z',
 })
 
-function openAndQuitAfter(quitAfterMs: number | undefined) {
+function openAndQuitAfter(quitAfterMs: number | undefined, quit = new AbortController()) {
   vi.useFakeTimers()
   const transport = new FakeProfileUtilityTransport()
   const onTerminalLoss = vi.fn()
-  const quit = new AbortController()
   const hostPromise = createInstalledProfileSessionFactory({
     installation: resolveProfileInstallation({ appData: path.resolve('synthetic-app-data') }),
     createTransport: () => transport,

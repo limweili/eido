@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,10 +10,12 @@ import type { ProfileSnapshot } from '../src/persistence/profileServiceContract'
 import { createProfileUtilityClient, type ProfileUtilityClientOptions } from './profileUtilityClient'
 import { createProductionProfileSeed, createProfileUtilityHost } from './profileUtilityHost'
 import { createProfileUtilityProgress, createProfileUtilityReady } from './profileUtilityProtocol'
+import type { SqliteProfileBlobStore } from './sqliteProfileBlobStore'
 import { validateRevisionHistory } from './sqliteProfileHistoryCheck'
 import { acquireSqliteProfileOwner } from './sqliteProfileOwnerCoordinator'
 import { readDocument, validatedLogicalDocument } from './sqliteProfileRecords'
-import { openSqliteRuntime } from './sqliteRuntime'
+import { createSqliteProfileRecoveryManager } from './sqliteProfileRecovery'
+import { openSqliteRuntime, type SqliteExclusiveRuntime, type SqliteRuntime } from './sqliteRuntime'
 
 const SECOND = 1_000
 const CARD_COUNT = 40
@@ -187,6 +189,35 @@ describe('steps reported while a Profile opens', () => {
     }
 
     expect(await stepsToCheckHistory(12) - await stepsToCheckHistory(0)).toBe(24)
+  })
+
+  it.each<[string, (runtime: SqliteRuntime) => unknown]>([
+    ['prepared statement', (runtime) => runtime.prepare('SELECT 1')],
+    ['executed statement', (runtime) => runtime.exec('SELECT 1')],
+    ['checkpoint', (runtime) => runtime.checkpointFull()],
+    ['integrity check', (runtime) => runtime.integrityCheck()],
+  ])('come with each %s', async (_name, operation) => {
+    const runtime = openSqliteRuntime(await savedProfile(createProductionProfileSeed(), 0))
+    try {
+      expect(await countSteps(() => operation(runtime))).toBe(1)
+    } finally {
+      runtime.close()
+    }
+  })
+
+  it('come before and after the startup copy, and with each block compared with an older copy', async () => {
+    const databasePath = await savedProfile(createProductionProfileSeed(), 0)
+    const recovery = createSqliteProfileRecoveryManager({
+      profileDatabasePath: databasePath,
+      sidecarRuntime: {} as SqliteExclusiveRuntime,
+      blobStore: {} as SqliteProfileBlobStore,
+    })
+    recovery.captureStartupSafetyCopy()
+    let copy: ReturnType<typeof recovery.captureStartupSafetyCopy>
+
+    expect(await countSteps(() => { copy = recovery.captureStartupSafetyCopy() })).toBe(2)
+    expect(await countSteps(() => { recovery.discardStartupSafetyCopy(copy!) }))
+      .toBeGreaterThanOrEqual(Math.ceil(statSync(databasePath).size / 65_536))
   })
 })
 
