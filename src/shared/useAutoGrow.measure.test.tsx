@@ -18,16 +18,17 @@ function contentHeight(el: HTMLTextAreaElement): number {
     Math.max(1, Math.ceil(text.length * layout.glyph / layout.width)) * line + padding)
 }
 
-function Box({ value, fixed = false, skipWhileFocused = false, placeholder = '', fontSize, tick = 0, boxKey = 'a' }: {
+function Box({ value, fixed = false, growWithinFixedHeight, skipWhileFocused = false, placeholder = '', fontSize, tick = 0, boxKey = 'a' }: {
   value: string
   fixed?: boolean
+  growWithinFixedHeight?: boolean
   skipWhileFocused?: boolean
   placeholder?: string
   fontSize?: string
   tick?: number
   boxKey?: string
 }) {
-  const ref = useAutoGrow(value, fixed, { skipWhileFocused })
+  const ref = useAutoGrow(value, fixed, { growWithinFixedHeight, skipWhileFocused })
   return <div data-tick={tick}>
     <textarea key={boxKey} ref={ref} value={value} placeholder={placeholder} style={{ fontSize }} onChange={() => {}} />
   </div>
@@ -115,6 +116,21 @@ describe('useAutoGrow measuring', () => {
     expect(box().style.height).toBe('60px')
   })
 
+  it('measures again when either option changes', () => {
+    const text = 'x'.repeat(60)
+    const view = render(<Box value={text} fixed />)
+    expect(box().style.height).toBe('')
+    view.rerender(<Box value={text} fixed growWithinFixedHeight />)
+    expect(box().style.height).toBe('60px')
+    view.rerender(<Box value="short" skipWhileFocused />)
+    act(() => box().focus())
+    view.rerender(<Box value={text} skipWhileFocused />)
+    view.rerender(<Box value="short" skipWhileFocused />)
+    expect(box().style.height).toBe('60px')
+    view.rerender(<Box value="short" />)
+    expect(box().style.height).toBe('20px')
+  })
+
   it('measures a replaced box, a new placeholder and a new font size', () => {
     const view = render(<Box value="" placeholder={'x'.repeat(60)} />)
     expect(box().style.height).toBe('60px')
@@ -132,6 +148,7 @@ describe('useAutoGrow measuring', () => {
 
   it.each([
     ['padding', 'padding-top: 10px; padding-bottom: 4px', '54px'],
+    ['bottom padding', 'padding-bottom: 10px', '50px'],
     ['minimum height', 'min-height: 70px', '70px'],
     ['line height', 'line-height: 30px', '60px'],
   ])('shrinks when a style rule for a short Card takes away its %s', (_name, rule, before) => {

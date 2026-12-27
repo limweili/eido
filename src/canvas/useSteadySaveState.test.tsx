@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { ReactFlowProvider } from '@xyflow/react'
-import { createRef } from 'react'
+import { createRef, useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TopBar } from '../App'
 import { useGraph } from '../graph/store'
@@ -63,6 +63,27 @@ describe('useSteadySaveState', () => {
     expect(label()).toBe('failed')
     set('saved')
     expect(label()).toBe('saved')
+  })
+
+  it('leaves no timer and no subscription behind when it unmounts', () => {
+    const view = render(<Label />)
+    set('saving')
+    set('saved')
+    expect(vi.getTimerCount()).toBe(1)
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    set('saving')
+    set('saved')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('shows a save that fails while the label is mounting', () => {
+    const Fails = () => {
+      useLayoutEffect(() => useGraph.setState({ saveState: 'failed' }), [])
+      return null
+    }
+    render(<><Label /><Fails /></>)
+    expect(label()).toBe('failed')
   })
 
   it.each([
