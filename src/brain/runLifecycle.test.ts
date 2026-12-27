@@ -123,6 +123,7 @@ describe('plainError', () => {
     ['unreachable', 'errCouldNotReach'],
     ['answer-cut-off', 'errAnswerCutOff'],
     ['connection-lost', 'errConnectionLost'],
+    ['answer-silent', 'errAnswerSilent'],
     ['http-402: Insufficient credits', 'errOutOfCredit'],
     ['http-429', 'errRateLimited'],
     ['http-429: Rate limited', 'errRateLimited'],
@@ -135,7 +136,7 @@ describe('plainError', () => {
   })
 
   it('mentions the key only when the key is the reason', () => {
-    const others = ['unreachable', 'answer-cut-off', 'connection-lost', 'http-429', 'http-500', 'http-404', 'other']
+    const others = ['unreachable', 'answer-cut-off', 'connection-lost', 'answer-silent', 'http-429', 'http-500', 'http-404', 'other']
     for (const code of others) {
       expect(words[plainError(new AiError(code)) as keyof typeof words]).not.toMatch(/key/i)
     }

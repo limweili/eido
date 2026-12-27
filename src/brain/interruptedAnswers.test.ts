@@ -9,7 +9,9 @@ import { runInlineAnswer, runInlineChain, runInlineDebate } from './askV3Runner'
 import { ensureCompactionSummaries } from './contextCompaction'
 import { runConversation } from './conversationRunner'
 import { runFollowUp } from './followUpRunner'
-import { AiError, bindCompletionAccess, streamCompletionWithAccess, type StreamOptions } from './openRouter'
+import {
+  AiError, bindCompletionAccess, SILENCE_LIMIT_MS, streamCompletionWithAccess, type StreamOptions,
+} from './openRouter'
 import { runCard, runGroupCompression } from './runEngine'
 import { plainError } from './runLifecycle'
 
@@ -187,6 +189,120 @@ describe('answers that are cut off', () => {
     expect(error).toBeInstanceOf(AiError)
     expect(execute).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a connection that goes silent', () => {
+  function openReply(signal?: AbortSignal) {
+    let source!: ReadableStreamDefaultController<Uint8Array>
+    const response = new Response(new ReadableStream<Uint8Array>({ start(controller) { source = controller } }))
+    const breakOn = (stop: AbortSignal) => stop.addEventListener('abort', () => source.error(stop.reason))
+    if (signal) breakOn(signal)
+    return { response, source, breakOn, send: (text: string) => source.enqueue(new TextEncoder().encode(text)) }
+  }
+
+  function openLine() {
+    const signals: AbortSignal[] = []
+    const { response, breakOn, source, send } = openReply()
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      signals.push(init.signal!)
+      breakOn(init.signal!)
+      return response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return { fetchMock, signals, source, send }
+  }
+
+  beforeEach(() => { vi.useFakeTimers() })
+
+  it('ends before the first reply at the limit, not earlier, and closes the request', async () => {
+    let signal!: AbortSignal
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      signal = init.signal!
+      signal.addEventListener('abort', () => reject(signal.reason))
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const settled = vi.fn()
+    const pending = failureOf(ask()).then((error) => { settled(); return error })
+    await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS - 1)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(plainError(await pending)).toBe('errAnswerSilent')
+    expect(signal.aborted).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ends a card that stops partway, keeps the text and closes the request', async () => {
+    useGraph.setState({ cards: [answerCard('ask')] })
+    const { fetchMock, send, signals } = openLine()
+    const pending = runInlineAnswer('ask', 'Q', model)
+    send(say('Half an '))
+    await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS)
+    expect(await pending).toBe('failed')
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({
+      text: 'Half an ', streaming: false, error: words.errAnswerSilent,
+    })
+    expect(signals[0].aborted).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['a keep-alive comment', ': OPENROUTER PROCESSING\n\n'],
+    ['part of a line', 'd'],
+  ])('counts %s as life for as long as it arrives', async (_name, sign) => {
+    const { send, signals, source } = openLine()
+    const pending = ask().catch((error: unknown) => error)
+    for (let round = 0; round < 6; round += 1) {
+      await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS - 1)
+      expect(signals[0].aborted).toBe(false)
+      send(sign)
+    }
+    await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS - 1)
+    expect(signals[0].aborted).toBe(false)
+    send('\n' + say('Whole answer', 'stop') + DONE)
+    source.close()
+    expect(await pending).toBe('Whole answer')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('starts the wait again when the reply headers arrive', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const { response, send, source } = openReply(init.signal!)
+      await new Promise((resolve) => setTimeout(resolve, SILENCE_LIMIT_MS - 1))
+      setTimeout(() => { send(say('Whole answer', 'stop')); source.close() }, SILENCE_LIMIT_MS - 1)
+      return response
+    }))
+    const pending = ask().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(2 * SILENCE_LIMIT_MS)
+    expect(await pending).toBe('Whole answer')
+  })
+
+  it('accepts an answer that had ended before the silence', async () => {
+    const { send } = openLine()
+    const pending = ask()
+    send(say('Whole answer', 'stop'))
+    await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS)
+    await expect(pending).resolves.toBe('Whole answer')
+  })
+
+  it('stops at once when the user cancels, with no timer or listener left', async () => {
+    const { send, signals } = openLine()
+    const controller = new AbortController()
+    const removed = vi.spyOn(controller.signal, 'removeEventListener')
+    const pending = failureOf(ask({ signal: controller.signal }))
+    send(say('Half an '))
+    await vi.advanceTimersByTimeAsync(5)
+    controller.abort()
+    expect(signals[0].aborted).toBe(true)
+    expect(await pending).toBe(controller.signal.reason)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(removed).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
+
+  it('waits at least ten minutes and names the same time', () => {
+    expect(SILENCE_LIMIT_MS).toBeGreaterThanOrEqual(10 * 60_000)
+    expect(words.errAnswerSilent).toContain(`${SILENCE_LIMIT_MS / 60_000} minutes`)
   })
 })
 

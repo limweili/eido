@@ -341,12 +341,56 @@ type StreamedTurn = {
   usage: { promptTokens: number; completionTokens: number; cachedTokens: number } | null
 }
 
+export const SILENCE_LIMIT_MS = 10 * 60_000
+
+function watchForSilence(signal?: AbortSignal) {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let silent = false
+  const onAbort = () => controller.abort(signal?.reason)
+  const heard = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      silent = true
+      controller.abort()
+    }, SILENCE_LIMIT_MS)
+  }
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
+  heard()
+  return {
+    signal: controller.signal,
+    heard,
+    isSilent: () => silent,
+    stop: () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
 async function streamOneRequest(
   body: Record<string, unknown>,
   options: Pick<StreamOptions, 'model' | 'signal' | 'onChunk'>,
   accessGrant: AiAccessGrant,
   serverToolReader: ReturnType<typeof toolActivityReader> | null,
   briefIncluded = false,
+): Promise<StreamedTurn> {
+  const silence = watchForSilence(options.signal)
+  try {
+    return await readOneRequest(body, options, accessGrant, serverToolReader, briefIncluded, silence)
+  } finally {
+    silence.stop()
+  }
+}
+
+async function readOneRequest(
+  body: Record<string, unknown>,
+  options: Pick<StreamOptions, 'model' | 'signal' | 'onChunk'>,
+  accessGrant: AiAccessGrant,
+  serverToolReader: ReturnType<typeof toolActivityReader> | null,
+  briefIncluded: boolean,
+  silence: ReturnType<typeof watchForSilence>,
 ): Promise<StreamedTurn> {
   wireRecordProviderRequest(ENDPOINT, body.tools, briefIncluded)
   let res: Response
@@ -359,11 +403,13 @@ async function streamOneRequest(
         'HTTP-Referer': 'http://localhost',
         'X-Title': 'Eido',
       },
-      options.signal,
+      silence.signal,
     )
+    silence.heard()
   } catch {
-    wireRecordFailure(ENDPOINT, 0, 'unreachable')
-    throw new AiError(options.signal?.aborted ? 'canceled' : 'unreachable')
+    const reason = silence.isSilent() ? 'answer-silent' : 'unreachable'
+    wireRecordFailure(ENDPOINT, 0, reason)
+    throw new AiError(options.signal?.aborted ? 'canceled' : reason)
   }
 
   if (!res.ok || !res.body) {
@@ -468,10 +514,11 @@ async function streamOneRequest(
     let part: ReadableStreamReadResult<Uint8Array>
     try {
       part = await reader.read()
+      silence.heard()
     } catch (error) {
       if (options.signal?.aborted) throw error
       if (ended) break
-      return stopFor('connection-lost')
+      return stopFor(silence.isSilent() ? 'answer-silent' : 'connection-lost')
     }
     buffer += part.done ? decoder.decode() : decoder.decode(part.value, { stream: true })
     const lines = buffer.split('\n')

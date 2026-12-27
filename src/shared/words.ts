@@ -671,6 +671,7 @@ export const words = {
   errProviderTrouble: 'The AI service had a problem. Try again later, or choose another model.',
   errAnswerCutOff: 'The AI service stopped before it finished, so this text is incomplete. Try again.',
   errConnectionLost: 'The connection was lost before the AI finished, so this text is incomplete. Try again.',
+  errAnswerSilent: 'Nothing arrived from the AI for 10 minutes, so Eido stopped waiting. Any text here is incomplete. Try again.',
   errHarnessBusy: 'This conversation is already running. Wait for it to finish, or stop it and try again.',
   errHarnessAttachments: 'The CLI accepts up to 32 files, 12 MiB each and 24 MiB total after encoding. Try fewer or smaller files.',
   errUnknownSkill: 'This command is unavailable. Choose an installed skill from the slash menu.',

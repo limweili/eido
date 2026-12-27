@@ -50,6 +50,7 @@ const ERROR_WORDS: Readonly<Record<string, string>> = {
   'key-blocked': 'errRequestBlocked',
   'answer-cut-off': 'errAnswerCutOff',
   'connection-lost': 'errConnectionLost',
+  'answer-silent': 'errAnswerSilent',
   unreachable: 'errCouldNotReach',
   'harness-unavailable': 'errHarnessUnavailable',
   'harness-paused': 'errHarnessPaused',
