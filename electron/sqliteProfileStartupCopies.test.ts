@@ -30,6 +30,7 @@ import { openSqliteRuntime, withSqliteRuntime } from './sqliteRuntime'
 const roots: string[] = []
 const owners: SqliteProfileOwnerCoordinator[] = []
 const lockedFolders = vi.hoisted(() => new Set<string>())
+const unreadableFolders = vi.hoisted(() => new Set<string>())
 
 vi.mock('./windowsFsRetry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./windowsFsRetry')>()
@@ -42,8 +43,20 @@ vi.mock('./windowsFsRetry', async (importOriginal) => {
   }
 })
 
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    readdirSync: (...[target, options]: Parameters<typeof actual.readdirSync>) => {
+      if (unreadableFolders.has(path.basename(String(target)))) throw new Error('synthetic unreadable folder')
+      return actual.readdirSync(target, options)
+    },
+  }
+})
+
 afterEach(async () => {
   lockedFolders.clear()
+  unreadableFolders.clear()
   await Promise.allSettled(owners.splice(0).map((owner) => owner.close()))
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -175,6 +188,31 @@ describe('startup copies left by an interrupted open', () => {
 
     expect(await owner.status()).toMatchObject({ ok: true, value: { revision: 0 } })
     expect(startupCopies(databasePath)).toEqual([left])
+  })
+
+  it('do not stop the open when their list cannot be read', async () => {
+    const databasePath = await closedProfile()
+    const left = interruptOpen(databasePath)
+    unreadableFolders.add('quarantine')
+
+    const owner = open(databasePath)
+    unreadableFolders.clear()
+
+    expect(await owner.status()).toMatchObject({ ok: true, value: { revision: 0 } })
+    expect(startupCopies(databasePath)).toEqual([left])
+  })
+
+  it('are still removed when others cannot be compared or removed', async () => {
+    const databasePath = await closedProfile()
+    for (let count = 0; count < 4; count += 1) interruptOpen(databasePath)
+    const [locked, unreadable] = readdirSync(quarantine(databasePath))
+    lockedFolders.add(locked!)
+    rmSync(copyFile(databasePath, unreadable!))
+    mkdirSync(copyFile(databasePath, unreadable!))
+
+    open(databasePath)
+
+    expect(startupCopies(databasePath)).toEqual([locked, unreadable].sort())
   })
 })
 

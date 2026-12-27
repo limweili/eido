@@ -1242,22 +1242,22 @@ SELECT candidate_id, kept_at FROM profile_recovery_kept_copies
       for (const name of readdirSync(quarantineRoot)) {
         const directory = path.join(quarantineRoot, name)
         if (!name.startsWith('startup-') || directory === verifiedCopy) continue
-        if (addsNothingToCopy(directory, verifiedCopy)) rmSync(directory, { recursive: true })
+        removeCopyThatAddsNothing(directory, verifiedCopy)
       }
     } catch {
     }
   }
 
-  function addsNothingToCopy(directory: string, verifiedCopy: string): boolean {
+  function removeCopyThatAddsNothing(directory: string, verifiedCopy: string): void {
     try {
       requireDirectory(directory)
-      return readdirSync(directory).every((name) => {
+      const addsNothing = readdirSync(directory).every((name) => {
         requireSingleLinkRegularFile(path.join(directory, name))
         return name === `${path.basename(profileDatabasePath)}-shm`
           || addsNothingToFile(path.join(directory, name), path.join(verifiedCopy, name))
       })
+      if (addsNothing) rmSync(directory, { recursive: true })
     } catch {
-      return false
     }
   }
 
