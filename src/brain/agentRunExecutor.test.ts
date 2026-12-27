@@ -159,6 +159,32 @@ describe('an answer that is cut off during an Agent Run', () => {
     expect(askStream).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['an older whole version', false], ['a kept partial version', true],
+  ])('reports a failure without text as a failed run and stays on %s', async (_name, partial) => {
+    useGraph.setState({ cards: [card('first', 'askAi', 'Answer simply.')] })
+    await runCard('first', { stream: whole })
+    await runCard('first', { stream: partial ? cutOff('connection-lost') : whole })
+    const output = useGraph.getState().outputs[0]!
+    const picked = output.versions[partial ? 1 : 0]!
+    useGraph.getState().chooseVersion(output.id, picked.id)
+    if (partial) useGraph.getState().setVersionAccepted(output.id, picked.id)
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards.map((entry) => entry.id === 'first' ? card('first', 'askAi', 'Answer again.') : entry),
+        card('target', 'askAi', 'Build on it.'),
+      ],
+      connections: [...state.connections, feed('result-target', output.resultCardId, 'target')],
+    }))
+    for (const stream of [async () => { throw new AiError('http-429') }, cutOff('answer-cut-off')]) {
+      const askStream = vi.fn(stream)
+      const outcome = await executor({ askStream }).execute(admittedRequest('target'))
+      expect(outcome).toMatchObject({ status: 'failed', failure: 'execution-failed' })
+      expect(askStream).toHaveBeenCalledOnce()
+      expect(useGraph.getState().outputs[0]!.chosenVersionId).toBe(picked.id)
+    }
+  })
+
   it.each([false, true])('reports a cut-off second variation as a failed run (earlier version: %s)', async (earlier) => {
     useGraph.setState({ cards: [card('target', 'askAi', 'Answer simply.')] })
     if (earlier) await runCard('target', { stream: whole })

@@ -19,7 +19,7 @@ import {
   type BoardCommitState,
 } from '../commitFunnel'
 import type { SettleRunOptions, RunTerminalStatus, SetGraph, GetGraph } from './types'
-import { pendingBackgroundVersionChunks } from './sharedState'
+import { pendingBackgroundVersionChunks, versionChosenBeforeRun } from './sharedState'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -145,9 +145,14 @@ export function createRunSettlement(
 
   const settleFailedVersion = (
     outputs: Output[],
-    versionId: string | undefined,
+    run: RunRecord,
     keptText: string | undefined,
   ): void => {
+    const versionId = run.producedVersionId
+    const chosenBefore = versionChosenBeforeRun.get(run.id)
+    for (const [laterRunId, chosenId] of versionChosenBeforeRun) {
+      if (chosenId === versionId && chosenBefore) versionChosenBeforeRun.set(laterRunId, chosenBefore)
+    }
     for (const output of outputs) {
       const failed = output.versions.find((version) => version.id === versionId)
       if (!failed) continue
@@ -159,7 +164,7 @@ export function createRunSettlement(
         output.versions = output.versions.filter((version) => version.id !== versionId)
       }
       if (output.chosenVersionId !== versionId) continue
-      const fallback = versionAfterFailure(output.versions)
+      const fallback = versionAfterFailure(output, chosenBefore)
       if (fallback === undefined) delete output.chosenVersionId
       else output.chosenVersionId = fallback.id
     }
@@ -311,7 +316,7 @@ export function createRunSettlement(
         version.text = opts.finalText!
       })
     } else if (status === 'failed' && run.kind !== 'conversation') {
-      settleFailedVersion(board.outputs, run.producedVersionId, opts?.keptText)
+      settleFailedVersion(board.outputs, run, opts?.keptText)
       if (emptyOutputIds.size > 0) {
         board.outputs = board.outputs.filter((o) => !emptyOutputIds.has(o.id))
         board.cards = board.cards.filter((c) => !emptyResultCardIds.has(c.id))
@@ -427,7 +432,7 @@ export function createRunSettlement(
                 version.text = opts.finalText!
               })
             } else if (status === 'failed' && run.kind !== 'conversation') {
-              settleFailedVersion(draft.outputs, run.producedVersionId, opts?.keptText)
+              settleFailedVersion(draft.outputs, run, opts?.keptText)
               if (emptyOutputIds.size > 0) {
                 draft.outputs = draft.outputs.filter((o) => !emptyOutputIds.has(o.id))
                 draft.cards = draft.cards.filter((c) => !emptyResultCardIds.has(c.id))
@@ -613,7 +618,11 @@ export function createRunSettlement(
   }
 
   return {
-    settleRun,
+    settleRun: (...args: Parameters<typeof settleRun>): Promise<void> => {
+      const settled = settleRun(...args)
+      void settled.then(() => { versionChosenBeforeRun.delete(args[0]) }, () => {})
+      return settled
+    },
   }
 }
 

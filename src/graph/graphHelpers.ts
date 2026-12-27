@@ -168,15 +168,18 @@ export function isCutOffVersion(version: OutputVersion | undefined): boolean {
   return Boolean(version?.provisional && version.provisionalReason === 'failed' && !version.transcript)
 }
 
-export function versionAfterFailure(versions: readonly OutputVersion[]): OutputVersion | undefined {
-  const whole = versions.filter((version) => !isCutOffVersion(version))
-  return whole[whole.length - 1] ?? versions[versions.length - 1]
-}
-
 export function isWithheldVersion(output: Output | undefined, version: OutputVersion | undefined): boolean {
   if (!output || !version || !isCutOffVersion(version) || version.accepted) return false
   const chosenByUser = version.id === chosenVersion(output)?.id && !output.versions.every(isCutOffVersion)
   return !chosenByUser
+}
+
+export function versionAfterFailure(output: Output, chosenBeforeId: string | undefined): OutputVersion | undefined {
+  const { versions } = output
+  const before = versions.find((version) => version.id === chosenBeforeId)
+  if (before && !isWithheldVersion({ ...output, chosenVersionId: before.id }, before)) return before
+  const whole = versions.filter((version) => !isCutOffVersion(version))
+  return whole[whole.length - 1] ?? versions[versions.length - 1]
 }
 
 export function cardText(card: Card): string {

@@ -16,6 +16,7 @@ import type { SettingsEnvelope } from '../persistence/settingsEnvelope'
 import { foreignBoardAiSettings } from './boardAiSettings'
 import { newId } from '../shared/ids'
 import { isProfileReviewExecution } from '../shared/profileReviewPolicy'
+import { chosenVersion } from './graphHelpers'
 import { migrateLegacyHighlights } from './highlights'
 import { makeSavedBoard, type StorageStatus } from './save'
 import { graphIndexForBoard, type BoardGraphIndex } from './graphIndex'
@@ -74,6 +75,7 @@ import {
   sessionModOrigins,
   stagedModOrigins,
   shared,
+  versionChosenBeforeRun,
 } from './store/sharedState'
 import {
   loadSettings,
@@ -749,6 +751,8 @@ export const useGraph = create<GraphState>((set, get) => {
       events,
       run.triggeredBy?.kind === 'agent' ? 'external' : 'user',
     )
+    const chosenBefore = chosenVersion(existingOutput)
+    if (chosenBefore) versionChosenBeforeRun.set(runId, chosenBefore.id)
 
     return {
       runId,

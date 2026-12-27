@@ -12142,7 +12142,9 @@ describe('installed Profile store wiring', () => {
     expect(bgProjectedNonGhost.some((c) => c.kind === 'result')).toBe(false)
   })
 
-  it('keeps the text of a Result that is cut off after the user opened another Board', async () => {
+  it.each([
+    ['answer-cut-off', 'errAnswerCutOff', true], ['http-429', 'errRateLimited', false],
+  ])('keeps the chosen version of a Result that fails with %s after the user opened another Board', async (reason, message, keepsText) => {
     const base = structuredClone(createCompleteProfileFixture().snapshot)
     const away: IdeaSummary = { ...IDEA, id: 'idea-away', name: 'Away' }
     const ask: Card = { id: 'ask-cut', kind: 'askAi', position: { x: 0, y: 0 }, blocks: [{ id: 'ask-cut-text', text: 'Question' }] }
@@ -12174,7 +12176,11 @@ describe('installed Profile store wiring', () => {
     await useGraph.getState().hydrate()
     useGraph.setState((state) => ({ settings: { ...state.settings, apiKey: 'sk-synthetic', model: 'synthetic/model' } }))
 
-    await runCard(ask.id, { stream: async (_prompt, options) => { options.onChunk('Whole answer'); return 'Whole answer' } })
+    for (const text of ['Whole answer', 'Newer answer']) {
+      await runCard(ask.id, { stream: async (_prompt, options) => { options.onChunk(text); return text } })
+    }
+    const before = useGraph.getState().outputs[0]!
+    useGraph.getState().chooseVersion(before.id, before.versions[0]!.id)
     let breakOff!: () => void
     let started!: () => void
     const streaming = new Promise<void>((resolve) => { started = resolve })
@@ -12182,21 +12188,22 @@ describe('installed Profile store wiring', () => {
       options.onChunk('Half an ')
       await new Promise<void>((resolve) => { breakOff = resolve; started() })
       options.onChunk('answer')
-      throw new AiError('answer-cut-off')
+      throw new AiError(reason)
     } })
     await streaming
     await useGraph.getState().loadIdea(away.id)
     breakOff()
-    expect(await pending).toMatchObject({ ok: false, reason: 'failed', message: 'errAnswerCutOff' })
+    expect(await pending).toMatchObject({ ok: false, reason: 'failed', message })
     await useGraph.getState().flushBackgroundIdeaWrites(IDEA.id)
 
     const output = saved.boards[IDEA.id]!.outputs[0]!
     expect(output.versions).toMatchObject([
       { text: 'Whole answer' },
-      { text: 'Half an answer', provisional: true, provisionalReason: 'failed' },
+      { text: 'Newer answer' },
+      ...(keepsText ? [{ text: 'Half an answer', provisional: true, provisionalReason: 'failed' }] : []),
     ])
     expect(output.chosenVersionId).toBe(output.versions[0]!.id)
-    expect(saved.boards[IDEA.id]!.runs.map((run) => run.status)).toEqual(['done', 'failed'])
+    expect(saved.boards[IDEA.id]!.runs.map((run) => run.status)).toEqual(['done', 'done', 'failed'])
   })
 
   it('preserves exact append-only Intent prefix under real mergeGuiProfileProjection across concurrent edits, checkpoints, and competing follow-up turns', async () => {
