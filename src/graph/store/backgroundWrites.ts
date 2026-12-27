@@ -1,7 +1,6 @@
 import { currentStorageStatus, saveIdeaBoard, updateExistingIdeaBoard } from '../save'
-import type { Output, OutputVersion, RunRecord } from '../types'
+import type { Output, OutputVersion, RunRecord, SavedBoard } from '../types'
 import { readDraftArray, type BoardCommitState } from '../commitFunnel'
-import { editingOnly, type BackgroundBoardMutation } from '../backgroundBoardMutation'
 import type { SetGraph, GetGraph } from './types'
 import {
   boardOperationLocks,
@@ -159,7 +158,7 @@ export function createBackgroundWrites(
   const runBackgroundBoardWriteUnlocked = async (
     targetIdeaId: string,
     mutateLive: (holdingIdeaLock?: boolean) => void | Promise<void>,
-    mutateSaved: BackgroundBoardMutation,
+    mutateSaved: (board: SavedBoard) => SavedBoard | null,
     propagateError = false,
     requirePersisted = false,
     isAlreadySatisfied?: () => boolean,
@@ -210,7 +209,7 @@ export function createBackgroundWrites(
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const result = await profilePersistence.updateIdeaBoard(
           targetIdeaId,
-          mutateSaved,
+          (board) => mutateSaved(board),
           (idea) => {
             onStaged?.()
             reconcileIdeaUpdatedAt(idea.id, idea.updatedAt)
@@ -252,7 +251,7 @@ export function createBackgroundWrites(
     }
     const updatedIdea = await updateExistingIdeaBoard(
       targetIdeaId,
-      mutateSaved,
+      (board) => mutateSaved(board),
     )
     if (!updatedIdea) {
       if (requirePersisted && !isAlreadySatisfied?.()) {
@@ -266,7 +265,7 @@ export function createBackgroundWrites(
   const enqueueBackgroundBoardWrite = (
     targetIdeaId: string,
     mutateLive: (holdingIdeaLock?: boolean) => void | Promise<void>,
-    mutateSaved: BackgroundBoardMutation,
+    mutateSaved: (board: SavedBoard) => SavedBoard | null,
     propagateError = false,
     requirePersisted = false,
     isAlreadySatisfied?: () => boolean,
@@ -429,8 +428,9 @@ export function createBackgroundWrites(
   }
 
   const applyVersionChunkBatchToSaved = (
+    board: SavedBoard,
     batch: Map<string, string>,
-  ): BackgroundBoardMutation => editingOnly(['outputs'], (board) => {
+  ): SavedBoard | null => {
     let changed = false
     for (const [versionId, text] of batch) {
       if (!text || !isVersionWritableByActiveRun(board.runs, versionId)) continue
@@ -442,7 +442,7 @@ export function createBackgroundWrites(
     if (!changed) return null
     board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
     return board
-  })
+  }
 
   const flushBufferedBackgroundChunksForIdea = (ideaId: string): Promise<boolean> => {
     if (!pendingBackgroundVersionChunks.has(ideaId)) return Promise.resolve(true)
@@ -460,7 +460,7 @@ export function createBackgroundWrites(
               requeueBufferedVersionChunks(ideaId, batch)
             }
           },
-          applyVersionChunkBatchToSaved(batch),
+          (board) => applyVersionChunkBatchToSaved(board, batch),
           false,
           false,
           undefined,
@@ -497,7 +497,7 @@ export function createBackgroundWrites(
   const mutateTargetIdeaBoard = (
     targetIdeaId: string | null | undefined,
     mutateLive: (holdingIdeaLock?: boolean) => void | Promise<void>,
-    mutateSaved: BackgroundBoardMutation,
+    mutateSaved: (board: SavedBoard) => SavedBoard | null,
     propagateError = false,
     requirePersisted = false,
     deferOnReplacement = false,

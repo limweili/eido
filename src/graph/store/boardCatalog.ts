@@ -205,7 +205,7 @@ export function createBoardCatalogActions(
                           requeueBufferedVersionChunks(id, batch)
                         }
                       },
-                      applyVersionChunkBatchToSaved(batch),
+                      (board) => applyVersionChunkBatchToSaved(board, batch),
                       false,
                       false,
                     )
@@ -285,7 +285,7 @@ export function createBoardCatalogActions(
                     requeueBufferedVersionChunks(id, batch)
                   }
                 },
-                applyVersionChunkBatchToSaved(batch),
+                (board) => applyVersionChunkBatchToSaved(board, batch),
                 false,
                 false,
               )

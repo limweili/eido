@@ -1,7 +1,6 @@
 import { newId } from '../../shared/ids'
 import { currentStorageStatus, makeSavedBoard, saveIdeaBoard } from '../save'
-import type { IntentLogEvent, IntentLogEventDraft } from '../types'
-import type { BackgroundBoardMutation } from '../backgroundBoardMutation'
+import type { IntentLogEvent, IntentLogEventDraft, SavedBoard } from '../types'
 import { captureCommitPatches, type BoardCommitState, type CommitResult } from '../commitFunnel'
 import type { ProfileRendererCommitState } from '../profileRendererPersistence'
 import type { SetGraph, GetGraph, GraphCore } from './types'
@@ -46,7 +45,7 @@ export function createDurableCommits(
         context: { flushFailed: boolean },
       ) => Promise<boolean | void> | boolean | void
       reconcileBackground?: {
-        mutateSaved: BackgroundBoardMutation
+        mutateSaved: (board: SavedBoard) => SavedBoard | null
         isAlreadySatisfied: () => boolean
       }
       holdingIdeaLock?: boolean

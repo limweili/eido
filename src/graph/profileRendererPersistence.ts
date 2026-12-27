@@ -47,7 +47,7 @@ import {
 import type { IdeaSummary, SavedBoard } from './types'
 import { newId } from '../shared/ids'
 import { mergeLiveProfileAuthority } from './profileLiveAuthorityMerge'
-import { copyForBackgroundMutation, type BackgroundBoardMutation } from './backgroundBoardMutation'
+import { editClosedBoard, onlyRunProgressChanged } from './closedBoardEdit'
 
 export type ProfileRendererEnvironment = Readonly<Record<string, unknown>> & Readonly<{
   eidoDesktop?: unknown
@@ -160,7 +160,7 @@ export type ProfileRendererPersistence = Readonly<{
   getCachedBoards(): Readonly<Record<string, SavedBoard>>
   updateIdeaBoard?(
     ideaId: string,
-    mutate: BackgroundBoardMutation,
+    mutate: (board: SavedBoard) => SavedBoard | null,
     onStaged?: (idea: IdeaSummary) => void,
   ): Promise<IdeaSummary | 'active' | null>
   loadIdea(id: string): Promise<ProfileRendererHydration | null>
@@ -585,29 +585,31 @@ function buildGuiBoardDelta(base: SavedBoard, next: SavedBoard): GuiBoardDelta |
   }
 }
 
-function canSendBoardDelta(base: SavedBoard | undefined, preferred: boolean): base is SavedBoard {
-  return base !== undefined && (
-    preferred
-    || base.cards.length >= BOARD_DELTA_THRESHOLD
-    || (base.intentLog?.length ?? 0) >= BOARD_DELTA_THRESHOLD
-  )
+function captureChangedParts(base: SavedBoard, edited: SavedBoard): SavedBoard {
+  return Object.freeze(Object.fromEntries(Object.entries(edited).map(([part, value]) => [
+    part,
+    value === base[part as keyof SavedBoard]
+      ? value
+      : captureProfileGuiInertJson(value, `$profileBackgroundBoard.${part}`),
+  ]))) as unknown as SavedBoard
 }
 
-function captureEditedBoard(base: SavedBoard, edited: SavedBoard): SavedBoard {
-  const baseParts = base as unknown as Readonly<Record<string, unknown>>
-  const captured = Object.fromEntries(Object.entries(edited).map(([part, value]) => {
-    const previous = baseParts[part]
-    const path = `$profileBackgroundBoard.${part}`
-    if (value === previous) return [part, value]
-    if (!Array.isArray(value) || !Array.isArray(previous)) {
-      return [part, captureProfileGuiInertJson(value, path)]
-    }
-    const unchanged = new Set<unknown>(previous)
-    return [part, Object.freeze(value.map((item: unknown, index) => (
-      unchanged.has(item) ? item : captureProfileGuiInertJson(item, `${path}[${index}]`)
-    )))]
-  }))
-  return Object.freeze(captured) as unknown as SavedBoard
+function withWholeClosedBoards(
+  projection: RendererProfileProjection,
+  boards: Readonly<Record<string, SavedBoard>>,
+): RendererProfileProjection | null {
+  const { boardDeltas = {}, ...rest } = projection
+  const { [projection.activeIdeaId]: openBoardDelta, ...closedBoardDeltas } = boardDeltas
+  const closedIdeaIds = Object.keys(closedBoardDeltas)
+  if (closedIdeaIds.length === 0) return null
+  return captureProfileGuiInertJson({
+    ...rest,
+    boardReplacements: {
+      ...rest.boardReplacements,
+      ...Object.fromEntries(closedIdeaIds.map((ideaId) => [ideaId, boards[ideaId]!])),
+    },
+    ...(openBoardDelta ? { boardDeltas: { [projection.activeIdeaId]: openBoardDelta } } : {}),
+  } satisfies RendererProfileProjection, '$rendererProfileProjection')
 }
 
 function sameLiveBoardContent(left: SavedBoard, right: SavedBoard): boolean {
@@ -708,7 +710,6 @@ export function createProfileRendererPersistence(
   }> | undefined
   let stateVersion = 0
   const stateWaiters = new Set<() => void>()
-  const dirtyBackgroundBoards = new Map<string, number>()
   let lifecycleExclusive = false
   let liveAuthoritativeMutation = false
   let liveAuthoritativeProgressCapture = false
@@ -835,9 +836,14 @@ export function createProfileRendererPersistence(
   const settleCommit = async (
     generation: number,
     submittedProjection: RendererProfileProjection,
+    submittedBoards: Readonly<Record<string, SavedBoard>>,
   ) => {
     try {
-      const submitted = await bridge.commitGuiProjection(submittedProjection)
+      let submitted = await bridge.commitGuiProjection(submittedProjection)
+      if (!submitted.ok && submitted.code === 'invalid') {
+        const wholeProjection = withWholeClosedBoards(submittedProjection, submittedBoards)
+        if (wholeProjection) submitted = await bridge.commitGuiProjection(wholeProjection)
+      }
       if (!submitted.ok) {
         throw new ProfileRendererPersistenceError('Profile projection commit failed', submitted)
       }
@@ -879,9 +885,6 @@ export function createProfileRendererPersistence(
       for (const recordedGen of generationSaveMeta.keys()) {
         if (recordedGen <= generation) generationSaveMeta.delete(recordedGen)
       }
-      for (const [bgIdeaId, dirtyGeneration] of dirtyBackgroundBoards) {
-        if (dirtyGeneration <= generation) dirtyBackgroundBoards.delete(bgIdeaId)
-      }
       if (generation === latestGeneration) emit('saved', receiptMeta)
     } catch (error) {
       enterTerminal(error, 'Profile projection outcome is uncertain')
@@ -919,7 +922,7 @@ export function createProfileRendererPersistence(
       originLatestGeneration.set(originId, generation)
       originIntroducedGeneration.delete(originId)
     }
-    const task = settleCommit(generation, submittedProjection)
+    const task = settleCommit(generation, submittedProjection, submittedBoards)
       .finally(() => {
         activeCommit = undefined
         if (!terminalError && queuedCommit) {
@@ -947,6 +950,14 @@ export function createProfileRendererPersistence(
       }
     }
     return best ?? now()
+  }
+
+  function boardDeltaIfWorthwhile(base: SavedBoard | undefined, next: SavedBoard): GuiBoardDelta | null {
+    return base !== undefined && (
+      preferBoardDeltas
+      || base.cards.length >= BOARD_DELTA_THRESHOLD
+      || (base.intentLog?.length ?? 0) >= BOARD_DELTA_THRESHOLD
+    ) ? buildGuiBoardDelta(base, next) : null
   }
 
   function mergePendingProjection(
@@ -1040,25 +1051,6 @@ export function createProfileRendererPersistence(
     if (terminalError) throw terminalError
   }
 
-  function addDirtyBackgroundBoards(
-    boards: Readonly<Record<string, SavedBoard>>,
-    deltaBaseBoards: Readonly<Record<string, SavedBoard>> | undefined,
-    alreadyStagedIdeaId: string | undefined,
-    boardReplacements: Record<string, SavedBoard>,
-    boardDeltas: Record<string, GuiBoardDelta>,
-  ): void {
-    for (const ideaId of dirtyBackgroundBoards.keys()) {
-      const board = boards[ideaId]
-      if (!board || ideaId === alreadyStagedIdeaId) continue
-      const base = deltaBaseBoards?.[ideaId]
-      const deltaAllowed = canSendBoardDelta(base, preferBoardDeltas)
-      if (deltaAllowed && base === board) continue
-      const delta = deltaAllowed ? buildGuiBoardDelta(base, board) : null
-      if (delta) boardDeltas[ideaId] = delta
-      else boardReplacements[ideaId] = board
-    }
-  }
-
   function prepareCommit(
     state: ProfileRendererCommitState,
     baseProjection: RendererProfileProjection,
@@ -1149,22 +1141,14 @@ export function createProfileRendererPersistence(
       ? Object.fromEntries(Object.entries(baseProjection.boardReplacements)
           .filter(([ideaId]) => ideaIds.has(ideaId))) as Record<string, SavedBoard>
       : {}
-    const boardDeltas: Record<string, GuiBoardDelta> = {}
-    const deltaBaseBoards = retainBaseBoardReplacements ? undefined : prepareOptions.deltaBaseBoards
-    addDirtyBackgroundBoards(
-      boards,
-      deltaBaseBoards,
-      prepareOptions.metadataOnly ? undefined : captured.activeIdeaId,
-      boardReplacements,
-      boardDeltas,
-    )
+    let boardDeltas: Record<string, GuiBoardDelta> | undefined
     if (!prepareOptions.metadataOnly) {
-      const deltaBase = deltaBaseBoards?.[captured.activeIdeaId]
-      const delta = canSendBoardDelta(deltaBase, preferBoardDeltas)
-        ? buildGuiBoardDelta(deltaBase, activeBoard)
-        : null
+      const deltaBase = !retainBaseBoardReplacements
+        ? prepareOptions.deltaBaseBoards?.[captured.activeIdeaId]
+        : undefined
+      const delta = boardDeltaIfWorthwhile(deltaBase, activeBoard)
       if (delta !== null) {
-        boardDeltas[captured.activeIdeaId] = delta
+        boardDeltas = { [captured.activeIdeaId]: delta }
       } else {
         boardReplacements[captured.activeIdeaId] = activeBoard
       }
@@ -1199,7 +1183,7 @@ export function createProfileRendererPersistence(
         activeIdeaId: captured.activeIdeaId,
         ideas: normalizedIdeas,
         boardReplacements,
-        ...(Object.keys(boardDeltas).length > 0 ? { boardDeltas } : {}),
+        ...(boardDeltas ? { boardDeltas } : {}),
         userModTemplates,
         newModOrigins: mergedOrigins,
       } satisfies RendererProfileProjection, '$rendererProfileProjection'),
@@ -2256,7 +2240,7 @@ export function createProfileRendererPersistence(
         if (!existingBoard || !existingIdea) {
           return null
         }
-        const mutated = mutate(copyForBackgroundMutation(existingBoard, mutate))
+        const mutated = editClosedBoard(existingBoard, mutate)
         if (!mutated) return null
         const monotonicUpdatedAt = maxCanonicalIsoTimestamp(
           existingBoard.updatedAt,
@@ -2264,10 +2248,7 @@ export function createProfileRendererPersistence(
           mutated.updatedAt,
           now(),
         )
-        const editedBoard = { ...mutated, updatedAt: monotonicUpdatedAt }
-        const nextBoard = mutate.editsInPlace
-          ? captureEditedBoard(existingBoard, editedBoard)
-          : captureProfileGuiInertJson(editedBoard, '$profileBackgroundBoard')
+        const nextBoard = captureChangedParts(existingBoard, { ...mutated, updatedAt: monotonicUpdatedAt })
         const nextBoards: Readonly<Record<string, SavedBoard>> = Object.freeze({
           ...baseBoards,
           [ideaId]: nextBoard,
@@ -2276,31 +2257,20 @@ export function createProfileRendererPersistence(
         const nextIdeas = baseProjection.ideas.map((idea) => (
           idea.id === ideaId ? nextIdea : idea
         ))
-        const nextBoardReplacements: Record<string, SavedBoard> = {}
-        const nextBoardDeltas: Record<string, GuiBoardDelta> = {}
         const deltaBase = serverBoards?.[ideaId]
-        const delta = mutate.editsInPlace && canSendBoardDelta(deltaBase, preferBoardDeltas)
-          ? buildGuiBoardDelta(deltaBase, nextBoard)
+        const delta = deltaBase && onlyRunProgressChanged(deltaBase, nextBoard)
+          ? boardDeltaIfWorthwhile(deltaBase, nextBoard)
           : null
-        if (delta) nextBoardDeltas[ideaId] = delta
-        else nextBoardReplacements[ideaId] = nextBoard
-        addDirtyBackgroundBoards(
-          nextBoards,
-          serverBoards,
-          ideaId,
-          nextBoardReplacements,
-          nextBoardDeltas,
-        )
         const { boardDeltas: _committedBoardDeltas, ...baseProjectionWithoutDeltas } = baseProjection
         const nextProjection = captureProfileGuiInertJson({
           ...baseProjectionWithoutDeltas,
           ideas: nextIdeas,
-          boardReplacements: nextBoardReplacements,
-          ...(Object.keys(nextBoardDeltas).length > 0 ? { boardDeltas: nextBoardDeltas } : {}),
+          ...(delta
+            ? { boardReplacements: {}, boardDeltas: { [ideaId]: delta } }
+            : { boardReplacements: { [ideaId]: nextBoard } }),
         } satisfies RendererProfileProjection, '$rendererProfileProjection')
         nextGeneration += 1
         const generation = nextGeneration
-        dirtyBackgroundBoards.set(ideaId, generation)
         generationSaveMeta.set(generation, Object.freeze({
           generation,
           activeIdeaId: nextProjection.activeIdeaId,

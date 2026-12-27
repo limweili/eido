@@ -2,7 +2,6 @@ import { toolStepKey } from '../../brain/agenticRun'
 import { RESEARCH_JOB_SETTING, researchJobOf } from '../../brain/researchJobMeta'
 import { clearSetting, hasSetting, setCardEnvelope } from '../../persistence/settingsEnvelope'
 import { newId } from '../../shared/ids'
-import { editingOnly, type BackgroundBoardMutation } from '../backgroundBoardMutation'
 import type {
   Card,
   Connection,
@@ -348,9 +347,6 @@ export function createRunSettlement(
   ): Promise<void> => {
     const originatingIdeaId = targetIdeaId === undefined ? get().currentIdeaId : targetIdeaId
     const requirePersisted = requiresStrictSettlementTarget(status, targetIdeaId, opts)
-    const settlementMutation = (mutate: (board: SavedBoard) => SavedBoard | null): BackgroundBoardMutation => (
-      opts?.clearResearchJob ? mutate : editingOnly(['outputs', 'runs'], mutate)
-    )
     let attemptedAuthorityReconcile = false
     const executeSettlementAttempt = (resolvedTargetIdeaId: string | null | undefined): Promise<void> => {
       const effectiveIdeaId = resolvedTargetIdeaId === undefined ? get().currentIdeaId : resolvedTargetIdeaId
@@ -522,7 +518,7 @@ export function createRunSettlement(
                 reconcileBackground: (() => {
                   let alreadySatisfied = false
                   return {
-                    mutateSaved: settlementMutation((board) => {
+                    mutateSaved: (board: SavedBoard) => {
                       alreadySatisfied = false
                       const existingRun = board.runs.find((candidate) => candidate.id === runId)
                       const jobCleared = !opts?.clearResearchJob
@@ -542,7 +538,7 @@ export function createRunSettlement(
                         resolvedTargetIdeaId,
                         opts,
                       )
-                    }),
+                    },
                     isAlreadySatisfied: () => alreadySatisfied,
                   }
                 })(),
@@ -560,9 +556,7 @@ export function createRunSettlement(
           }
           cleanupDeletedSelection()
         },
-        settlementMutation((board) => (
-          applySettleRunToSavedBoard(board, runId, status, message, resolvedTargetIdeaId, opts)
-        )),
+        (board) => applySettleRunToSavedBoard(board, runId, status, message, resolvedTargetIdeaId, opts),
         true,
         requirePersisted,
         true,
