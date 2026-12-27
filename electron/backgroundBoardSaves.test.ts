@@ -19,12 +19,18 @@ import { createSeedMod } from '../src/mods'
 import type { GuiOrdinaryNewIdeaAuthorization } from '../src/persistence/profileGuiProjection'
 import { createDirectProfileModInstance } from '../src/persistence/profileModRecords'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
+import { createInstalledProfileRouter } from './installedProfileRouter'
 import {
+  createInstalledProfileBridge,
   PROFILE_RENDERER_CHECKPOINT_ACK_EVENT,
   PROFILE_RENDERER_CHECKPOINT_REQUEST_EVENT,
   type InstalledProfileBridge,
+  type ProfileBridgeRequest,
   type RendererProfileProjection,
 } from './profileBridgeContract'
+import type { ProfileUtilityClient } from './profileUtilityClient'
+import { createProfileUtilityHost } from './profileUtilityHost'
+import { createProfileUtilityRequest, type ProfileUtilityGuiCommitPayload } from './profileUtilityProtocol'
 import { acquireSqliteProfileOwner, type SqliteProfileOwnerCoordinator } from './sqliteProfileOwnerCoordinator'
 
 const AT = '2026-07-19T00:00:00.000Z'
@@ -177,15 +183,49 @@ function profileOf(sizes: Readonly<Record<string, number>>): ProfileSnapshot {
   })) as ProfileSnapshot
 }
 
+async function openRouterBridge(
+  owner: SqliteProfileOwnerCoordinator,
+  root: string,
+  beforeCommit: (projection: RendererProfileProjection) => RendererProfileProjection,
+): Promise<InstalledProfileBridge> {
+  const host = createProfileUtilityHost({ acquireProfileOwner: () => ({ ok: true, value: owner }) })
+  const ready = await host.initialize({
+    route: 'active-owner', databasePath: path.join(root, 'profile.sqlite'), portableTempRoot: path.join(root, 'portable'),
+  })
+  if (ready.kind !== 'ready') throw new Error('Synthetic Profile did not open')
+  let count = 0
+  const client = {
+    ready: async () => ready,
+    request: async (operation: 'commit-gui-projection', payload: ProfileUtilityGuiCommitPayload) => {
+      const sent = operation === 'commit-gui-projection'
+        ? { ...payload, rendererProjection: beforeCommit(payload.rendererProjection) }
+        : payload
+      return (await host.handle(createProfileUtilityRequest(`utility-${count += 1}`, operation, sent))).result
+    },
+    onTerminalLoss: () => () => {},
+  } as unknown as ProfileUtilityClient
+  const router = await createInstalledProfileRouter({
+    client,
+    trustedActorId: ACTOR,
+    createHydrationEpoch: () => `epoch-${count += 1}`,
+    createIdentity: () => ({
+      clientTxnId: `txn-${count += 1}`, idempotencyKey: `key-${count}`, committedAt: new Date(Date.now()).toISOString(),
+    }),
+  })
+  return createInstalledProfileBridge((_channel, request) => router.route(request as ProfileBridgeRequest))
+}
+
 async function openProfile(
   sizes: Readonly<Record<string, number>> = { open: 40, away: 40, other: 40 },
-  { wholeBoards = false }: Readonly<{ wholeBoards?: boolean }> = {},
+  { wholeBoards = false, throughRouter = false }: Readonly<{ wholeBoards?: boolean; throughRouter?: boolean }> = {},
 ) {
   resetGraphPersistenceForTests()
   const root = mkdtempSync(path.join(tmpdir(), 'eido-background-saves-'))
   roots.push(root)
   const databasePath = path.join(root, 'profile.sqlite')
-  const acquired = acquireSqliteProfileOwner({ databasePath, seed: profileOf(sizes), automaticRecoveryPoints: false })
+  const acquired = acquireSqliteProfileOwner({
+    databasePath, seed: profileOf(sizes), automaticRecoveryPoints: false, route: 'active-owner',
+  })
   if (!acquired.ok) throw new Error(acquired.message)
   const owner = acquired.value
   openOwners.push(owner)
@@ -196,6 +236,13 @@ async function openProfile(
   let generation = 0
   let gate: Promise<void> | undefined
   let refusesDelta: (id: string, activeIdeaId: string) => boolean = () => false
+  let beforeNewBoard: (() => void) | undefined
+  const withRefusals = (projection: RendererProfileProjection): RendererProfileProjection => ({
+    ...projection,
+    ...(projection.boardDeltas ? { boardDeltas: Object.fromEntries(Object.entries(projection.boardDeltas).map(([id, delta]) => (
+      [id, refusesDelta(id, projection.activeIdeaId) ? { ...delta, baseIntentLogLength: (delta.baseIntentLogLength ?? 0) + 1 } : delta]
+    ))) } : {}),
+  })
   const readSnapshot = async () => {
     const snapshot = await owner.snapshot()
     if (!snapshot.ok) throw new Error(snapshot.message)
@@ -234,10 +281,7 @@ async function openProfile(
           ordinaryNewIdeas: projection.ideas.flatMap(({ id }) => authorizations.get(id) ?? []),
         },
         projection: {
-          ...projection,
-          ...(projection.boardDeltas ? { boardDeltas: Object.fromEntries(Object.entries(projection.boardDeltas).map(([id, delta]) => (
-            [id, refusesDelta(id, projection.activeIdeaId) ? { ...delta, baseIntentLogLength: (delta.baseIntentLogLength ?? 0) + 1 } : delta]
-          ))) } : {}),
+          ...withRefusals(projection),
           profileId: 'profile-background',
           profileSettings: [],
         },
@@ -257,7 +301,24 @@ async function openProfile(
     importIdeaClosure: unused, inspectRecovery: unused, restoreRecovery: unused, startFresh: unused,
   } as unknown as InstalledProfileBridge
 
-  const real = createProfileRendererPersistence(bridge)
+  const routed = throughRouter ? await openRouterBridge(owner, root, withRefusals) : undefined
+  const real = createProfileRendererPersistence(routed ? {
+    ...routed,
+    commitGuiProjection: async (projection) => {
+      sent.push(projection)
+      await gate
+      return routed.commitGuiProjection(projection)
+    },
+    createOrdinaryIdea: async (ideaId) => {
+      const authorized = await routed.createOrdinaryIdea(ideaId)
+      if (!authorized.ok) return authorized
+      let reads = 0
+      return { ok: true, value: { ideaId, authorized: true, get createdAt() {
+        if ((reads += 1) === 2) beforeNewBoard?.()
+        return authorized.value.createdAt
+      } } }
+    },
+  } : bridge)
   const persistence: ProfileRendererPersistence = wholeBoards
     ? {
         ...real,
@@ -279,6 +340,7 @@ async function openProfile(
     readSnapshot,
     readBoard: async (name: string) => (await readSnapshot()).boards[name]!,
     setRevision: (next: number) => { revision = next },
+    beforeNewBoard: (action: () => void) => { beforeNewBoard = action },
     refuseDeltas: (rule: typeof refusesDelta) => { refusesDelta = rule },
     hold: () => {
       let release!: () => void
@@ -586,6 +648,7 @@ it.each([
 
 it('saves the whole closed Board when the Profile refuses its change, and goes on', async () => {
   const profile = await openProfile()
+  const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
   profile.refuseDeltas((id) => id === 'away')
   const release = profile.hold()
   const saves = [
@@ -608,6 +671,8 @@ it('saves the whole closed Board when the Profile refuses its change, and goes o
     [['away', 'other'], ['open']],
   ])
   expect(versionText(profile.sent[1]!.boardReplacements.away!, 'away-version-main')).toBe('Start. one')
+  expect(warned).toHaveBeenCalledTimes(2)
+  warned.mockRestore()
   profile.refuseDeltas(() => false)
   await profile.persistence.updateIdeaBoard!('away', addText(' four'))
   expect(profile.sent).toHaveLength(5)
@@ -617,6 +682,62 @@ it('saves the whole closed Board when the Profile refuses its change, and goes o
   expect(versionText(boards.away!, 'away-version-main')).toBe('Start. one two four')
   expect(versionText(boards.other!, 'other-version-main')).toBe('Start. three')
   expect(boards.open!.cards.find(({ id }) => id === 'open-note-1')!.blocks[0]!.text).toBe('typed')
+})
+
+async function saveWithNewBoard(order: 'new Board first' | 'closed Board first', wholeBoards: boolean) {
+  const profile = await openProfile(undefined, { throughRouter: true, wholeBoards })
+  profile.refuseDeltas((id) => id === 'away')
+  const release = profile.hold()
+  const saves: Promise<unknown>[] = []
+  profile.beforeNewBoard(() => {
+    saves.push(profile.persistence.updateIdeaBoard!('other', addText(' one')))
+    if (order === 'closed Board first') saves.push(profile.persistence.updateIdeaBoard!('away', addText(' two')))
+  })
+  saves.push(profile.persistence.createOrdinaryIdea('New'))
+  while (Object.keys(profile.persistence.getCachedBoards()).length < 4) await new Promise((resolve) => setTimeout(resolve, 1))
+  if (order === 'new Board first') saves.push(profile.persistence.updateIdeaBoard!('away', addText(' two')))
+  release()
+  const outcomes = (await Promise.allSettled(saves)).map(({ status }) => status)
+  const { ideas, boards } = await profile.readSnapshot()
+  return {
+    outcomes,
+    sent: profile.sent.map(({ boardReplacements, boardDeltas = {} }) => (
+      [Object.keys(boardReplacements), Object.keys(boardDeltas)].map((ids) => ids.map((id) => (boards[id] ? ideas.find((idea) => idea.id === id)!.name : 'not saved')).sort())
+    )),
+    boards: withoutRandomIds(ideas.map(({ id, name }) => [name, boards[id]])),
+  }
+}
+
+it.each(['new Board first', 'closed Board first'] as const)('saves a new Board and text of a closed Board together, as whole-Board saves do (%s)', async (order) => {
+  const changed = await saveWithNewBoard(order, false)
+  const whole = await saveWithNewBoard(order, true)
+  expect(changed.outcomes).toEqual(['fulfilled', 'fulfilled', 'fulfilled'])
+  expect(changed.sent).toEqual([[[], ['other']], [['New', 'away'], []]])
+  expect(whole.sent).toEqual([[['other'], []], [['New', 'away'], []]])
+  expect(changed.outcomes).toEqual(whole.outcomes)
+  expect(changed.boards).toEqual(whole.boards)
+  expect(JSON.stringify(changed.boards)).toContain('Start. two')
+})
+
+it.each([
+  ['deletes and sets', (board: SavedBoard, cards: SavedBoard['cards']) => {
+    delete (board as Partial<SavedBoard>).cards
+    board.cards = cards
+  }],
+  ['defines', (board: SavedBoard, cards: SavedBoard['cards']) => { Object.defineProperty(board, 'cards', { value: cards }) }],
+  ['computes', (board: SavedBoard, cards: SavedBoard['cards']) => { Object.defineProperty(board, 'cards', { get: () => cards }) }],
+] as const)('saves a part of a closed Board that the edit %s again', async (_name, replace) => {
+  const profile = await openProfile()
+  const cards = structuredClone(profile.persistence.getCachedBoards().away!.cards)
+  cards[1]!.title = 'Replaced'
+  await profile.persistence.updateIdeaBoard!('away', (board) => {
+    replace(board, cards)
+    return addText(' text')(board)
+  })
+  expect(Object.keys(profile.sent[0]!.boardReplacements)).toEqual(['away'])
+  const saved = await profile.readBoard('away')
+  expect(saved.cards[1]!.title).toBe('Replaced')
+  expect(versionText(saved, 'away-version-main')).toBe('Start. text')
 })
 
 it('does not send an edit of the open Board a second time when the Profile refuses it', async () => {

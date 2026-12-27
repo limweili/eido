@@ -842,7 +842,10 @@ export function createProfileRendererPersistence(
       let submitted = await bridge.commitGuiProjection(submittedProjection)
       if (!submitted.ok && submitted.code === 'invalid') {
         const wholeProjection = withWholeClosedBoards(submittedProjection, submittedBoards)
-        if (wholeProjection) submitted = await bridge.commitGuiProjection(wholeProjection)
+        if (wholeProjection) {
+          console.warn('[eido] a closed Board change was refused, saving the whole Board', submitted)
+          submitted = await bridge.commitGuiProjection(wholeProjection)
+        }
       }
       if (!submitted.ok) {
         throw new ProfileRendererPersistenceError('Profile projection commit failed', submitted)
@@ -913,9 +916,12 @@ export function createProfileRendererPersistence(
 
   function submitImmediately(
     generation: number,
-    submittedProjection: RendererProfileProjection,
+    queuedProjection: RendererProfileProjection,
     submittedBoards: Readonly<Record<string, SavedBoard>>,
   ): void {
+    const addsBoard = queuedProjection.ideas.some(({ id }) => !serverBoards?.[id])
+    const submittedProjection = (addsBoard && withWholeClosedBoards(queuedProjection, submittedBoards))
+      || queuedProjection
     serverBoards = submittedBoards
     const originIds = Object.keys(submittedProjection.newModOrigins)
     for (const originId of originIds) {

@@ -6,11 +6,9 @@ export function editClosedBoard(
   board: SavedBoard,
   mutate: (board: SavedBoard) => SavedBoard | null,
 ): SavedBoard | null {
-  const untouched = new Set<string>(Object.keys(board))
   const editable = {} as SavedBoard
   for (const [part, value] of Object.entries(board)) {
     const replacePart = (next: unknown) => {
-      untouched.delete(part)
       Object.defineProperty(editable, part, { value: next, configurable: true, enumerable: true, writable: true })
       return next
     }
@@ -21,11 +19,12 @@ export function editClosedBoard(
       enumerable: true,
     })
   }
+  const original = Object.getOwnPropertyDescriptors(editable)
   const edited = mutate(editable)
   if (edited !== editable) return edited
-  return Object.fromEntries(Object.keys(edited).map((part) => {
-    const key = part as keyof SavedBoard
-    return [part, untouched.has(part) ? board[key] : edited[key]]
+  return Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(edited)).map(([name, { get }]) => {
+    const part = name as keyof SavedBoard
+    return [part, get && get === original[part]?.get ? board[part] : edited[part]]
   })) as unknown as SavedBoard
 }
 
