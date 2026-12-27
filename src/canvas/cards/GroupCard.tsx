@@ -52,7 +52,7 @@ import { VersionContext } from '../VersionContext'
 import { CardShell } from './CardShell'
 import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
-import { provisionalReasonLabel } from './cardChrome'
+import { provisionalReasonLabel, runFailureText } from './cardChrome'
 import {
   NO_LAUNCH,
   deriveCompactionView,
@@ -641,7 +641,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
         <div className="group-version-feedback">
           <StateWord tone="failed">{words.couldntRun}</StateWord>
           <Callout tone="avoid" className="result-provisional-callout">
-            {words.resultFailureNextStep}
+            {runFailureText(view.errorMessage)}
           </Callout>
         </div>
       ) : view.kind === 'provisional' ? (

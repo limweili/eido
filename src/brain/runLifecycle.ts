@@ -46,7 +46,10 @@ export function isRunCanceled(
 }
 
 const ERROR_WORDS: Readonly<Record<string, string>> = {
-  'bad-key': 'errCouldNotReach',
+  'bad-key': 'errKeyRefused',
+  'key-blocked': 'errRequestBlocked',
+  'answer-cut-off': 'errAnswerCutOff',
+  'connection-lost': 'errConnectionLost',
   unreachable: 'errCouldNotReach',
   'harness-unavailable': 'errHarnessUnavailable',
   'harness-paused': 'errHarnessPaused',
@@ -67,12 +70,19 @@ const ERROR_WORDS: Readonly<Record<string, string>> = {
   'research-bad-key': 'webSearchErrorBadKey',
   'research-out-of-credit': 'webSearchErrorOutOfCredit',
   'research-no-key': 'webSearchErrorNoKey',
-  'no-key': 'errCouldNotReach',
+  'no-key': 'errNoKey',
+}
+
+function httpErrorWord(message: string): string | undefined {
+  const status = Number(/^http-(\d{3})\b/.exec(message)?.[1])
+  if (status === 402) return 'errOutOfCredit'
+  if (status === 429) return 'errRateLimited'
+  if (status === 408 || status >= 500) return 'errProviderTrouble'
 }
 
 export function plainError(err: unknown): string {
   if (err instanceof ContextOverflowError) return 'errTooLong'
-  return (err instanceof AiError && ERROR_WORDS[err.message]) || 'errGeneric'
+  return (err instanceof AiError && (ERROR_WORDS[err.message] || httpErrorWord(err.message))) || 'errGeneric'
 }
 
 export async function compileUnderBudget<T>(

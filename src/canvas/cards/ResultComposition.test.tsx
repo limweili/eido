@@ -1133,6 +1133,9 @@ describe('Plain Result composition', () => {
       ['errResearchInterrupted', words.errResearchInterrupted],
       ['errResearchUncertain', words.errResearchUncertain],
       ['errResearchFailed', words.errResearchFailed],
+      ['errAnswerCutOff', words.errAnswerCutOff],
+      ['errConnectionLost', words.errConnectionLost],
+      ['errRateLimited', words.errRateLimited],
     ] as const) {
       act(() => {
         useGraph.setState({

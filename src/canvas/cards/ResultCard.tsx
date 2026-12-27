@@ -54,7 +54,7 @@ import { useCardHighlights } from './useCardHighlights'
 import { ConversationResultCard } from './ConversationResultCard'
 import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
-import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
+import { makeBudgetLabel, provisionalReasonLabel, runFailureText } from './cardChrome'
 
 import { CliWork } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
@@ -240,26 +240,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
   const showFailedRunCallout = Boolean(
     !resultRunning && latestAskRun?.status === 'failed' && !latestRunHasOutput,
   )
-  const failureNextStep = (() => {
-    const key = latestAskRun?.errorMessage
-    if (
-      key === 'errTooLong'
-      || key === 'errHarnessPaused'
-      || key === 'errHarnessFailed'
-      || key === 'errHarnessUnavailable'
-      || key === 'errResearchNotStarted'
-      || key === 'errResearchInterrupted'
-      || key === 'errResearchUncertain'
-      || key === 'errResearchFailed'
-      || key === 'errResearchNoLinkupKey'
-      || key === 'webSearchErrorBadKey'
-      || key === 'webSearchErrorOutOfCredit'
-      || key === 'webSearchErrorNoKey'
-    ) {
-      return words[key]
-    }
-    return words.resultFailureNextStep
-  })()
+  const failureNextStep = runFailureText(latestAskRun?.errorMessage)
   const provisionalLabel = provisionalReasonLabel(renderedVersion?.provisionalReason)
   const showProvisionalCallout = Boolean(
     !showFailedRunCallout && renderedVersion?.provisional && versions.length <= 1,

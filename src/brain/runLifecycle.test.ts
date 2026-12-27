@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useGraph } from '../graph/store'
 import { compactionFingerprint } from './contextCompaction'
+import { words } from '../shared/words'
 import { AiError, ContextOverflowError } from './openRouter'
 import type { CompletionStream } from './runEngine'
 import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
@@ -115,8 +116,29 @@ describe('isRunCanceled', () => {
 })
 
 describe('plainError', () => {
-  it.each(['no-key', 'bad-key', 'unreachable'])('maps AiError %s to errCouldNotReach', (code) => {
-    expect(plainError(new AiError(code))).toBe('errCouldNotReach')
+  it.each([
+    ['no-key', 'errNoKey'],
+    ['bad-key', 'errKeyRefused'],
+    ['key-blocked', 'errRequestBlocked'],
+    ['unreachable', 'errCouldNotReach'],
+    ['answer-cut-off', 'errAnswerCutOff'],
+    ['connection-lost', 'errConnectionLost'],
+    ['http-402: Insufficient credits', 'errOutOfCredit'],
+    ['http-429', 'errRateLimited'],
+    ['http-429: Rate limited', 'errRateLimited'],
+    ['http-408: Timed out', 'errProviderTrouble'],
+    ['http-500: Provider error', 'errProviderTrouble'],
+    ['http-503', 'errProviderTrouble'],
+    ['http-404: No such model', 'errGeneric'],
+  ])('maps AiError %s to %s', (code, word) => {
+    expect(plainError(new AiError(code))).toBe(word)
+  })
+
+  it('mentions the key only when the key is the reason', () => {
+    const others = ['unreachable', 'answer-cut-off', 'connection-lost', 'http-429', 'http-500', 'http-404', 'other']
+    for (const code of others) {
+      expect(words[plainError(new AiError(code)) as keyof typeof words]).not.toMatch(/key/i)
+    }
   })
 
   it('explains when a configured local harness cannot be found', () => {

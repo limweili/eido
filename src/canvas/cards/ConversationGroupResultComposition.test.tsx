@@ -326,6 +326,24 @@ describe('Conversation Result and Group shared result chrome', () => {
     expect(screen.getByText('The final concern is addressed.')).toBeInTheDocument()
   })
 
+  it('says why a Conversation or a Group compaction was cut off', async () => {
+    const cutOffVersion: OutputVersion = {
+      ...conversationVersion, number: 1, provisionalReason: 'failed', provisionalMessage: 'errAnswerCutOff',
+    }
+    reset([member, conversation, conversationResult], [conversationConnection], [{
+      id: 'cut-off-output', resultCardId: conversationResult.id,
+      chosenVersionId: cutOffVersion.id, versions: [cutOffVersion],
+    }], [conversationRun])
+    const conversationView = renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    expect(conversationView.container.querySelector('.e-callout')).toHaveTextContent(words.errAnswerCutOff)
+    conversationView.unmount()
+
+    reset([member, group], [], [groupOutput], [{ ...groupRun, status: 'failed', errorMessage: 'errConnectionLost' }])
+    renderCard(<GroupCard {...props(group.id)} />)
+    await userEvent.setup().click(screen.getByRole('button', { name: words.groupDetails }))
+    expect(document.querySelector('.group-version-review .e-callout')).toHaveTextContent(words.errConnectionLost)
+  })
+
   it('pairs one next-step callout with the failed state for a lone conversation draft or failed compression', async () => {
     const user = userEvent.setup()
     const failedConversationVersion: OutputVersion = {

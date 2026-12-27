@@ -316,6 +316,24 @@ function createReasoningCollector() {
   }
 }
 
+function httpFailure(status: number, detail: string): string {
+  if (status === 401) return 'bad-key'
+  if (status === 403) return 'key-blocked'
+  return `http-${status}${detail ? ': ' + detail.slice(0, 200) : ''}`
+}
+
+type StreamEvent = { choices?: Array<Record<string, unknown>>; usage?: unknown; error?: unknown }
+
+function streamFailure(event: StreamEvent, started: boolean): string | null {
+  const choice = event.choices?.[0]
+  const error = event.error ?? choice?.error
+  if (!error && choice?.finish_reason !== 'error') return null
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown }
+  return !started && typeof code === 'number' && code >= 400
+    ? httpFailure(code, typeof message === 'string' ? message : '')
+    : 'answer-cut-off'
+}
+
 type StreamedTurn = {
   text: string
   toolCalls: { id: string; name: string; args: string }[]
@@ -355,9 +373,7 @@ async function streamOneRequest(
       body = (await res.text()).slice(0, 2_000)
     } catch {
     }
-    if (res.status === 401 || res.status === 403) throw new AiError('bad-key')
-    const detail = body.slice(0, 200)
-    const message = `http-${res.status}${detail ? ': ' + detail : ''}`
+    const message = httpFailure(res.status, body)
     const limit = contextOverflowLimit(res.status, body)
     if (limit !== undefined) throw new ContextOverflowError(message, limit ?? undefined)
     throw new AiError(message)
@@ -366,7 +382,10 @@ async function streamOneRequest(
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let bareBody = ''
   let full = ''
+  let ended = false as boolean
+  let failure = null as string | null
   const pendingCalls = new Map<number, { id?: string; name: string; args: string }>()
   const reasoning = createReasoningCollector()
   let usage: StreamedTurn['usage'] = null
@@ -403,38 +422,70 @@ async function streamOneRequest(
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed || !trimmed.startsWith('data:')) continue
-      const data = trimmed.slice('data:'.length).trim()
-      if (data === '[DONE]') continue
-      try {
-        const json = JSON.parse(data) as { choices?: Array<Record<string, unknown>>; usage?: unknown }
-        serverToolReader?.read(json)
-        readUsage(json.usage)
-        const choice = json.choices?.[0]
-        const delta = choice?.delta as Record<string, unknown> | undefined
-        const message = choice?.message as Record<string, unknown> | undefined
-        readTurnToolCalls(delta?.tool_calls, 'delta')
-        readTurnToolCalls(message?.tool_calls, 'whole')
-        reasoning.read(delta?.reasoning_details)
-        reasoning.read(message?.reasoning_details)
-        const text = typeof delta?.content === 'string' ? delta.content : ''
-        if (text) {
-          full += text
-          options.onChunk(text)
-        }
-      } catch {
+  const readEvent = (data: string, bare = false) => {
+    if (data === '[DONE]') {
+      ended = true
+      return
+    }
+    try {
+      const json = JSON.parse(data) as StreamEvent
+      failure = streamFailure(json, full !== '')
+      if (failure) return
+      serverToolReader?.read(json)
+      readUsage(json.usage)
+      const choice = json.choices?.[0]
+      const delta = choice?.delta as Record<string, unknown> | undefined
+      const message = choice?.message as Record<string, unknown> | undefined
+      readTurnToolCalls(delta?.tool_calls, 'delta')
+      readTurnToolCalls(message?.tool_calls, 'whole')
+      reasoning.read(delta?.reasoning_details)
+      reasoning.read(message?.reasoning_details)
+      const content = bare ? message?.content : delta?.content
+      const text = typeof content === 'string' ? content : ''
+      if (text) ended = false
+      if (choice?.finish_reason) ended = true
+      if (text) {
+        full += text
+        options.onChunk(text)
       }
+    } catch {
     }
   }
+
+  const readLine = (line: string) => {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('data:')) readEvent(trimmed.slice('data:'.length).trim())
+    else if (!trimmed.startsWith(':')) bareBody += trimmed
+  }
+
+  const stopFor = (reason: string): never => {
+    wireRecordFailure(ENDPOINT, res.status, reason)
+    void reader.cancel().catch(() => {})
+    throw new AiError(reason)
+  }
+
+  while (true) {
+    let part: ReadableStreamReadResult<Uint8Array>
+    try {
+      part = await reader.read()
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (ended) break
+      return stopFor('connection-lost')
+    }
+    buffer += part.done ? decoder.decode() : decoder.decode(part.value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = part.done ? '' : lines.pop() ?? ''
+    for (const line of lines) {
+      readLine(line)
+      if (failure) return stopFor(failure)
+    }
+    if (part.done) break
+  }
+
+  if (!ended && !full && bareBody) readEvent(bareBody, true)
+  if (failure) return stopFor(failure)
+  if (!ended) return stopFor('answer-cut-off')
 
   serverToolReader?.flush()
   return {

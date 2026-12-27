@@ -919,7 +919,7 @@ async function executeRoom(
         return 'workspace-unavailable'
       }
       const key = plainError(error)
-      if (key === 'errHarnessUnavailable' || key === 'errHarnessPaused' || key === 'errCouldNotReach') {
+      if (key === 'errHarnessUnavailable' || key === 'errHarnessPaused' || key === 'errNoKey' || key === 'errKeyRefused') {
         options.onSetup?.(provider, key)
       }
       const message = error instanceof InlineContextError ? error.message : words[key as keyof typeof words] ?? key
