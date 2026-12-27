@@ -264,18 +264,30 @@ describe('deleting a selection', () => {
     expect(board()).toEqual(after)
   })
 
-  it('leaves collections it does not change out of the undo step', () => {
+  it('leaves Connections and Outputs it does not change out of the undo step', () => {
     show({
       cards: [card('note'), card('answer', 'result')],
       outputs: [output('answer')],
-      highlights: [highlight('answer')],
       connections: [connection('kept', 'answer', 'answer')],
     })
-    const { connections, outputs, highlights } = state()
+    const { connections, outputs } = state()
     state().deleteCardsAndConnections(['note'], [])
     expect(state().connections).toBe(connections)
     expect(state().outputs).toBe(outputs)
-    expect(state().highlights).toBe(highlights)
+  })
+
+  it.each([
+    ['one Card', () => state().deleteCard('a')],
+    ['a selection', () => state().deleteCardsAndConnections(['a', 'b'], [])],
+  ] as const)('redoes the deletion of %s without keeping a highlight added after undo', (_kind, run) => {
+    show({ cards: [card('a'), card('b'), card('c')] })
+    run()
+    const remaining = cardIds()
+    state().undo()
+    expect(state().addHighlight({ cardId: 'a', text: 'a', occurrence: 0 })).not.toBeNull()
+    state().redo()
+    expect(cardIds()).toEqual(remaining)
+    expect(state().highlights).toEqual([])
   })
 
   it.each([
@@ -285,6 +297,7 @@ describe('deleting a selection', () => {
     for (let seed = 1; seed <= 80; seed += 1) {
       const random = seededRandom(seed * 7_919)
       const input = boardFor(random)
+      if (seed % 2) input.highlights = []
       const doomed = [...input.cards.map(({ id }) => id), 'gone', 'card-0']
         .filter(() => random() < 0.6).sort(() => random() - 0.5)
       const doomedConnections = input.connections.map(({ id }) => id).filter(() => random() < 0.4)
@@ -297,6 +310,7 @@ describe('deleting a selection', () => {
         const played = playback()
         while (state().undoStack.length) state().undo()
         const undone = board()
+        for (const { id } of input.cards) state().addHighlight({ cardId: id, text: 'later', occurrence: 0 })
         while (state().redoStack.length) state().redo()
         return { deleted, selectedCardIds, events: intentLog.map(withoutStamp), played, undone, redone: board() }
       }

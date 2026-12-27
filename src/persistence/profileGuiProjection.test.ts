@@ -68,6 +68,47 @@ describe('GUI-owned Profile projection', () => {
       .toEqual(new Set([...shownBefore.ghostCardIds, ...cardIds]))
   })
 
+  it.each([
+    ['one Card', (ids: string[]) => useGraph.getState().deleteCard(ids[0]!)],
+    ['a selection', (ids: string[]) => useGraph.getState().deleteCardsAndConnections(ids, [])],
+  ] as const)('still saves later edits after deleting %s, undo, a new highlight and redo', (_kind, deleteCards) => {
+    const fixture = createCompleteProfileFixture()
+    const base = clone(fixture.snapshot)
+    const original = clone(base.boards['idea-main']!)
+    resetGraphPersistenceForTests()
+    useGraph.setState({
+      ...clone(original), intentLog: clone(original.intentLog ?? []), currentIdeaId: 'idea-main',
+      highlights: clone(original.highlights ?? []), undoStack: [], redoStack: [], hydrated: false,
+    } as never)
+    const added = [0, 1].map((x) => useGraph.getState().addCard('note', { x: x * 5_000 + 20_000, y: 20_000 }))
+    const kept = useGraph.getState().addCard('note', { x: 40_000, y: 20_000 })
+    deleteCards(added)
+    useGraph.getState().undo()
+    useGraph.getState().addHighlight({ cardId: added[0]!, text: 'later', occurrence: 0 })
+    useGraph.getState().redo()
+    useGraph.getState().setCardText(kept, 'Edited after redo')
+    const { cards, connections, outputs, highlights, highlightTags, intentLog } = useGraph.getState()
+    resetGraphPersistenceForTests()
+    const at = '2026-07-19T00:00:01.000Z'
+    const previousEvents = original.intentLog?.length ?? 0
+    const replacement = {
+      ...original, cards, connections, outputs, highlights, highlightTags, updatedAt: at,
+      intentLog: intentLog.map((event, index) => (
+        index < previousEvents ? event : { ...event, at, actorId: 'actor-trusted-owner' }
+      )),
+    } as SavedBoard
+
+    const saved = mergeGuiProfileSnapshot(
+      base,
+      projectionRequest(base, { boardReplacements: { 'idea-main': replacement } }),
+      projectionDependencies(fixture),
+    ).snapshot.boards['idea-main']!
+
+    expect(saved.cards.some(({ id }) => id === added[0])).toBe(false)
+    expect(saved.cards.find(({ id }) => id === kept)?.blocks[0]?.text).toBe('Edited after redo')
+    expect(saved.highlights).toEqual(original.highlights)
+  })
+
   it('merges the bounded active Board while preserving omitted and native-owned state', () => {
     const fixture = createCompleteProfileFixture()
     const base = clone(fixture.snapshot)

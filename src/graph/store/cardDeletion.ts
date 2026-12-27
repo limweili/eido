@@ -115,9 +115,7 @@ export function planCardDeletion(
     if (base.outputs.some((output) => deletions.has(output.resultCardId))) {
       draft.outputs = base.outputs.filter((output) => !deletions.has(output.resultCardId))
     }
-    if (base.highlights.some((highlight) => deletions.has(highlight.cardId))) {
-      draft.highlights = base.highlights.filter((highlight) => !deletions.has(highlight.cardId))
-    }
+    draft.highlights = base.highlights.filter((highlight) => !deletions.has(highlight.cardId))
   }
 
   const label = deletions.size > 1
