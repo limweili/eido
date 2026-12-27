@@ -357,20 +357,21 @@ WHERE profile_id = ?
     }
   }
   const guiReceiptByRevision = new Map<number, SqliteProfileGuiProjectionCommitReceipt>()
-  const guiDeletionRevisionsByRecordId = new Map<string, number[]>()
+  const lastDeletionRevisionByRecordId = new Map<string, number>()
+  const rememberDeletion = (recordId: string, revision: number): void => {
+    lastDeletionRevisionByRecordId.set(
+      recordId,
+      Math.max(revision, lastDeletionRevisionByRecordId.get(recordId) ?? revision),
+    )
+  }
   for (const row of guiRows) {
     const revision = readInteger(row, 'revision')
     const receipt = parseGuiProjectionReceipt(readString(row, 'receipt_json'), row, document)
     guiReceiptByRevision.set(revision, receipt)
-    for (const recordId of receipt.deletedRecordIds) {
-      const deletionRevisions = guiDeletionRevisionsByRecordId.get(recordId) ?? []
-      deletionRevisions.push(revision)
-      guiDeletionRevisionsByRecordId.set(recordId, deletionRevisions)
-    }
+    for (const recordId of receipt.deletedRecordIds) rememberDeletion(recordId, revision)
   }
   const agentReceiptByRevision = new Map<number, ProfileAgentCommandBatchReceipt>()
   const agentChangesByRevision = new Map<number, readonly DurableRecordTransition[]>()
-  const agentDeletionRevisionsByRecordId = new Map<string, number[]>()
   for (const [revision, row] of agentByRevision) {
     agentReceiptByRevision.set(revision, parseAgentCommandReceipt(row, document))
     const changes = parseAgentRecordChanges(agentRecordChangesByRevision.get(revision) ?? [])
@@ -380,20 +381,11 @@ WHERE profile_id = ?
     }
     agentChangesByRevision.set(revision, changes)
     for (const change of changes) {
-      if (change.changeKind !== 'delete') continue
-      const recordId = change.recordId
-      const deletionRevisions = agentDeletionRevisionsByRecordId.get(recordId) ?? []
-      deletionRevisions.push(revision)
-      agentDeletionRevisionsByRecordId.set(recordId, deletionRevisions)
+      if (change.changeKind === 'delete') rememberDeletion(change.recordId, revision)
     }
   }
   const recordWasDeletedAfter = (recordId: string, revision: number): boolean => (
-    guiDeletionRevisionsByRecordId.get(recordId)?.some(
-      (deletionRevision) => deletionRevision > revision,
-    ) === true
-    || agentDeletionRevisionsByRecordId.get(recordId)?.some(
-      (deletionRevision) => deletionRevision > revision,
-    ) === true
+    (lastDeletionRevisionByRecordId.get(recordId) ?? revision) > revision
   )
   const revisions = runtime.prepare(`
 SELECT revision, previous_revision, commit_id, committed_at,
@@ -655,18 +647,22 @@ ORDER BY revision
         || canonicalProfileJson(durableChangedRecordIds) !== changedJson
         || canonicalProfileJson(durableDeletedRecordIds)
           !== canonicalProfileJson(receipt.deletedRecordIds)
-        || appendedIds.some((recordId) => !changedIds.includes(recordId))
-        || appendedIds.some((recordId) => !durableInsertedRecordIds.has(recordId))
-        || receipt.deletedRecordIds.some((recordId) => !changedIds.includes(recordId))
-        || appendedIds.some((recordId) => receipt.deletedRecordIds.includes(recordId))
       ) throw new ProfileRevisionCorruptionError('SQLite Profile GUI projection revision is invalid')
+      const changedIdSet = new Set(changedIds)
+      const deletedIdSet = new Set(receipt.deletedRecordIds)
+      if (appendedIds.some((recordId) => (
+        !changedIdSet.has(recordId)
+        || !durableInsertedRecordIds.has(recordId)
+        || deletedIdSet.has(recordId)
+      ))
+        || receipt.deletedRecordIds.some((recordId) => !changedIdSet.has(recordId))) {
+        throw new ProfileRevisionCorruptionError('SQLite Profile GUI projection revision is invalid')
+      }
       if (canonicalProfileJson(receipt.changedRecordIds) !== changedJson
         || canonicalProfileJson(receipt.appendedIntentEventIds) !== appendedJson
         || canonicalProfileJson(receipt.authorizationIds) !== authorizationJson) {
         throw new ProfileRevisionCorruptionError('SQLite Profile GUI receipt closure is invalid')
       }
-      const changedIdSet = new Set(changedIds as string[])
-      const deletedIdSet = new Set(receipt.deletedRecordIds)
       const recordsStampedAtRevision = recordsStampedAtRevisionMap.get(revision) ?? []
       if (recordsStampedAtRevision.some((recordId) => !changedIdSet.has(recordId))
         || receipt.deletedRecordIds.some((recordId) => {
@@ -706,8 +702,8 @@ ORDER BY revision
           || claimedAuthorizationIds.has(authorizationId)
           || readString(authorizationRow, 'profile_id') !== document.head.profileId
           || readInteger(authorizationRow, 'base_revision') !== previousRevision
-          || !changedIds.includes(readString(authorizationRow, 'idea_id'))
-          || !changedIds.includes(readString(authorizationRow, 'board_id'))
+          || !changedIdSet.has(readString(authorizationRow, 'idea_id'))
+          || !changedIdSet.has(readString(authorizationRow, 'board_id'))
           || Date.parse(readString(authorizationRow, 'created_at')) > Date.parse(committedAt)
           || Date.parse(committedAt) >= Date.parse(readString(authorizationRow, 'expires_at'))
           || readInteger(authorizationRow, 'consumed_revision') !== revision
@@ -943,9 +939,7 @@ ORDER BY revision
       rememberOpaqueTransition(`board:${legacyIntentEvent.ideaId}`, revision)
       rememberOpaqueTransition(legacyIntentEvent.id, revision)
       const eventId = receipt.intentEvents[0]!.id
-      const persistedEvent = document.records.some((record) => (
-        record.kind === 'intent-event' && record.recordId === eventId
-      ))
+      const persistedEvent = recordsById.get(eventId)?.kind === 'intent-event'
       if (claimedIntentEventIds.has(eventId)
         || (!persistedEvent && !recordWasDeletedAfter(eventId, revision))) {
         throw new ProfileRevisionCorruptionError('SQLite Profile Intent event is claimed by multiple receipts')
@@ -995,6 +989,7 @@ ORDER BY revision
       throw new ProfileRevisionCorruptionError('SQLite Profile contains an unclaimed GUI authorization')
     }
   }
+  const storedRevisions = new Set(revisions.map((row) => readInteger(row, 'revision')))
   if (
     previousRevision !== document.head.revision
     || recoveryByRevision.size !== recoveryRows.length
@@ -1002,17 +997,8 @@ ORDER BY revision
     || guiByRevision.size !== guiRows.length
     || agentByRevision.size !== agentRows.length
     || agentChangesByRevision.size !== agentByRevision.size
-    || [...recoveryByRevision].some(([revision]) => !revisions.some(
-      (row) => readInteger(row, 'revision') === revision,
-    ))
-    || [...lifecycleByRevision].some(([revision]) => !revisions.some(
-      (row) => readInteger(row, 'revision') === revision,
-    ))
-    || [...guiByRevision].some(([revision]) => !revisions.some(
-      (row) => readInteger(row, 'revision') === revision,
-    ))
-    || [...agentByRevision].some(([revision]) => !revisions.some(
-      (row) => readInteger(row, 'revision') === revision,
+    || [recoveryByRevision, lifecycleByRevision, guiByRevision, agentByRevision].some((events) => (
+      [...events.keys()].some((revision) => !storedRevisions.has(revision))
     ))
   ) throw new ProfileRevisionCorruptionError('SQLite Profile head is not closed over its revision history')
 }
