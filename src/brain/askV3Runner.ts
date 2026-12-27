@@ -180,13 +180,16 @@ function isOriginIdeaActive(originIdeaId: string | null): boolean {
   return !isActiveBoardReplacing() && useGraph.getState().currentIdeaId === originIdeaId
 }
 
+type AskWriteOptions = Readonly<{ quietSave?: boolean }>
+
 function updateCardAskState(
   askCardId: string,
   updater: (current: AskV3State) => AskV3State,
   originIdeaId?: string | null,
+  options?: AskWriteOptions,
 ): void {
   if (originIdeaId !== undefined && !isOriginIdeaActive(originIdeaId)) return
-  useGraph.getState().updateAskV3State(askCardId, updater)
+  useGraph.getState().updateAskV3State(askCardId, updater, options)
 }
 
 function getCardStateAndContext(askCardId: string) {
@@ -517,10 +520,10 @@ async function executeRoom(
   if (signal.aborted) return 'canceled'
   if (!isOriginIdeaActive(origin) || useGraph.getState().graph().cardById(id) !== card) return 'plan-changed'
   if (captured === 'workspace-unavailable' && plan.some(isNative)) return captured
-  const update = (edit: (v: RoomVersion) => RoomVersion) => updateCardAskState(id, (state) => ({
+  const update = (edit: (v: RoomVersion) => RoomVersion, options?: AskWriteOptions) => updateCardAskState(id, (state) => ({
     ...state,
     versions: state.versions.map((v) => v.id === version.id ? edit(v) : v),
-  }), origin)
+  }), origin, options)
   const userId = newId('user')
   let sent = false
   let firstRound = true
@@ -647,9 +650,9 @@ async function executeRoom(
     }
     const inOrder = (messages: RoomMessage[]) =>
       [...messages.filter(m => !m.streaming), ...messages.filter(m => m.streaming)]
-    const editMessage = (edit: (m: RoomMessage) => RoomMessage) => update((v) => ({
+    const editMessage = (edit: (m: RoomMessage) => RoomMessage, options?: AskWriteOptions) => update((v) => ({
       ...v, messages: inOrder(v.messages.map((m) => m.id === msgId ? edit(m) : m)),
-    }))
+    }), options)
     const patch = (changes: Partial<Omit<RoomMessage, 'role'>>) => editMessage((m) => ({ ...m, ...changes }))
     try {
       valid()
@@ -858,7 +861,7 @@ async function executeRoom(
           ? 'You are participating in a focused multi-perspective debate. Be direct, concrete, and concise.'
           : 'Be concise, clear, and practical.'),
         onAnswerRestart: () => { if (!signal.aborted) patch({ text: '' }) },
-        onChunk: (chunk) => { if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk })) },
+        onChunk: (chunk) => { if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk }), { quietSave: true }) },
       })
       if (!isOriginIdeaActive(origin)) return 'plan-changed'
       const sourceContext = createSourceContextSnapshot(board, [
