@@ -488,6 +488,15 @@ describe('the chosen version after a run fails', () => {
     expect(chosenText()).toBe('Second half')
   })
 
+  it.each(failures)('stays on the partial version that the user kept when no version was ever whole, after %s', async (reason, text) => {
+    await runCard('ask', { stream: breaks('answer-cut-off', 'Kept half') })
+    await runCard('ask', { stream: breaks('answer-cut-off', 'Second half') })
+    choose(0)
+    useGraph.getState().setVersionAccepted(output().id, output().versions[0].id)
+    await runCard('ask', { stream: breaks(reason, text) })
+    expect(chosenText()).toBe('Kept half')
+  })
+
   it('goes to the newest whole version when the earlier choice is gone', async () => {
     await runCard('ask', { stream: answers('First') })
     await runCard('ask', { stream: answers('Second') })
@@ -542,6 +551,43 @@ it.each([['', ''], ['Half', 'Half\n(This turn is incomplete: the AI stopped befo
     expect(useGraph.getState().outputs[0].versions[0].transcript).toMatchObject([{ text: kept }])
   },
 )
+
+describe('the mark of an incomplete Result', () => {
+  const half = { id: 'half', number: 1, text: 'Half', createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run', provisional: true, provisionalReason: 'failed' } as const
+  const incomplete = '(The text of this card is incomplete: the AI stopped before it finished.)'
+
+  it('does not go on a whole answer that the Ask AI card gives instead', () => {
+    const answered = card('ask', 'askAi', { meta: { [ASK_V3_META_KEY]: { mode: 'answer', answerVersions: [
+      { id: 'a', number: 1, text: 'Whole answer', createdAt: '2026-01-02T00:00:00.000Z' },
+    ] } } })
+    useGraph.setState({
+      cards: [answered, card('result', 'result')], connections: [feed('ask', 'result')],
+      outputs: [{ id: 'out', resultCardId: 'result', chosenVersionId: 'half', versions: [half] }],
+    })
+    const board = useGraph.getState().snapshot()
+    expect(contextText(board, board.cards[1])).toBe('Whole answer')
+  })
+
+  it('goes with the compacted text of its Group', () => {
+    useGraph.setState({
+      cards: [card('group', 'group'), card('result', 'result', { groupId: 'group', title: 'Draft' })],
+      outputs: [
+        { id: 'out', resultCardId: 'result', chosenVersionId: 'half', versions: [half] },
+        { id: 'digest', resultCardId: 'group', versions: [{ ...half, id: 'whole', text: 'Short', provisional: false, provisionalReason: undefined }] },
+      ],
+    })
+    const board = useGraph.getState().snapshot()
+    expect(contextEntryForCard(board, { card: board.cards[0], groupMode: 'compress' }).text).toBe(`Short\nDraft: ${incomplete}`)
+  })
+
+  it('goes with a kept version that is not the chosen one', () => {
+    useGraph.setState({ cards: [card('result', 'result')], outputs: [{ id: 'out', resultCardId: 'result', chosenVersionId: 'whole', versions: [
+      { ...half, accepted: true }, { ...half, id: 'whole', number: 2, text: 'Whole', provisional: false, provisionalReason: undefined },
+    ] }] })
+    const board = useGraph.getState().snapshot()
+    expect(groupMemberCompressionText(board, board.cards[0])).toContain('v1 (kept, incomplete):\nHalf')
+  })
+})
 
 describe('connected cards that cannot be compacted', () => {
   const long = (id: string) => card(id, 'note', { blocks: [{ id: `${id}-text`, text: 'word '.repeat(400_000) }] })
