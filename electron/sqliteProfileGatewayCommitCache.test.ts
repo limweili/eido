@@ -73,10 +73,12 @@ describe('Gateway edits on one open Profile', () => {
     expect(await passes(() => store.applyAgentCommandBatch(create(8, 'second'), 'cli')))
       .toEqual({ reads: 1, checks: 1 })
     expect(await passes(() => store.applyAgentCommandBatch(create(9, 'dry', true), 'cli')))
-      .toEqual({ reads: 0, checks: 0 })
+      .toEqual({ reads: 1, checks: 1 })
+    expect(await passes(() => store.applyAgentCommandBatch(create(9, 'third'), 'cli')))
+      .toEqual({ reads: 1, checks: 1 })
     expect(await passes(() => store.query({ recordKinds: ['card'] })))
       .toEqual({ reads: 0, checks: 0 })
-    expect(await passes(async () => store.commitGuiProjectionRevision(await moveCard(store, 9))))
+    expect(await passes(async () => store.commitGuiProjectionRevision(await moveCard(store, 10))))
       .toEqual({ reads: 0, checks: 0 })
   })
 
@@ -103,22 +105,91 @@ describe('Gateway edits on one open Profile', () => {
   it.each([
     ['a replay', create(7, 'first')],
     ['a stale request', create(7, 'stale')],
+    ['a reused key', { ...create(8, 'other'), idempotencyKey: 'key-first' }],
+    ['a dry run', create(8, 'dry', true)],
+    ['a command that cannot apply', deleteCard(8, 'card-absent')],
     ['an edit', create(8, 'second')],
   ])('refuses %s when the file was damaged outside SQLite', async (_name, request) => {
     const { open, databasePath } = profile()
     const { store, database } = open()
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
-    database().exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA cache_size = 0; PRAGMA shrink_memory')
-    const offset = readFileSync(databasePath).indexOf('Synthetic source note')
-    expect(offset).toBeGreaterThan(0)
-    const file = openSync(databasePath, 'r+')
-    writeSync(file, Buffer.from('"'), 0, 1, offset)
-    closeSync(file)
+    writeOutsideSqlite(database(), databasePath, '"')
 
     expect(await store.applyAgentCommandBatch(request, 'cli'))
       .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
     expect(database().prepare('SELECT current_revision FROM profile_meta').get())
       .toEqual({ current_revision: 8 })
+  })
+
+  it.each([
+    ['another Card', create(8, 'second')],
+    ['the changed Card', deleteCard(8, 'card-note')],
+  ])('accepts an edit of %s at once when valid text changed outside SQLite', async (name, request) => {
+    const { open, databasePath } = profile()
+    const { store, database } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    writeOutsideSqlite(database(), databasePath, 'Different')
+    const planned = vi.spyOn(planner, 'planProfileAgentCommandBatch')
+    const reads = vi.spyOn(profileRecords, 'readDocument')
+
+    const answer = await store.applyAgentCommandBatch(request, 'cli')
+    expect(answer).toMatchObject({ ok: true, value: { revision: 9, replayed: false } })
+    const texts = planned.mock.calls.map(([document]) => JSON.stringify(document).includes('Different'))
+    expect([texts[0], texts.at(-1)]).toEqual([false, true])
+    expect(reads.mock.calls.length).toBe(name === 'another Card' ? 3 : 2)
+    expect(database().prepare(`SELECT COUNT(*) AS edits, COUNT(DISTINCT client_txn_id) AS txns
+      FROM profile_agent_command_events`).get()).toEqual({ edits: 2, txns: 2 })
+    expect(await store.applyAgentCommandBatch(request, 'cli')).toEqual({
+      ok: true,
+      value: { ...(answer.ok ? answer.value : {}), replayed: true },
+    })
+    await expectSameAsReopened(store, open)
+  })
+
+  it('starts again from the disk once, and only when it started from the kept document', async () => {
+    let wrong = false
+    let writes = 0
+    const { open } = profile()
+    const opened = open({
+      beforeCommit: () => {
+        writes += 1
+        if (wrong) opened.database().exec(CHANGE_NOTE_TEXT)
+      },
+    })
+    const edit = async (request: ProfileAgentCommandRequest) => {
+      writes = 0
+      const { ok } = await opened.store.applyAgentCommandBatch(request, 'cli')
+      return { ok, writes }
+    }
+    wrong = true
+    expect(await edit(create(7, 'cold'))).toEqual({ ok: false, writes: 1 })
+    wrong = false
+    expect(await edit(create(7, 'first'))).toEqual({ ok: true, writes: 1 })
+    expect(await edit(create(8, 'second'))).toEqual({ ok: true, writes: 1 })
+    wrong = true
+    expect(await edit(create(9, 'third'))).toEqual({ ok: false, writes: 2 })
+  })
+
+  it.each(['COMMIT', 'ROLLBACK'])('does not start again after a failed %s', async (statement) => {
+    let failing = false
+    let writes = 0
+    const { open } = profile()
+    const { store } = open({
+      beforeCommit: () => {
+        writes += 1
+        if (failing && statement === 'ROLLBACK') throw new Error('synthetic failure')
+      },
+      failStatement: (sql) => failing && sql === statement,
+    })
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    failing = true
+    writes = 0
+    expect(await store.applyAgentCommandBatch(create(8, 'second'), 'cli')).toMatchObject({
+      ok: false,
+      currentRevision: 8,
+      ...(statement === 'ROLLBACK' ? { code: 'corrupt-or-recovery-required' } : {}),
+    })
+    expect(writes).toBe(1)
   })
 
   it.each(['another connection', 'the same connection'])('plans the next edit from what %s wrote', async (writer) => {
@@ -128,15 +199,7 @@ describe('Gateway edits on one open Profile', () => {
     if (writer === 'another connection') elsewhere(databasePath, CHANGE_NOTE_TEXT)
     else database().exec(CHANGE_NOTE_TEXT)
 
-    expect(await store.applyAgentCommandBatch({
-      ...create(8, 'delete'),
-      commands: [{
-        version: 1,
-        id: 'delete',
-        name: 'card.delete',
-        payload: { ideaId: 'idea-main', cardId: 'card-note' },
-      }],
-    }, 'cli')).toMatchObject({ ok: true, value: { revision: 9 } })
+    expect(await store.applyAgentCommandBatch(deleteCard(8, 'card-note'), 'cli')).toMatchObject({ ok: true, value: { revision: 9 } })
     expect(database().prepare(`SELECT before_json FROM profile_agent_command_record_changes
       WHERE revision = 9 AND record_id = 'block-note'`).get())
       .toMatchObject({ before_json: expect.stringContaining('Text from elsewhere') })
@@ -176,15 +239,7 @@ describe('Gateway edits on one open Profile', () => {
     elsewhere(databasePath, `UPDATE profile_gui_projection_record_changes
       SET after_digest = '${'0'.repeat(64)}' WHERE record_id = 'card-note'`)
 
-    expect(await store.applyAgentCommandBatch({
-      ...create(9, 'delete'),
-      commands: [{
-        version: 1,
-        id: 'delete',
-        name: 'card.delete',
-        payload: { ideaId: 'idea-main', cardId: 'card-note' },
-      }],
-    }, 'cli')).toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
+    expect(await store.applyAgentCommandBatch(deleteCard(9, 'card-note'), 'cli')).toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
     expect(store.currentRevision()).toBe(9)
   })
 
@@ -196,7 +251,7 @@ describe('Gateway edits on one open Profile', () => {
         if (failing && failure === 'a throw before commit') throw new Error('synthetic failure')
       },
       refuseHeadMove: () => failing && failure === 'a head that did not move',
-      failCommit: () => failing && failure === 'a failed COMMIT',
+      failStatement: (sql) => failing && failure === 'a failed COMMIT' && sql === 'COMMIT',
     })
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
     failing = true
@@ -222,7 +277,7 @@ describe('Gateway edits on one open Profile', () => {
         session.adoptCommitted(read)
       },
     }))
-    const opened = open({ failCommit: () => failing })
+    const opened = open({ failStatement: (sql) => failing && sql === 'COMMIT' })
     failing = true
     expect(await opened.store.applyAgentCommandBatch(create(7, 'lost'), 'cli'))
       .toMatchObject({ ok: false, currentRevision: 7 })
@@ -257,13 +312,12 @@ describe('Gateway edits on one open Profile', () => {
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
     const before = JSON.stringify(await store.logicalDocument())
     plan.mockClear()
-    expect(await store.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
-    const shared = plan.mock.calls[0]![0]
-    expect(await store.applyAgentCommandBatch(create(8, 'dry-again', true), 'cli'))
-      .toMatchObject({ ok: true })
-    expect(plan.mock.calls.at(-1)![0]).toBe(shared)
+    const reads = vi.spyOn(profileRecords, 'readDocument')
+    expect(await store.applyAgentCommandBatch(create(8, 'second'), 'cli')).toMatchObject({ ok: true })
+    expect(reads).toHaveBeenCalledTimes(1)
+    const [shared] = plan.mock.calls[0]!
     expect(unfrozenPaths(shared)).toEqual([])
-    expect(JSON.stringify(await store.logicalDocument())).toBe(before)
+    expect(JSON.stringify({ ok: true, value: shared })).toBe(before)
   })
 
   it('round-trips a document once, and never trusts one that was only marked valid', () => {
@@ -298,22 +352,20 @@ describe('Gateway edits on one open Profile', () => {
 
   it('plans in stored order after an app save that listed its records in another order', async () => {
     const { open } = profile()
-    const { store } = open()
+    const { store, database } = open()
     const save = await moveCard(store, 7)
     expect(await store.commitGuiProjectionRevision({
       ...save,
       candidate: { ...save.candidate, records: [...save.candidate.records].reverse() },
     })).toMatchObject({ ok: true })
+    const stored = database().prepare(`SELECT record_id FROM profile_records
+      ORDER BY kind, owner_id, ordinal, record_id`).all().map((row) => row.record_id)
     const plan = vi.spyOn(planner, 'planProfileAgentCommandBatch')
-    expect(await store.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
-    store.close()
-    const { store: reopened } = open()
-    expect(await reopened.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
-
-    const [warm, cold] = plan.mock.calls.map(([document]) => (
-      (document as ProfileLogicalDocument).records.map((record) => record.recordId)
-    ))
-    expect(warm).toEqual(cold)
+    const reads = vi.spyOn(profileRecords, 'readDocument')
+    expect(await store.applyAgentCommandBatch(create(8, 'second'), 'cli')).toMatchObject({ ok: true })
+    expect(reads).toHaveBeenCalledTimes(1)
+    const planned = plan.mock.calls[0]![0] as ProfileLogicalDocument
+    expect(planned.records.map((record) => record.recordId)).toEqual(stored)
   })
 
   it('verifies referenced assets before every edit', async () => {
@@ -331,11 +383,11 @@ describe('Gateway edits on one open Profile', () => {
     const { store } = open()
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
     hydrated = 0
-    expect(await store.applyAgentCommandBatch(create(8, 'dry', true), 'cli')).toMatchObject({ ok: true })
+    expect(await store.applyAgentCommandBatch(create(8, 'second'), 'cli')).toMatchObject({ ok: true })
     expect(hydrated).toBeGreaterThan(0)
     assetsReadable = false
-    expect(await store.applyAgentCommandBatch(create(8, 'second'), 'cli')).toMatchObject({ ok: false })
-    expect(store.currentRevision()).toBe(8)
+    expect(await store.applyAgentCommandBatch(create(9, 'third'), 'cli')).toMatchObject({ ok: false })
+    expect(store.currentRevision()).toBe(9)
   })
 
   it.each([1, 2, 3, 4, 5] as const)(
@@ -384,7 +436,7 @@ type Store = ReturnType<typeof createSqliteProfileRevisionStore>
 type OpenHooks = Readonly<{
   beforeCommit?: () => void
   refuseHeadMove?: () => boolean
-  failCommit?: () => boolean
+  failStatement?: (sql: string) => boolean
 }>
 
 const CHANGE_NOTE_TEXT = `UPDATE profile_records
@@ -425,7 +477,7 @@ function profile(
         )
         const exec = connection.exec.bind(connection)
         connection.exec = (sql) => {
-          if (sql === 'COMMIT' && hooks.failCommit?.() === true) throw new Error('synthetic COMMIT failure')
+          if (hooks.failStatement?.(sql) === true) throw new Error('synthetic statement failure')
           exec(sql)
         }
         return connection as unknown as SqliteDatabase
@@ -480,6 +532,15 @@ function elsewhere(databasePath: string, sql: string): void {
   database.close()
 }
 
+function writeOutsideSqlite(database: DatabaseSync, databasePath: string, text: string): void {
+  database.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA cache_size = 0; PRAGMA shrink_memory')
+  const offset = readFileSync(databasePath).indexOf('Synthetic source note')
+  expect(offset).toBeGreaterThan(0)
+  const file = openSync(databasePath, 'r+')
+  writeSync(file, Buffer.from(text), 0, text.length, offset)
+  closeSync(file)
+}
+
 async function expectSameAsReopened(
   store: Store,
   open: () => { store: Store },
@@ -520,6 +581,18 @@ function create(
       id: `create-${name}`,
       name: 'card.create',
       payload: { ideaId: 'idea-main', kind: 'note', position: { x: 900, y: 300 }, text: name },
+    }],
+  }
+}
+
+function deleteCard(expectedRevision: number, cardId: string): ProfileAgentCommandRequest {
+  return {
+    ...create(expectedRevision, 'delete'),
+    commands: [{
+      version: 1,
+      id: 'delete',
+      name: 'card.delete',
+      payload: { ideaId: 'idea-main', cardId },
     }],
   }
 }

@@ -179,6 +179,7 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
       session.assertAuthority()
       return session.ownedTransaction(mode, operation)
     },
+    keptDocument: (): ProfileRevisionDocument | undefined => latestRead?.document,
     currentDocument(connection: SqliteRuntime): ProfileRevisionDocument {
       const dataVersion = readDataVersion(connection)
       const head = connection.prepare(
