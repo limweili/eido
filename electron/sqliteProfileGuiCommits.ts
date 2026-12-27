@@ -138,6 +138,13 @@ WHERE authorization_id = ?
                 message: 'Unused GUI Idea authorization replacement raced',
               })
             }
+            if (candidateCreatedAt < Date.parse(existing.expiresAt)) {
+              authorization = {
+                ...authorization,
+                createdAt: existing.createdAt,
+                expiresAt: existing.expiresAt,
+              }
+            }
           }
           connection.prepare(`
 INSERT INTO profile_gui_idea_authorizations (
