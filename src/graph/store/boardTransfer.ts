@@ -85,7 +85,7 @@ export function createBoardTransferActions(
     set({ saveState: 'saving', nativeTransferError: null })
     let transferIpcStarted = false
     try {
-      return await enqueueStoreCatalogOp(() => withPendingBoardReplacement(async (handoffToTransition) => {
+      return await withPendingBoardReplacement(async (handoffToTransition) => {
         const freezeToken = Symbol('packaged-restore-freeze')
         packagedTransferFreezeTokens.add(freezeToken)
         try {
@@ -133,7 +133,7 @@ export function createBoardTransferActions(
         } finally {
           releaseTransferFreezeToken(freezeToken)
         }
-      }))
+      })
     } finally {
       pendingPackagedRestoreResetTokens.delete(resetToken)
       shared.activeNativeTransferCount = Math.max(0, shared.activeNativeTransferCount - 1)

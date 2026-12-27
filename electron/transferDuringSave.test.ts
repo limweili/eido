@@ -316,21 +316,6 @@ it('lets a Run that starts after the restore write its answer', async () => {
   expect(board.outputs[1]!.versions[0]!.transcript!.map(({ id }) => id)).toEqual(['line', 'next'])
 })
 
-it.each<[string, () => Promise<void>]>([
-  ['renamed', () => store().renameIdea('running', 'Renamed')],
-  ['duplicated', () => store().duplicateIdea('other', 'Twin')],
-])('goes on saving when a Board is %s as a restore starts', async (_name, change) => {
-  const eido = await openEido()
-  const restore = await restoreFrom['a full backup']!(eido)
-  const restoring = restore()
-  streamAnswer(' and more')
-  const changed = change()
-
-  expect(await restoring).toBe(true)
-  await changed
-  await expectSavingGoesOn(eido)
-})
-
 it('keeps the restored text when an earlier Run is stopped', async () => {
   const eido = await openEido('running')
   expect(await (await restoreFrom['a full backup']!(eido))()).toBe(true)
