@@ -217,7 +217,7 @@ export type SqliteProfileRecoveryManagerOptions = Readonly<{
     afterStartFreshPromotionBeforeReopen?: () => void
     onReadGenerationsRoot?: (generationsRoot: string) => void
     onReadRetainedManifest?: (manifestPath: string) => void
-    identifyReader?: () => string
+    identifyReader?: () => string | undefined
   }
 }>
 
@@ -297,7 +297,7 @@ export function createSqliteProfileRecoveryManager(
   const createOperationId = options.createOperationId ?? (() => randomUUID())
   const hydrateAsset: ProfileAssetHydrator = (payload) => options.blobStore.hydrateAsset(payload)
   const openRuntime = options.openProfileRuntime
-  const identifyReader = options.testHooks?.identifyReader ?? identifyRunningReader
+  const readerId = (options.testHooks?.identifyReader ?? identifyRunningReader)()
 
   const manager: SqliteProfileRecoveryManager = {
     initialize(observed) {
@@ -701,10 +701,10 @@ WHERE identity = 1
     manager.observeRevision(revision)
     for (const candidate of readOwnGenerations(profileId)) {
       if (candidate.sourceRevision !== revision) continue
-      const existing = checkCandidateQuickly(candidate.candidateId)
-      if (!existing) continue
+      const summary = checkCandidateQuickly(candidate.candidateId, pointOptions?.beforeRestore)
+      if (!summary) continue
       if (pointOptions?.beforeRestore) keepCopy(candidate.candidateId)
-      return { summary: existing.summary }
+      return { summary }
     }
     const candidateId = createCandidateId(revision)
     requireCandidateId(candidateId)
@@ -761,7 +761,7 @@ WHERE identity = 1
     if (beforeInspection.sha256 === database.sha256) {
       rememberReadableCopy(candidateId, complete.manifestSha256)
     }
-    const verified = checkCandidateQuickly(candidateId)
+    const verified = checkCandidateQuickly(candidateId, pointOptions?.beforeRestore)
     if (pointOptions?.beforeRestore) {
       if (!verified) return profileServiceFailure('internal')
       keepCopy(candidateId)
@@ -1158,7 +1158,8 @@ WHERE operation_id = ? AND state = ?
 
   function checkCandidateQuickly(
     candidateId: string,
-  ): VerifiedCandidate | undefined {
+    readAgain = false,
+  ): ProfileRecoveryPointSummary | undefined {
     try {
       let inspected = false
       const candidate = checkCandidate(candidateId, readTrustedAuthority(), (databasePath) => {
@@ -1171,19 +1172,20 @@ WHERE operation_id = ? AND state = ?
           ...(openRuntime ? { openRuntime } : {}),
         })
       }, (databasePath, manifestSha256) => (
-        ['-wal', '-shm', '-journal'].every((suffix) => !existsSync(`${databasePath}${suffix}`))
+        !readAgain
+        && ['-wal', '-shm', '-journal'].every((suffix) => !existsSync(`${databasePath}${suffix}`))
         && isReadableCopy(candidateId, manifestSha256)
       ))
       if (inspected) rememberReadableCopy(candidateId, candidate.manifestSha256)
-      return candidate
+      return candidate.summary
     } catch {
       return undefined
     }
   }
 
   function isReadableCopy(candidateId: string, manifestSha256: string): boolean {
+    if (!readerId) return false
     try {
-      const readerId = identifyReader()
       return options.sidecarRuntime.transaction('read', (connection) => connection.prepare(`
 SELECT 1 AS present
 FROM profile_recovery_read_copies
@@ -1195,8 +1197,8 @@ WHERE candidate_id = ? AND manifest_sha256 = ? AND reader_id = ?
   }
 
   function rememberReadableCopy(candidateId: string, manifestSha256: string): void {
+    if (!readerId) return
     try {
-      const readerId = identifyReader()
       options.sidecarRuntime.transaction('write', (connection) => {
         connection.exec(CREATE_RECOVERY_STATE_SQL)
         for (const row of connection.prepare(`
@@ -1408,14 +1410,15 @@ WHERE operation_id = ? AND state IN ('quarantined', 'staged')
   }
 }
 
-let runningReaderId: string | undefined
-
-function identifyRunningReader(): string {
-  runningReaderId ??= sha256(Buffer.concat([
-    readFileSync(__filename),
-    Buffer.from(process.versions.sqlite!, 'utf8'),
-  ]))
-  return runningReaderId
+function identifyRunningReader(): string | undefined {
+  try {
+    return sha256(Buffer.concat([
+      readFileSync(__filename),
+      Buffer.from(process.versions.sqlite!, 'utf8'),
+    ]))
+  } catch {
+    return undefined
+  }
 }
 
 function isCandidateEntry(entry: Dirent): boolean {

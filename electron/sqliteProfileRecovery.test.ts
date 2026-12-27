@@ -24,6 +24,8 @@ import {
   type ProfileSnapshot,
 } from '../src/persistence/profileServiceContract'
 import { SYNTHETIC_PNG_ASSET } from '../src/persistence/fixtures/profileFixtureCorpus'
+import { createCompleteProfileFixture } from '../src/persistence/fixtures/profileLogicalProjectionFixture'
+import { inspectSqliteProfileRevisionDatabase } from './sqliteProfileRevisionStore'
 import {
   acquireSqliteProfileOwner,
   type SqliteProfileOwnerCoordinator,
@@ -810,6 +812,65 @@ describe('a recovery copy this app has already read', () => {
     expect(openedCopies.filter((id) => id === oldest)).toHaveLength(3)
   })
 
+  it('opens the copy of the current Boards again before a restore replaces them', async () => {
+    const { save, coordinator, openedCopies } = countedCopies()
+    const oldest = await save('2026-03-10T12:00:00.000Z')
+    const current = await save('2026-03-10T12:01:00.000Z')
+    openedCopies.splice(0)
+    expect(await coordinator.createRecoveryPoint({ beforeRestore: true })).toMatchObject({ ok: true, value: { id: current } })
+    expect(openedCopies.splice(0)).toEqual([current])
+
+    await save('2026-03-10T12:02:00.000Z', undefined, false)
+    const known = await copyIds(coordinator)
+    openedCopies.splice(0)
+    expect(await coordinator.recover({
+      mode: 'restore', candidateId: oldest, expectedRevision: coordinator.recoveryHighWaterRevision(),
+    })).toMatchObject({ ok: true })
+    const [created, ...others] = openedCopies.filter((id) => !known.includes(id))
+    expect(others).toEqual([created])
+  })
+
+  it('finds the same content in a new copy with pictures as the shorter reading that it replaces', async () => {
+    const databasePath = disposableDatabasePath()
+    const coordinator = acquire(databasePath, 'owner-a', 'a', createCompleteProfileFixture().snapshot)
+    const point = await coordinator.createRecoveryPoint()
+    if (!point.ok) throw new Error('Expected a copy')
+    const copy = path.join(`${databasePath}.recovery`, 'generations', point.value.id)
+    const manifest = JSON.parse(readFileSync(path.join(copy, 'manifest.json'), 'utf8'))
+    const shorter = inspectSqliteProfileRevisionDatabase({
+      databasePath: path.join(copy, 'profile.sqlite'),
+      metadataOnly: true,
+      setAsideUnreadable: true,
+      legacyReadOnlyRecovery: true,
+      openRuntime: openTestRuntime,
+    })
+
+    expect(manifest.blobs.length).toBeGreaterThan(0)
+    expect(shorter.setAside).toBeUndefined()
+    expect({
+      profileId: shorter.profileId, sourceRevision: shorter.revision, versions: shorter.versions, blobs: shorter.blobRoots,
+    }).toEqual({
+      profileId: manifest.profileId, sourceRevision: manifest.sourceRevision, versions: manifest.versions, blobs: manifest.blobs,
+    })
+  })
+
+  it('completes nothing and removes nothing when the new copy does not rebuild to the same Boards', async () => {
+    let addDetail = false
+    const { save, coordinator, generations } = countedCopies({
+      openCopy: (location, runtime) => (addDetail ? withUnknownBoardDetail(runtime) : runtime),
+    })
+    const good: string[] = []
+    for (const minute of ['00', '01', '02']) good.push(await save(`2026-03-10T12:${minute}:00.000Z`))
+    await save('2026-03-10T12:03:00.000Z', undefined, false)
+    addDetail = true
+
+    expect(await coordinator.createRecoveryPoint()).toMatchObject({ ok: false, code: 'internal' })
+    const [unfinished, ...others] = readdirSync(generations).filter((id) => !good.includes(id))
+    expect(others).toEqual([])
+    expect(existsSync(path.join(generations, unfinished!, 'complete.json'))).toBe(false)
+    expect(good.every((id) => existsSync(path.join(generations, id)))).toBe(true)
+  })
+
   it.each([
     ['is not intact', () => undefined, false],
     ['has a broken history', breakHistory, true],
@@ -909,6 +970,18 @@ WHERE record_id = 'card-note'`)
     expect(second.openedCopies.splice(0).slice(1)).toEqual([refused])
   })
 
+  it('is recorded for the version that was running when the Profile opened', async () => {
+    let installed = 'version-one'
+    const first = countedCopies({ readerId: () => installed })
+    installed = 'version-two'
+    const copy = await first.save('2026-03-10T12:00:00.000Z')
+    await first.coordinator.close()
+
+    const second = countedCopies({ readerId: () => installed, databasePath: first.databasePath })
+    expect(await second.coordinator.createRecoveryPoint()).toMatchObject({ ok: true, value: { id: copy } })
+    expect(second.openedCopies).toEqual([copy])
+  })
+
   it('is not trusted when its data changed after it was read and before it was sealed', async () => {
     let changeNew = false
     const { save, coordinator } = countedCopies({
@@ -946,7 +1019,7 @@ WHERE record_id = 'card-note'`)
 
   it('is read again, with the same copies kept, when the earlier reading was not recorded', async () => {
     const { save, coordinator, openedCopies } = countedCopies({
-      readerId: () => { throw new Error('synthetic unknown app') },
+      readerId: () => undefined,
     })
     const ids: string[] = []
     for (const minute of ['00', '01', '02', '03']) ids.unshift(await save(`2026-03-10T12:${minute}:00.000Z`))
@@ -1293,7 +1366,7 @@ WHERE profile_id = 'profile-synthetic';
 })
 
 function countedCopies({ readerId = () => 'this-version', databasePath, openCopy = (_location, runtime) => runtime }: {
-  readerId?: () => string
+  readerId?: () => string | undefined
   databasePath?: string
   openCopy?: (location: string, runtime: SqliteRuntime) => SqliteRuntime
 } = {}) {
@@ -1313,6 +1386,27 @@ function countedCopies({ readerId = () => 'this-version', databasePath, openCopy
     },
   }, { identifyReader: readerId })
   return { ...copies, openedCopies, generations: path.join(`${copies.databasePath}.recovery`, 'generations') }
+}
+
+function withUnknownBoardDetail(runtime: SqliteRuntime): SqliteRuntime {
+  return {
+    ...runtime,
+    transaction: (mode, operation) => runtime.transaction(mode, (connection) => (
+      operation(withUnknownBoardDetail(connection))
+    )),
+    prepare: (sql) => {
+      const statement = runtime.prepare(sql)
+      return {
+        get: (...parameters) => statement.get(...parameters),
+        run: (...parameters) => statement.run(...parameters),
+        all: (...parameters) => statement.all(...parameters).map((row) => (
+          row.kind === 'board' && typeof row.payload_json === 'string'
+            ? { ...row, payload_json: JSON.stringify({ ...JSON.parse(row.payload_json), unknownDetail: true }) }
+            : row
+        )),
+      }
+    },
+  }
 }
 
 function editCopy(location: string, sql: string): void {
