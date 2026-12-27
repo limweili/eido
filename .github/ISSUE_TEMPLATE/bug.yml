@@ -1,34 +1,43 @@
-name: Something is broken
-description: Tell us what went wrong.
+name: Bug report
+description: Report a problem or unexpected behavior in Eido.
 labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Leave out keys and private Boards. This page is public.
+      value: This issue is public. Never include API keys, private Boards, or personal files.
   - type: textarea
     id: steps
     attributes:
-      label: What did you do?
-      description: List the steps so that someone else can repeat them.
+      label: Steps to reproduce
+      description: List the steps so someone else can trigger the same problem.
+      placeholder: |
+        1. Open a Board
+        2. Create a Card
+        3. ...
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
-      label: What happened, and what did you expect?
+      label: Actual vs expected behavior
+      description: Explain what happened, what you expected instead, and paste any error messages.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Eido version
-      placeholder: 0.3.0
+      description: Find this in Eido settings or note the commit if running from source.
+      placeholder: 1.0.0
     validations:
       required: true
   - type: dropdown
     id: system
     attributes:
       label: Operating system
-      options: [Windows, macOS, Linux from source]
+      options:
+        - Windows
+        - macOS
+        - Linux (built from source)
     validations:
       required: true

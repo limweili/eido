@@ -1,61 +1,46 @@
 # Eido
 
-Eido is a whiteboard for thinking. You put notes, images and questions on a
-Board and connect them. The connections decide what an AI reads when you ask it
-something. Answers stay on the Board beside the Cards that shaped them.
+Eido is a local-first visual workspace for thinking with AI. Put notes, images, and questions on a **Board**, draw **Connections** between them to control what the AI reads, and keep answers beside the ideas that shaped them.
 
-Eido is free software under the [GNU General Public License v3.0](LICENSE).
-Your Boards stay on your computer. You need no account, and Eido collects no
-usage data. Boards, exports, the `eido` command and the MCP server work offline.
-[What goes online](#what-goes-online) lists every reason to use the network.
+Your Boards stay on your computer with no account and no telemetry. Boards, exports, the `eido` CLI, and the MCP server all work offline. Eido is free software under the [GNU General Public License v3.0](LICENSE).
 
-## Download
+## Download and install
 
-Get the installer from [eido.so](https://eido.so/#download):
+Download the desktop installer from [eido.so](https://eido.so/#download):
 
-- [Mac with Apple silicon](https://updates.eido.so/Eido-latest-arm64.dmg)
-- [Windows, 64-bit](https://updates.eido.so/Eido-latest-x64.exe). The installer
-  is not signed, so Windows may show a warning. Select **More info**, then
-  **Run anyway**.
+- [macOS with Apple silicon (.dmg)](https://updates.eido.so/Eido-latest-arm64.dmg)
+- [Windows, 64-bit (.exe)](https://updates.eido.so/Eido-latest-x64.exe)
 
-From version 1.0, an installed Eido looks for a new version by itself and asks
-before it installs one. To update an older version, install the newest one over it.
+The Windows installer is not signed with a Windows code-signing certificate yet, so Windows SmartScreen may show a warning. Select **More info**, then **Run anyway**.
 
-## Use AI
+## How Eido works
 
-AI is optional. Eido can use Claude Code, Codex or Antigravity on your computer
-with your own login, or an OpenRouter key that you add in **Settings**. A Linkup
-key adds web search. You pay the provider directly.
+- **Boards and Cards:** A **Board** is a canvas workspace. Each item on a Board is a **Card**, such as a note, image, title, group, Mod, or AI question and answer.
+- **Connections control AI context:** When you ask an AI a question, Eido follows **Strong** Connections back through linked Cards to build context and skips anything marked with an **Avoid** Connection. Follow-up messages in the same thread also send Cards that changed since the previous turn.
+- **Optional AI providers:** AI is optional. Connect Claude Code, Codex, or Antigravity installed on your computer using your own login, or add an OpenRouter API key in **Settings**. Add a Linkup API key for web search. You pay each provider directly.
+- **Working folders:** Attach local folders to a Board so local AI tools can read and edit files inside them. All local AI tools on that Board share its attached folders, so attach only folders you trust.
 
-When you ask, the AI gets your question and the Cards that lead to it. Eido
-follows **Strong** Connections back as far as they go, so a long chain sends more
-text. A later message in the same conversation also sends the Cards that changed.
+## Privacy and network access
 
-The AI tools on your computer can read and change files in the folders that you
-add to a Board. All such tools on that Board share its folders. Add only folders
-that you trust.
+Eido connects to the internet only in the cases below. See [SECURITY.md](SECURITY.md) and the [privacy page](https://eido.so/privacy) for details.
 
-## What goes online
-
-| What | When |
+| Service | When Eido connects |
 | --- | --- |
-| AI providers | When you ask an AI. An OpenRouter key is also used to read the limits of its models. The public OpenRouter model list loads when you open that list, also without a key. |
-| Linkup | When an AI searches or reads the web with your Linkup key. |
-| Websites that you link to | When a note gets a link, when you refresh its preview, and again when you open a Board with previews after a restart, because the pictures are not saved. The website sees your network address. |
-| Makers of AI tools | When you ask Eido to install Claude Code, Codex or Antigravity. On Windows, the install uses Microsoft's WinGet. |
-| `updates.eido.so` | From version 1.0: soon after an installed Eido starts, and every six hours while it runs. |
+| AI providers | When you run an AI question. With an OpenRouter key, Eido also checks model limits. Opening the OpenRouter model picker loads the public model list even without a key. |
+| Linkup | When an AI searches or reads web pages using your Linkup key. |
+| Websites you link to | When you paste a link into a note, refresh its preview, or reopen a Board with link previews after restarting Eido. Preview images are not saved locally, and the linked site sees your IP address. |
+| AI tool installers | When you ask Eido to install Claude Code, Codex, or Antigravity. On Windows, Eido installs them through Microsoft WinGet. |
+| `updates.eido.so` | Shortly after an installed copy of Eido starts, and every six hours while it stays open. |
 
-Your AI tools contact their own provider under your account with it.
+Local AI tools communicate directly with their own providers under your account with them.
 
 ## Use Eido from other apps
 
-Open **Settings**, then **Other apps**, to connect a tool that speaks MCP or to
-install the `eido` command. Run `eido` to see what it can do.
+Eido includes a local `eido` CLI and MCP server so external scripts and AI agents can read and update your Boards offline. Open **Settings**, then **Other apps**, to install the `eido` command or copy the MCP setup. Run `eido` to see available commands.
 
 ## Build from source
 
-You need Git and Node.js 26.15.1, the version that builds each release. Node.js
-24.7 or later in the 24 line also works.
+Requires Git and Node.js. See [CONTRIBUTING.md](CONTRIBUTING.md#prerequisites) for supported versions.
 
 ```sh
 git clone https://github.com/limweili/eido.git
@@ -64,17 +49,18 @@ npm ci
 npm start
 ```
 
-`npm start` builds and opens the desktop app on Windows x64 and on Macs with
-Apple silicon. It opens the same Boards as an installed Eido. To work without
-touching them, use a [test Profile](CONTRIBUTING.md#open-the-app-without-your-own-boards).
+`npm start` builds and opens the desktop app on Windows x64 and macOS with Apple silicon.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to build an installer, run the tests and send
-a change.
+> **Note:** `npm start` opens the same real Boards as an installed copy of Eido. Close any installed Eido window first, or [run the desktop app with a test Profile](CONTRIBUTING.md#run-the-desktop-app-with-a-test-profile).
 
-## More
+For browser-only development, run `npm run dev`.
 
-- [Words used in Eido](CONTEXT.md)
-- [Report a security problem](SECURITY.md)
-- [Use of the Eido name and logo](BRAND.md)
-- [Code of conduct](CODE_OF_CONDUCT.md)
-- [Licences of the packages in Eido](release/packaged/THIRD_PARTY_NOTICES.txt)
+## Documentation
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): local setup, testing, installers, and pull requests
+- [CONTEXT.md](CONTEXT.md): terminology and performance rules
+- [AGENTS.md](AGENTS.md): guide for AI coding agents
+- [SECURITY.md](SECURITY.md): vulnerability reporting and security model
+- [BRAND.md](BRAND.md): name and logo policy
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): community standards
+- [THIRD_PARTY_NOTICES.txt](release/packaged/THIRD_PARTY_NOTICES.txt): third-party licenses

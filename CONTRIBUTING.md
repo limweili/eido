@@ -1,41 +1,43 @@
-# Contribute to Eido
+# Contributing to Eido
 
-Bug reports, ideas and code are welcome. For a large change, open an issue first
-so that we can agree on it before you spend time.
+Bug reports, feature ideas, and pull requests are welcome. For a large change, open an issue first so we can agree on the approach before you start coding.
 
-## Set up
+## Prerequisites
 
-1. Install Git and Node.js 26.15.1. Node.js 24.7 or later in the 24 line also works.
-2. Sign in to GitHub, open [the repository](https://github.com/limweili/eido) and
-   select **Fork**. The fork is your own copy, where you can push.
-3. Run this on Windows, macOS or Linux, with your GitHub name in the address:
+- **Git**
+- **Node.js:** Use the exact version pinned in [.github/node-version](.github/node-version) for CI and releases. Node.js `24.7+` below 25 and `26.9+` work for every task, including packaging and SQLite backup tests. Avoid Node.js `26.0` through `26.8` because of an upstream `node:sqlite` `backup()` hang. Node.js `22.18.0+` with npm `10+` works for browser dev and unit tests.
+- **C compiler (optional for dev, required for strict desktop builds and installers):** Builds the native helper in `native/profile-live-gateway` that links the `eido` CLI to a running desktop app.
+  - Windows x64: Visual Studio Build Tools with **Desktop development with C++**
+  - macOS Apple silicon: `xcode-select --install`
+
+## Set up locally
+
+Fork [limweili/eido](https://github.com/limweili/eido), clone your fork, and install dependencies:
 
 ```sh
-git clone https://github.com/<your GitHub name>/eido.git
+git clone https://github.com/<your-github-username>/eido.git
 cd eido
 git remote add upstream https://github.com/limweili/eido.git
 npm ci
 ```
 
-## Run
+## Run Eido locally
 
-| Command | Result |
-| --- | --- |
-| `npm run dev` | Starts the canvas for your browser at the address it prints. Its Boards are in one file in your temporary folder. |
-| `npm start` | Builds and opens the desktop app, with the Boards of your installed Eido. Close the installed Eido first. |
+| Command | Mode | Where Boards are stored |
+| --- | --- | --- |
+| `npm run dev` | Browser canvas | One file in your system temp folder. Best for fast UI work. |
+| `npm start` | Desktop app (Windows x64, macOS Apple silicon) | Your real installed Eido Profile. Close the installed app first. |
 
-To keep browser Boards elsewhere, set `EIDO_DATA_FILE` to a file path first. In
-PowerShell: `$env:EIDO_DATA_FILE = '.local/test-board.json'`. In a Mac or Linux
-shell: `export EIDO_DATA_FILE=.local/test-board.json`.
+To store browser dev Boards at a specific path, set `EIDO_DATA_FILE` before running `npm run dev`:
 
-The desktop app runs on Windows x64 and Macs with Apple silicon. A C compiler is
-optional: without one, `npm start` skips a small helper that connects the `eido`
-command to the open app. The helper needs Visual Studio Build Tools with
-**Desktop development with C++** on Windows, or `xcode-select --install` on a Mac.
+- PowerShell: `$env:EIDO_DATA_FILE = '.local/test-board.json'`
+- macOS / Linux: `export EIDO_DATA_FILE=.local/test-board.json`
 
-### Open the app without your own Boards
+Without a C compiler, `npm start` skips the optional native CLI helper.
 
-Build the app, then start it with an empty test Profile in the temporary folder:
+### Run the desktop app with a test Profile
+
+Build and launch Eido against an empty temporary Profile so your real Boards stay untouched:
 
 ```sh
 npm run build -- --mode desktop-proof
@@ -49,103 +51,54 @@ mkdir -Force "$env:TEMP\eido-profile-proof-dev"
 npx electron . --eido-profile-synthetic-proof "--eido-profile-proof-root=$env:TEMP\eido-profile-proof-dev"
 ```
 
-On a Mac:
+On macOS:
 
 ```sh
 mkdir -p "${TMPDIR}eido-profile-proof-dev"
 npx electron . --eido-profile-synthetic-proof "--eido-profile-proof-root=${TMPDIR}eido-profile-proof-dev"
 ```
 
-### Build an installer
+## Test and verify
 
-```sh
-npm run installer -- 1.0.0
-```
-
-This makes the `.exe` on Windows x64 and the `.dmg` on a Mac with Apple silicon,
-in `.local/installer/output`, with the same settings as the installers on eido.so.
-It needs the C compiler, and the first run downloads Electron and the packaging
-tools. The app is named **Eido Unofficial** and says that it is unsigned, so
-Windows and macOS warn about it. It installs beside the official Eido and opens
-the same Boards. Close one before you open the other.
-
-The scripts and keys that sign and publish the official Eido are not in this
-repository.
-
-## Test
-
-| Command | Checks |
+| Command | What it checks |
 | --- | --- |
-| `npm run typecheck` | Types |
-| `npm test` | App tests |
-| `npm run test:ci-tools` | Tests of the build scripts |
-| `npm run build` | Production build |
-| `npm run build:electron:strict` | The desktop build that GitHub also runs on Windows and macOS. It needs the C compiler. |
-| `npm run ci:required` | The main checks of a pull request, about 5 to 10 minutes. It reinstalls the packages first. |
+| `npm run check` | Fast local loop: toolchain policy, typecheck, import boundaries, and unit tests. |
+| `npx vitest run <path>` | Runs one test file, such as `npx vitest run src/graph/store.test.ts`. |
+| `npm run ci:required` | Full PR gate: runs `npm ci`, production audit, CI tool tests, design-system check, typecheck, import rules, build, bundle budget, and unit tests. Takes 5 to 10 minutes. |
+| `npm run build:electron:strict` | Desktop build with the required native C helper. Runs in CI on Windows and macOS; needs a C compiler. |
+| `npm run desktop:smoke` | Packages the desktop app and runs smoke tests against a temporary Profile. Needs a C compiler. |
 
-To run one test file: `npx vitest run src/graph/store.test.ts`.
-
-Browser tests run on macOS and Linux. Install the browser once, then run them:
+For browser smoke tests on macOS and Linux:
 
 ```sh
 npx playwright install chromium --only-shell
 npm run test:browser:smoke
 ```
 
-`npm run desktop:smoke` packages the app and tests the package with a temporary
-Profile. It needs the C compiler.
+## Build an unofficial installer
 
-### Compare with the released app
-
-The judge in `judge/` runs the same steps in released Eido 0.3.0 and in your
-build, then compares what each one saved and showed. It runs on Windows and is
-optional. Use it for a change that must not alter behaviour. If you change behaviour
-on purpose, name the differences that you expect in the pull request.
-
-Get the released app once. You need [7-Zip](https://www.7-zip.org/) with `7z` on
-your `PATH`. In PowerShell, from the repository folder:
-
-```powershell
-mkdir .local/released
-curl.exe -o .local/Eido-0.3.0-x64.exe https://updates.eido.so/Eido-0.3.0-x64.exe
-Get-FileHash .local/Eido-0.3.0-x64.exe
+```sh
+npm run installer -- 1.0.0
 ```
 
-Go on only if the hash is
-`E757C95535D5A125D4528C03AE582375BE17CF739DDC250A43127692BB8F2110`:
+Creates a `.exe` on Windows x64 or a `.dmg` on macOS Apple silicon in `.local/installer/output`. Requires a C compiler; the first run downloads Electron and packaging tools.
 
-```powershell
-7z x .local/Eido-0.3.0-x64.exe -o".local/installer"
-7z x '.local/installer/$PLUGINSDIR/app-64.7z' -o".local/unpacked"
-npx asar extract .local/unpacked/resources/app.asar .local/released
-```
+- Packaged as **Eido Unofficial** and unsigned, so Windows and macOS show security warnings.
+- Installs beside official Eido and shares the same Boards folder. Close one before opening the other.
+- Official signing scripts and keys are not in this repository.
 
-These steps unpack the installer and do not install it. The judge also takes a small
-helper program from `.local/released` when you have no C compiler.
+## Submit a pull request
 
-Build your version and compare it:
-
-```powershell
-npm run build -- --mode desktop-proof
-npm run build:electron
-node judge/run.mjs --old .local/released --new . --case smoke-first-note
-```
-
-Use `--core` in place of `--case` for the main cases, or leave both out to run all
-cases. `--jobs 5` runs five at a time. A full run with five takes about an hour.
-
-## Send a change
-
-1. Start a branch from the newest code:
+1. Start a branch from `upstream/main`:
 
    ```sh
    git fetch upstream
    git switch -c my-change upstream/main
    ```
 
-2. Make the change. Add or change a test when behaviour changes.
+2. Make your change and add or update tests for behavior changes.
 3. Run `npm run ci:required`.
-4. Commit with a sign-off, then push the branch to your fork:
+4. Commit with a DCO sign-off and push:
 
    ```sh
    git add -A
@@ -153,39 +106,32 @@ cases. `--jobs 5` runs five at a time. A full run with five takes about an hour.
    git push -u origin my-change
    ```
 
-   To check the sign-off before you push:
-   `node scripts/ci/sign-off.mjs $(git rev-parse upstream/main) $(git rev-parse HEAD)`
+   Check commit sign-offs locally before pushing:
 
-5. Open the address that `git push` prints and select **Create pull request**. Fill
-   in the form: what changes for a person who uses Eido, and how you tested it.
+   ```sh
+   node scripts/ci/sign-off.mjs $(git rev-parse upstream/main) $(git rev-parse HEAD)
+   ```
 
-If this is your first contribution, the tests on GitHub wait until a maintainer
-approves them. After that they start at each push. When a test fails, commit the
-fix with a sign-off and push again to the same branch.
+5. Open the pull request URL printed by `git push` and fill out the template.
 
-A maintainer reads the change, may ask for something, and merges it when the
-tests pass.
+For first-time contributors, GitHub Actions waits for a maintainer to approve the workflow run. After approval, checks run on every push.
 
-### Rules for a change
+## Contribution rules
 
-- Test with made-up Boards. Keep real Boards, Profiles and keys out of commits,
-  issues and pull requests.
-- Write code that needs no comments. Comments that a tool reads are fine.
-- Boards, exports, the `eido` command and MCP must keep working offline.
+- **Protect private data:** Test only with made-up Boards and temporary Profiles. Never include real Boards, Profiles, or keys in commits, issues, or PRs.
+- **Keep Eido offline-capable:** Boards, exports, the `eido` CLI, and MCP must keep working offline.
+- **Use Eido terminology:** Follow [CONTEXT.md](CONTEXT.md).
+- **Avoid prose comments:** Write self-explanatory code. Tool directives like `// @vitest-environment jsdom` are allowed.
 
-### Your sign-off
+## Commit sign-off (DCO)
 
-Eido uses the [Developer Certificate of Origin](https://developercertificate.org/).
-With your sign-off you state that you wrote the change or may submit it under the
-project licence. `git commit -s` adds it with the name and email address in your
-Git settings. Both become public with the commit. GitHub can give you a
-[private address](https://github.com/settings/emails) to use instead of your own.
+Eido uses the [Developer Certificate of Origin](https://developercertificate.org/). `git commit -s` adds a `Signed-off-by:` line from your Git name and email, confirming you have the right to submit the change under the project license. Both become public in Git history; configure a [GitHub noreply email](https://github.com/settings/emails) if you prefer privacy.
 
-If you forgot it, run this and push again:
+To add sign-offs retroactively:
 
 ```sh
 git rebase --signoff upstream/main
 git push --force-with-lease
 ```
 
-Your change is licensed under the [GNU General Public License v3.0](LICENSE).
+All contributions are licensed under the [GNU General Public License v3.0](LICENSE).

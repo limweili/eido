@@ -1,13 +1,15 @@
 # Code of conduct
 
-Be kind, and assume that others mean well. Criticise ideas and code, not people.
+## Expected behavior
 
-Harassment, insults, threats, unwanted sexual attention and publishing another
-person's private information are not accepted in issues, pull requests or any
-other place of this project.
+Be respectful, assume good intent, and focus feedback on ideas and code rather than people.
 
-Report a problem in private through the
-[GitHub report form](https://github.com/limweili/eido/security/advisories/new)
-and start the title with "Conduct". The maintainers read each report and keep
-the reporter's name private. They can remove content, and they can block a person
-for a time or for good.
+## Unacceptable behavior
+
+Harassment, insults, threats, unwelcome sexual attention, and publishing another person's private information are not tolerated in issues, pull requests, discussions, or any other project space.
+
+## Reporting and enforcement
+
+Report a violation privately through the [GitHub private report form](https://github.com/limweili/eido/security/advisories/new) and begin the title with `Conduct`.
+
+Maintainers review every report and keep the reporter's identity private. Depending on severity, maintainers may remove content or issue a temporary or permanent ban.
