@@ -210,21 +210,22 @@ export function createProfileUtilityHost(
         ? captured.portableTempRoot
         : undefined
 
-      const status = await coordinator.status()
-      if (status.ok) return createProfileUtilityReady(
-        captured.route,
-        'ready',
-        status.value.revision,
-      )
-      if (status.code === 'corrupt-or-recovery-required') {
-        return createProfileUtilityReady(
-          captured.route,
-          'recovery-required',
-          coordinator.recoveryHighWaterRevision(),
-        )
+      const opened = captured.route === 'active-owner'
+        ? await coordinator.profileHeaderAndSettings()
+        : await coordinator.status()
+      if (opened.ok) return createProfileUtilityReady(captured.route, {
+        state: 'ready',
+        profileId: opened.value.profileId,
+        revision: opened.value.revision,
+      })
+      if (opened.code === 'corrupt-or-recovery-required') {
+        return createProfileUtilityReady(captured.route, {
+          state: 'recovery-required',
+          currentRevision: coordinator.recoveryHighWaterRevision(),
+        })
       }
       await closeCoordinator()
-      return createProfileUtilityFatal(status)
+      return createProfileUtilityFatal(opened)
     },
 
     async handle(candidate) {

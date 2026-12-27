@@ -170,10 +170,8 @@ export async function createInstalledProfileRouter(
     recoveryRequired = true
     recoveryCurrentRevision = ready.currentRevision
   } else {
-    const hydrated = await hydrateAndReset(ready.revision)
-    if (!hydrated.ok) {
-      throw new Error(`Installed Profile hydration failed: ${hydrated.message}`)
-    }
+    authoritativeProfileId = ready.profileId
+    scheduler = createScheduler(ready.revision)
   }
 
   function createScheduler(
@@ -250,15 +248,17 @@ export async function createInstalledProfileRouter(
     return hydrated
   }
 
-  async function hydrateAndReset(
-    expectedRevision?: number,
-  ): Promise<ProfileServiceResult<ProfileSnapshot>> {
-    const hydrated = await hydrate(expectedRevision)
-    if (!hydrated.ok) return hydrated
-    scheduler = createScheduler(hydrated.value.revision)
-    recoveryRequired = false
-    recoveryCurrentRevision = undefined
-    return hydrated
+  function refuseUnreadRendererWork(failure: ProfileServiceFailure, revision: number): void {
+    if (failure.code === 'corrupt-or-recovery-required') {
+      scheduler = undefined
+      rendererRehydrationGuard = undefined
+      pendingHydrationAcknowledgement = undefined
+      acceptedHydrationAcknowledgement = undefined
+      recoveryRequired = true
+      recoveryCurrentRevision = revision
+    } else if (rendererRehydrationGuard === undefined && issuedHydrationEpochs.size === 0) {
+      requireRendererRehydration(Object.freeze({ kind: 'conflict', revision }))
+    }
   }
 
   async function choosePickerPath(
@@ -591,7 +591,10 @@ export async function createInstalledProfileRouter(
             expectedRevision = flushed.value.revision
           }
           const hydrated = await hydrate(expectedRevision)
-          if (!hydrated.ok) return bridgeFailure(request, hydrated)
+          if (!hydrated.ok) {
+            refuseUnreadRendererWork(hydrated, expectedRevision)
+            return bridgeFailure(request, hydrated)
+          }
           const guard = rendererRehydrationGuard
           if (guard?.kind === 'lifecycle'
             && guard.revision === guard.receipt.revision

@@ -620,7 +620,7 @@ describe('installed Profile router', () => {
           order.push(`hydrate:${revision}`)
           return ok(profileSnapshot(
             revision,
-            'profile-before',
+            'profile-default',
             hydration === 1 ? 'en-AU' : 'fr-FR',
             revision >= 2 ? 'idea-copy' : 'idea-main',
           ))
@@ -697,7 +697,7 @@ describe('installed Profile router', () => {
       },
     }, 'renderer-duplicate'))
     await Promise.resolve()
-    expect(order).toEqual(['hydrate:0', 'commit:0'])
+    expect(order).toEqual(['commit:0'])
 
     revision = 1
     firstCommit.resolve(ok({ revision, generation: 1, authorizationIds: [] }))
@@ -716,7 +716,6 @@ describe('installed Profile router', () => {
       error: { code: 'conflict', currentRevision: 2 },
     })
     expect(order).toEqual([
-      'hydrate:0',
       'commit:0',
       'confirm:1',
       'duplicate',
@@ -757,7 +756,6 @@ describe('installed Profile router', () => {
       'renderer-after-rehydrate',
     ))).resolves.toMatchObject({ ok: true, value: { revision: 3 } })
     expect(order).toEqual([
-      'hydrate:0',
       'commit:0',
       'confirm:1',
       'duplicate',
@@ -1074,7 +1072,7 @@ describe('installed Profile router', () => {
       ok: false,
       error: { code: 'internal' },
     })
-    expect(calls).toEqual(['hydrate', 'confirm-revision', 'authorize-ordinary-idea-create'])
+    expect(calls).toEqual(['confirm-revision', 'authorize-ordinary-idea-create'])
   })
 
   it.each([
@@ -1155,7 +1153,7 @@ describe('installed Profile router', () => {
     })
     await expect(router.route(bridgeRequest('status', {}, `after-${operation}-mismatch`)))
       .resolves.toMatchObject({ ok: false, error: { code: 'internal' } })
-    expect(calls).toEqual(['hydrate', 'confirm-revision', operation])
+    expect(calls).toEqual(['confirm-revision', operation])
   })
 
   it('fails closed when the host repeats a still-pending hydration epoch', async () => {
@@ -1362,7 +1360,6 @@ describe('installed Profile router', () => {
       value: { revision: 4, ideaId: 'idea-main', resultCardId: 'card-result' },
     })
     expect(calls.map(({ operation }) => operation)).toEqual([
-      'hydrate',
       'confirm-revision',
       'agent-card-neighbors',
       'agent-card-set-bounds',
@@ -1462,7 +1459,7 @@ describe('installed Profile router', () => {
       ok: true,
       value: receipt,
     })
-    expect(order).toEqual(['hydrate', 'confirm-revision', 'apply-agent-command-batch'])
+    expect(order).toEqual(['confirm-revision', 'apply-agent-command-batch'])
     expect(notifiedRevisions).toEqual([5])
     expect(barrierFailures).toHaveLength(1)
     await expect(router.route(bridgeRequest(
@@ -1477,7 +1474,7 @@ describe('installed Profile router', () => {
       ...commandRequest,
       idempotencyKey: 'blocked-after-barrier-exhaustion',
     })).resolves.toMatchObject({ ok: false, code: 'busy' })
-    expect(order).toEqual(['hydrate', 'confirm-revision', 'apply-agent-command-batch'])
+    expect(order).toEqual(['confirm-revision', 'apply-agent-command-batch'])
     await opened.value.close()
   })
 
@@ -2354,6 +2351,143 @@ describe('installed Profile router', () => {
     await expect(shutdown).resolves.toEqual({ state: 'recovery-only', revision: 4 })
   })
 
+  it('answers an Agent from the ready message without building a snapshot first', async () => {
+    const calls: string[] = []
+    const utility = (profileId: string): UtilityHandler => async (operation, payload) => {
+      calls.push(operation)
+      if (operation === 'confirm-revision') {
+        return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+      }
+      if (operation === 'status') return ok({ ...readyStatus(3), profileId })
+      throw new Error(`Unexpected operation ${operation}`)
+    }
+    const { router } = await launchedRouter(utility('profile-default'), 3)
+    const agent = router.openAgentService({ client: 'codex', sessionId: 'early' })
+    if (!agent.ok) throw new Error('Expected an Agent session')
+    await expect(agent.value.status()).resolves.toMatchObject({ ok: true, value: { revision: 3 } })
+    expect(calls).toEqual(['confirm-revision', 'status'])
+
+    const other = await launchedRouter(utility('profile-other'), 3)
+    await expect(other.router.route(bridgeRequest('status', {}))).resolves
+      .toMatchObject({ ok: false, error: { code: 'internal' } })
+  })
+
+  it.each([
+    ['another Profile', profileSnapshot(3, 'profile-other')],
+    ['another revision', profileSnapshot(4)],
+  ])('refuses a first hydration that shows %s than the ready message', async (_what, snapshot) => {
+    const { router } = await launchedRouter(async (operation, payload) => (
+      operation === 'hydrate'
+        ? ok(snapshot)
+        : ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+    ), 3)
+    await expect(router.route(bridgeRequest('hydrate', {}))).resolves
+      .toMatchObject({ ok: false, error: { code: 'internal' } })
+    await expect(router.route(bridgeRequest('commit-gui-projection', {
+      projection: projectionAt('idea-main'),
+    }))).resolves.toMatchObject({ ok: false, error: { code: 'internal' } })
+  })
+
+  it('opens the repair path when the first hydration finds damage', async () => {
+    const calls: string[] = []
+    let fresh = false
+    const { router, exit } = await launchedRouter(async (operation, payload) => {
+      calls.push(operation)
+      switch (operation) {
+        case 'confirm-revision':
+          return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+        case 'hydrate':
+          return fresh
+            ? ok(profileSnapshot(0, 'profile-fresh'))
+            : profileServiceFailure('corrupt-or-recovery-required')
+        case 'inspect-recovery':
+          return ok({
+            mode: 'inspect',
+            currentRevision: 3,
+            candidates: [],
+            rejectedCandidateIds: [],
+            quarantinedCurrentState: false,
+          })
+        case 'start-fresh':
+          fresh = true
+          return ok({
+            mode: 'start-fresh',
+            operationId: 'start-fresh-1',
+            previousRevision: 3,
+            profileId: 'profile-fresh',
+            revision: 0,
+            quarantinedCurrentState: true,
+          })
+        case 'close':
+          exit(0)
+          return ok({ closed: true })
+        default:
+          throw new Error(`Unexpected operation ${operation}`)
+      }
+    }, 3)
+
+    await expect(router.route(bridgeRequest('hydrate', {}))).resolves
+      .toMatchObject({ ok: false, error: { code: 'corrupt-or-recovery-required' } })
+    await expect(router.route(bridgeRequest('commit-gui-projection', {
+      projection: projectionAt('idea-main'),
+    }))).resolves.toMatchObject({ ok: false, error: { code: 'corrupt-or-recovery-required' } })
+    const agent = router.openAgentService({ client: 'codex', sessionId: 'damaged' })
+    if (!agent.ok) throw new Error('Expected an Agent session')
+    await expect(agent.value.status()).resolves
+      .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required', currentRevision: 3 })
+    await expect(router.route(bridgeRequest('inspect-recovery', {}))).resolves
+      .toMatchObject({ ok: true, value: { currentRevision: 3 } })
+    await expect(router.route(bridgeRequest('start-fresh', {}))).resolves
+      .toMatchObject({ ok: true, value: { profileId: 'profile-fresh' } })
+    await hydrateAndAcknowledge(router, 'after-damage')
+    expect(calls).toEqual(['confirm-revision', 'hydrate', 'inspect-recovery', 'start-fresh', 'hydrate'])
+    await expect(router.shutdown({ nativeGeneration: 0, revision: 0 })).resolves
+      .toEqual({ state: 'flushed', generation: 0, revision: 0 })
+  })
+
+  it('closes cleanly without a renderer checkpoint after the first hydration finds damage', async () => {
+    const { router, exit } = await launchedRouter(async (operation, payload) => {
+      if (operation === 'hydrate') return profileServiceFailure('corrupt-or-recovery-required')
+      if (operation === 'close') {
+        exit(0)
+        return ok({ closed: true })
+      }
+      return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+    }, 3)
+    await router.route(bridgeRequest('hydrate', {}))
+    await expect(router.shutdown()).resolves.toEqual({ state: 'recovery-only', revision: 3 })
+  })
+
+  it('refuses saves after a failed first hydration until one is acknowledged', async () => {
+    const calls: string[] = []
+    let failures = 1
+    const { router } = await launchedRouter(async (operation, payload) => {
+      calls.push(operation)
+      switch (operation) {
+        case 'confirm-revision':
+          return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+        case 'hydrate':
+          failures -= 1
+          return failures < 0 ? ok(profileSnapshot(3)) : profileServiceFailure('internal')
+        case 'commit-gui-projection':
+          return ok({ generation: payload.generation, revision: 4 })
+        default:
+          throw new Error(`Unexpected operation ${operation}`)
+      }
+    }, 3)
+    const save = () => router.route(bridgeRequest('commit-gui-projection', {
+      projection: projectionAt('idea-main'),
+    }))
+
+    await expect(router.route(bridgeRequest('hydrate', {}))).resolves
+      .toMatchObject({ ok: false, error: { code: 'internal' } })
+    await expect(save()).resolves
+      .toMatchObject({ ok: false, error: { code: 'conflict', currentRevision: 3 } })
+    expect(calls).not.toContain('commit-gui-projection')
+    await hydrateAndAcknowledge(router, 'second-try')
+    await expect(save()).resolves.toMatchObject({ ok: true, value: { revision: 4 } })
+  })
+
   it('makes an unexpected route exception terminal before returning internal', async () => {
     const calls: string[] = []
     const controlled = controllableFakeClient(async (operation, payload) => {
@@ -2394,7 +2528,7 @@ describe('installed Profile router', () => {
     })
     await expect(router.route(bridgeRequest('status', {}, 'after-route-throw'))).resolves
       .toMatchObject({ ok: false, error: { code: 'internal' } })
-    expect(calls).toEqual(['hydrate', 'confirm-revision', 'export-portable'])
+    expect(calls).toEqual(['confirm-revision', 'export-portable'])
   })
 
   it('catches rejected native picker promises locally as cancelled without poisoning router admission', async () => {
@@ -2714,7 +2848,7 @@ describe('installed Profile router', () => {
 
     await expect(router.route(bridgeRequest('start-fresh', {}, 'healthy-start-fresh'))).resolves
       .toMatchObject({ ok: false, error: { code: 'invalid' } })
-    expect(calls).toEqual(['hydrate'])
+    expect(calls).toEqual([])
   })
 
   it('withdraws an answer when the next waiting request ends the Profile authority', async () => {
@@ -2765,7 +2899,7 @@ describe('installed Profile router', () => {
 
     await expect(router.route(bridgeRequest('status', {}, 'after-terminal-loss'))).resolves
       .toMatchObject({ ok: false, error: { code: 'internal' } })
-    expect(calls).toEqual(['hydrate'])
+    expect(calls).toEqual([])
   })
 })
 
@@ -2790,6 +2924,22 @@ async function hydrateAndAcknowledge(
     ok: true,
     value: { acknowledged: true, ...acknowledgement },
   })
+}
+
+async function launchedRouter(handler: UtilityHandler, revision: number) {
+  const controlled = controllableFakeClient(handler, readyAt(revision))
+  const router = await createInstalledProfileRouter({
+    client: controlled.client,
+    trustedActorId: 'desktop-owner',
+    createHydrationEpoch: createSequentialHydrationEpoch(),
+    utilityExitTimeoutMs: 5,
+    createIdentity: () => ({
+      clientTxnId: 'client-1',
+      idempotencyKey: 'idempotency-1',
+      committedAt: '2026-07-18T00:00:00.000Z',
+    }),
+  })
+  return { router, exit: controlled.exit }
 }
 
 function createSequentialHydrationEpoch(): () => string {
@@ -2924,6 +3074,7 @@ function readyAt(revision: number): ProfileUtilityReadyMessage {
     kind: 'ready',
     route: 'active-owner',
     state: 'ready',
+    profileId: 'profile-default',
     revision,
   }
 }

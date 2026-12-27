@@ -73,6 +73,25 @@ describe('installed Profile main session', () => {
     expect(restored.host.shutdown).toHaveBeenCalledWith({ nativeGeneration: 3, revision: 7 })
   })
 
+  it('waits for the renderer only until it adopts the Profile or needs repair', async () => {
+    const adopted = sessionFixture('ready')
+    expect(adopted.session.awaitingRenderer()).toBe(true)
+    await acknowledgeHydration(adopted)
+    expect(adopted.session.awaitingRenderer()).toBe(false)
+    expect(sessionFixture('recovery-required').session.awaitingRenderer()).toBe(false)
+
+    const damaged = await failHydration('corrupt-or-recovery-required')
+    expect(damaged.session.awaitingRenderer()).toBe(false)
+    await damaged.session.shutdown()
+    expect(damaged.requestCheckpoint).not.toHaveBeenCalled()
+    expect(damaged.host.shutdown).toHaveBeenCalledWith(undefined)
+
+    const failed = await failHydration('internal')
+    expect(failed.session.awaitingRenderer()).toBe(true)
+    await expect(failed.session.shutdown()).rejects.toThrow('never adopted')
+    expect(failed.host.terminate).toHaveBeenCalledOnce()
+  })
+
   it('terminates an unadopted restored authority instead of requesting a false checkpoint', async () => {
     const fixture = sessionFixture('recovery-required')
     const request = Object.freeze({
@@ -163,6 +182,7 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
           kind: 'ready',
           route: 'active-owner',
           state,
+          profileId: 'profile-main',
           revision: 6,
         }
       : {
@@ -210,6 +230,25 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
       onRendererAuthorityAdopted,
     }),
   }
+}
+
+async function failHydration(code: 'corrupt-or-recovery-required' | 'internal') {
+  const fixture = sessionFixture('ready')
+  const request = Object.freeze({
+    version: PROFILE_BRIDGE_VERSION,
+    requestId: 'hydrate-1',
+    operation: 'hydrate',
+    payload: Object.freeze({}),
+  }) as ProfileBridgeRequest<'hydrate'>
+  fixture.host.route.mockResolvedValueOnce({
+    version: PROFILE_BRIDGE_VERSION,
+    requestId: request.requestId,
+    operation: request.operation,
+    ok: false,
+    error: { code, message: 'synthetic failure', retryable: false },
+  })
+  await fixture.session.route(eventFor(fixture.target), [request])
+  return fixture
 }
 
 async function acknowledgeHydration(

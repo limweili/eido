@@ -61,6 +61,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 7,
     })
     await client.ready()
@@ -109,6 +110,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 7,
     })
 
@@ -149,6 +151,7 @@ describe('Profile utility client', () => {
         kind: 'ready',
         route: 'active-owner',
         state: 'ready',
+        profileId: 'profile-default',
         revision: 0,
       })
       await expect(client.request('status', Object.freeze({}))).rejects.toMatchObject({
@@ -179,6 +182,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 2,
     })
     const first = client.request('status', Object.freeze({}))
@@ -212,6 +216,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 2,
     })
     const pending = client.request('status', Object.freeze({}))
@@ -281,6 +286,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 3,
     })
     for (let sequence = 1; sequence <= 4_097; sequence += 1) {
@@ -328,6 +334,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
     const status = client.request('status', Object.freeze({}))
@@ -366,6 +373,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
     const close = client.request('close', Object.freeze({}))
@@ -413,6 +421,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
     const close = client.request('close', Object.freeze({}))
@@ -446,6 +455,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
 
@@ -476,6 +486,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
 
@@ -553,6 +564,7 @@ describe('Profile utility client', () => {
         kind: 'ready',
         route: 'active-owner',
         state: 'ready',
+        profileId: 'profile-default',
         revision: 3,
       })
       const pending = client.request('commit-gui-projection', payload)
@@ -587,6 +599,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'exclusive-headless-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 3,
     })
     const request = agentCommandCorrelationRequest()
@@ -768,6 +781,7 @@ describe('Profile utility client', () => {
         kind: 'ready',
         route: 'exclusive-headless-owner',
         state: 'ready',
+        profileId: 'profile-default',
         revision: 3,
       })
       const pending = client.request('apply-agent-command-batch', { request })
@@ -803,6 +817,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
 
@@ -826,6 +841,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 3,
     })
     const pending = client.request('query', Object.freeze({
@@ -877,6 +893,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 3,
     })
     const pending = client.request('inspect-result', Object.freeze({
@@ -926,6 +943,7 @@ describe('Profile utility client', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 5,
     })
     const pending = client.request('changes', Object.freeze({
@@ -982,6 +1000,7 @@ async function expectAgentCommandUtilityResponse(
     kind: 'ready',
     route: 'exclusive-headless-owner',
     state: 'ready',
+    profileId: 'profile-default',
     revision: 3,
   })
   const pending = client.request('apply-agent-command-batch', { request })

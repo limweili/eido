@@ -89,6 +89,7 @@ describe('installed Profile existing-only headless lease', () => {
       kind: 'ready',
       route: 'exclusive-headless-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 4,
     })
     await Promise.resolve()
@@ -248,6 +249,7 @@ describe('installed Profile existing-only headless lease', () => {
       kind: 'ready',
       route: 'exclusive-headless-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 4,
     })
     await Promise.resolve()
@@ -350,6 +352,7 @@ describe('installed Profile existing-only headless lease', () => {
         kind: 'ready',
         route: 'exclusive-headless-owner',
         state: 'ready',
+        profileId: 'profile-default',
         revision: 4,
       })
       await Promise.resolve()

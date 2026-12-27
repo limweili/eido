@@ -50,6 +50,7 @@ describe('Profile utility client readiness timer', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 0,
     })
 
@@ -74,7 +75,7 @@ const startHost = async (
   const seed = createProductionProfileSeed()
   const coordinator = {
     owner: { ownerId: 'synthetic-owner', generation: 1, route: 'active-owner' },
-    status: async () => ({ ok: true, value: { revision: 0 } }),
+    profileHeaderAndSettings: async () => ({ ok: true, value: seed }),
     snapshot: async () => ({ ok: true, value: seed }),
     duplicateIdea: async () => ({ ok: true, value: {} }),
     close: async () => undefined,

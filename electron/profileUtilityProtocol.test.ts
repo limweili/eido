@@ -64,11 +64,14 @@ describe('Profile utility-process protocol', () => {
     expect(assertProfileUtilityParentMessage(active)).toEqual(active)
     expect(assertProfileUtilityParentMessage(headless)).toEqual(headless)
     expect(headless.payload).toMatchObject({ transport: 'mcp' })
-    expect(createProfileUtilityReady('exclusive-headless-owner', 'ready', 9)).toEqual({
+    expect(createProfileUtilityReady('exclusive-headless-owner', {
+      state: 'ready', profileId: 'profile-default', revision: 9,
+    })).toEqual({
       version: PROFILE_UTILITY_PROTOCOL_VERSION,
       kind: 'ready',
       route: 'exclusive-headless-owner',
       state: 'ready',
+      profileId: 'profile-default',
       revision: 9,
     })
     expect(() => assertProfileUtilityParentMessage({
@@ -763,8 +766,22 @@ describe('Profile utility-process protocol', () => {
     }
   })
 
+  it('refuses a ready message that does not name its Profile', () => {
+    const ready = createProfileUtilityReady('active-owner', {
+      state: 'ready', profileId: 'profile-default', revision: 9,
+    })
+    expect(assertProfileUtilityChildMessage(ready)).toEqual(ready)
+    const { profileId: _profileId, ...unnamed } = ready as typeof ready & { profileId: string }
+    expect(() => assertProfileUtilityChildMessage(unnamed)).toThrow()
+    for (const profileId of ['', 7]) {
+      expect(() => assertProfileUtilityChildMessage({ ...ready, profileId })).toThrow()
+    }
+  })
+
   it('carries trusted recovery high-water without accepting a parent revision token', () => {
-    expect(createProfileUtilityReady('active-owner', 'recovery-required', 11)).toEqual({
+    expect(createProfileUtilityReady('active-owner', {
+      state: 'recovery-required', currentRevision: 11,
+    })).toEqual({
       version: PROFILE_UTILITY_PROTOCOL_VERSION,
       kind: 'ready',
       route: 'active-owner',

@@ -24,6 +24,11 @@ describe('how the desktop app starts', () => {
     expect(main).toContain("if (process.platform !== 'darwin') session.defaultSession.setSpellCheckerEnabled(false)")
   })
 
+  it('keeps the window open when the Profile service stops before the window has its Boards', () => {
+    expect(main.match(/onTerminalLoss\(loss\) \{.*?\}/)?.[0]).toBe('onTerminalLoss(loss) { pendingTerminalLoss = loss.error '
+      + 'if (installedHost && !installedSession?.awaitingRenderer()) void failClosed(loss.error) }')
+  })
+
   it('changes no saved key while a development review looks at the real app data', () => {
     expect(main).toContain("const readOnly = credentialInstallation.access === 'read-only'")
     expect(main.match(/removeRetiredSearchCredential\(/g)).toHaveLength(1)

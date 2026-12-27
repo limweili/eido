@@ -59,7 +59,9 @@ afterEach(() => {
 
 describe('Profile utility entry termination', () => {
   it('waits for the parent to acknowledge a successful close response before exiting', async () => {
-    fakes.initialize.mockResolvedValue(createProfileUtilityReady('active-owner', 'ready', 0))
+    fakes.initialize.mockResolvedValue(createProfileUtilityReady('active-owner', {
+      state: 'ready', profileId: 'profile-default', revision: 0,
+    }))
     fakes.handle.mockResolvedValue(createProfileUtilityResponse(
       'close-1',
       'close',
@@ -114,7 +116,9 @@ describe('Profile utility entry termination', () => {
   })
 
   it('terminalizes an embedded runtime-probe throw and suppresses queued work', async () => {
-    fakes.initialize.mockResolvedValue(createProfileUtilityReady('active-owner', 'ready', 0))
+    fakes.initialize.mockResolvedValue(createProfileUtilityReady('active-owner', {
+      state: 'ready', profileId: 'profile-default', revision: 0,
+    }))
     fakes.handle.mockRejectedValue(new Error('Impossible utility invariant'))
     const exit = vi.spyOn(process, 'exit')
       .mockImplementation((() => undefined) as typeof process.exit)

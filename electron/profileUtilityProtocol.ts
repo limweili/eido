@@ -313,6 +313,7 @@ export type ProfileUtilityReadyMessage<
         kind: 'ready'
         route: Route
         state: 'ready'
+        profileId: string
         revision: number
       }>
     | Readonly<{
@@ -393,15 +394,15 @@ export function createProfileUtilityCloseAcknowledgement(
 
 export function createProfileUtilityReady(
   route: ProfileUtilityInitializePayload['route'],
-  state: 'ready' | 'recovery-required',
-  currentRevision: number,
+  startup:
+    | Readonly<{ state: 'ready'; profileId: string; revision: number }>
+    | Readonly<{ state: 'recovery-required'; currentRevision: number }>,
 ): ProfileUtilityReadyMessage {
   return assertProfileUtilityChildMessage({
     version: PROFILE_UTILITY_PROTOCOL_VERSION,
     kind: 'ready',
     route,
-    state,
-    ...(state === 'ready' ? { revision: currentRevision } : { currentRevision }),
+    ...startup,
   }) as ProfileUtilityReadyMessage
 }
 
@@ -492,7 +493,15 @@ export function assertProfileUtilityChildMessage(
       if ((captured.route !== 'active-owner'
           && captured.route !== 'exclusive-headless-owner')
         || (captured.state === 'ready'
-          ? (!hasExactKeys(captured, ['kind', 'revision', 'route', 'state', 'version'])
+          ? (!hasExactKeys(captured, [
+              'kind',
+              'profileId',
+              'revision',
+              'route',
+              'state',
+              'version',
+            ])
+            || !boundedString(captured.profileId, 512)
             || !nonNegativeSafeInteger(captured.revision))
           : captured.state === 'recovery-required'
             ? (!hasExactKeys(captured, [
