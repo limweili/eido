@@ -46,6 +46,7 @@ export type InstalledProfileActiveSessionOptions = Readonly<{
   ) => Promise<string | undefined>
   allowExportOverwrite?: boolean
   onTerminalLoss?: (loss: ProfileUtilityTerminalLoss) => void
+  quitSignal?: AbortSignal
 }>
 
 export type InstalledProfileSessionFactory = Readonly<{
@@ -134,6 +135,7 @@ export function createInstalledProfileSessionFactory({
         ...(options.onTerminalLoss === undefined
           ? {}
           : { onTerminalLoss: options.onTerminalLoss }),
+        ...(options.quitSignal === undefined ? {} : { quitSignal: options.quitSignal }),
       })
     },
   })

@@ -24,6 +24,13 @@ describe('how the desktop app starts', () => {
     expect(main).toContain("if (process.platform !== 'darwin') session.defaultSession.setSpellCheckerEnabled(false)")
   })
 
+  it('quits at once while the Profile still opens, and does not report that as a failure', () => {
+    expect(main).toContain('quitSignal: startupQuit.signal,')
+    expect(main).toContain('yield* shellCall(async () => { startupQuit.abort() const activeHost = installedHost ?? await installedHostStartup')
+    expect(main).toContain('yield* shellCall(() => stopInstalledProfileLiveGateway(true)) startupQuit.abort()')
+    expect(main).toMatch(/startApplication\(profileInstallation, credentialInstallation\)\)\.catch\(\(error\) => \{ if \(stoppedByQuit\(error\)\) return void failClosed\(/)
+  })
+
   it('changes no saved key while a development review looks at the real app data', () => {
     expect(main).toContain("const readOnly = credentialInstallation.access === 'read-only'")
     expect(main.match(/removeRetiredSearchCredential\(/g)).toHaveLength(1)

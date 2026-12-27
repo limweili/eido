@@ -66,6 +66,7 @@ export type InstalledProfileHostOptions = Readonly<{
   onRendererAgentMutationBarrierFailure?: (error: Error) => void
   utilityReadyTimeoutMs?: number
   utilityExitTimeoutMs?: number
+  quitSignal?: AbortSignal
   choosePortableExportPath?: (
     request: ProfileBridgePortableExportRequest,
   ) => Promise<string | undefined>
@@ -99,9 +100,12 @@ export async function createInstalledProfileHost(
   const stopTrackingStartupLoss = client.onTerminalLoss((loss) => {
     startupLoss = loss
   })
+  const stopStarting = () => { void client.terminate().catch(() => undefined) }
+  options.quitSignal?.addEventListener('abort', stopStarting)
   let router: InstalledProfileRouter
   let startup: InstalledProfileHostStartup
   try {
+    if (options.quitSignal?.aborted) stopStarting()
     const ready = await client.ready()
     if (ready.route !== 'active-owner') {
       throw new Error('Installed Profile host acquired the wrong utility route')
@@ -126,7 +130,10 @@ export async function createInstalledProfileHost(
   } catch (error) {
     stopTrackingStartupLoss()
     await terminateAndJoinProfileUtility(client, utilityExitTimeoutMs)
+    options.quitSignal?.throwIfAborted()
     throw error
+  } finally {
+    options.quitSignal?.removeEventListener('abort', stopStarting)
   }
 
   stopTrackingStartupLoss()
