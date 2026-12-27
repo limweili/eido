@@ -418,6 +418,51 @@ describe('undo keeps what did not change', () => {
     expect(['note-1', 'note-2', 'result-1'].map(cardById).every((card, index) => card === kept[index])).toBe(true)
   })
 
+  it('keeps every collection that a delete, its undo and its redo do not change', () => {
+    const before = boardOfStore()
+    const others = COLLECTIONS.filter((name) => name !== 'cards')
+    const expectKept = () => {
+      for (const name of others) expect(useGraph.getState()[name] === before[name], name).toBe(true)
+    }
+    useGraph.getState().deleteCard('note-3')
+    expectKept()
+    useGraph.getState().undo()
+    expectKept()
+    useGraph.getState().redo()
+    expectKept()
+  })
+
+  it('still removes and restores the highlights, Connections and outputs of a deleted Card', () => {
+    useGraph.getState().deleteCard('note-1')
+    expect(useGraph.getState().highlights).toEqual([])
+    expect(useGraph.getState().connections).toEqual([])
+    useGraph.getState().deleteCard('result-1')
+    expect(useGraph.getState().outputs).toEqual([])
+    useGraph.getState().undo()
+    expect(useGraph.getState().outputs).toEqual([output])
+    useGraph.getState().undo()
+    expect(useGraph.getState().highlights).toEqual([highlight])
+    expect(useGraph.getState().connections).toEqual([connection])
+  })
+
+  it('redoes a delete without leaving a highlight on the deleted Card', () => {
+    useGraph.getState().deleteCard('note-3')
+    useGraph.getState().undo()
+    useGraph.getState().addHighlight({ cardId: 'note-3', text: 'note', occurrence: 0 })
+    useGraph.getState().redo()
+    expect(useGraph.getState().highlights).toEqual([highlight])
+  })
+
+  it('keeps the Cards when a Connection is created, undone and redone', () => {
+    const { cards } = useGraph.getState()
+    useGraph.getState().addConnection('note-2', 'note-3')
+    useGraph.getState().undo()
+    expect(useGraph.getState().cards === cards).toBe(true)
+    useGraph.getState().redo()
+    expect(useGraph.getState().cards === cards).toBe(true)
+    expect(useGraph.getState().connections).toHaveLength(2)
+  })
+
   it('copies a Card that comes back from history, so that the Board and its history stay apart', () => {
     const deleted = cardById('note-3')
     useGraph.getState().deleteCard('note-3')
