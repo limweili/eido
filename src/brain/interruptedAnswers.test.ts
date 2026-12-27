@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useGraph } from '../graph/store'
+import { versionChosenBeforeRun } from '../graph/store/sharedState'
 import type { Card, Connection, RunRecord } from '../graph/types'
 import { words } from '../shared/words'
 import type { EidoExecutedTool } from './agenticRun'
 import { resolveAiAccess } from './aiAccess'
 import { ASK_V3_META_KEY, readAskV3State } from './askMode'
-import { runInlineAnswer, runInlineChain, runInlineDebate } from './askV3Runner'
-import { contextEntryForCard, contextText } from './compiler'
+import { cancelAskV3Run, runInlineAnswer, runInlineChain, runInlineDebate } from './askV3Runner'
+import { contextEntryForCard, contextText, gatherConnectedThought } from './compiler'
 import { ensureCompactionSummaries } from './contextCompaction'
 import { COMPACTION_SYSTEM_PROMPT } from './conversationCompaction'
 import { runConversation } from './conversationRunner'
@@ -16,7 +17,7 @@ import { recordModelWindow, resetModelWindowsForTests } from './modelWindows'
 import {
   AiError, bindCompletionAccess, ContextOverflowError, SILENCE_LIMIT_MS, streamCompletionWithAccess, type StreamOptions,
 } from './openRouter'
-import { runCard, runGroupCompression } from './runEngine'
+import { runCard, runGroupCompression, type CompletionStream } from './runEngine'
 import { plainError } from './runLifecycle'
 import { createSourceContextSnapshot } from './sourceContext'
 
@@ -36,6 +37,9 @@ const brokenProvider = event({
   error: { code: 502, message: 'Provider disconnected' },
   choices: [{ delta: { content: '' }, finish_reason: 'error' }],
 })
+
+const providerEnd = (content: string) =>
+  event({ choices: [{ delta: { content }, finish_reason: null, native_finish_reason: 'STOP' }] })
 
 function reply(parts: readonly string[], ending: Ending = 'close'): Response {
   const encoder = new TextEncoder()
@@ -140,6 +144,8 @@ describe('answers that end properly', () => {
     ['only the finish reason of the provider', [
       event({ choices: [{ delta: { content: 'Whole answer' }, finish_reason: null, native_finish_reason: 'STOP' }] }),
     ]],
+    ['the finish reason of the provider on every part', [providerEnd('Whole '), providerEnd('answer')]],
+    ['an error after the finish reason of the provider', [say('Whole answer'), providerEnd(''), brokenProvider]],
     ['the last text after stop', [say('Whole ', 'stop'), say('answer')]],
     ['an empty error field', [event({ error: null, choices: [{ delta: { content: 'Whole answer' }, finish_reason: 'stop' }] })]],
     ['[DONE] without a final line break', [say('Whole answer'), 'data: [DONE]']],
@@ -178,6 +184,9 @@ describe('answers that are cut off', () => {
     ]), 'errAnswerCutOff'],
     ['a close without an ending', () => cutOff['a close without an ending'](), 'errAnswerCutOff'],
     ['more text after a finish reason', () => reply([say('Looking.', 'tool_calls'), say('Half an ')]), 'errAnswerCutOff'],
+    ['an error after new text that follows stop', () => reply([say('Half ', 'stop'), say('an '), brokenProvider]), 'errAnswerCutOff'],
+    ['an error when every part has the finish reason of the provider', () => reply([providerEnd('Half '), providerEnd('an '), brokenProvider]), 'errAnswerCutOff'],
+    ['a connection lost after new text that follows stop', () => reply([say('Half ', 'stop'), say('an ')], 'reset'), 'errConnectionLost'],
     ['a lost connection', () => cutOff['a lost connection'](), 'errConnectionLost'],
     ['only keep-alive comments', () => reply([': OPENROUTER PROCESSING\n\n']), 'errAnswerCutOff'],
     ['a rate limit before any text', () => reply([event({ error: { code: 429, message: 'Slow down' } })]), 'errRateLimited'],
@@ -393,6 +402,165 @@ it('keeps no Result version when a run fails for another reason', async () => {
   expect(useGraph.getState().outputs[0].versions).toEqual([])
 })
 
+describe('the chosen version after a run fails', () => {
+  const answers = (text: string): CompletionStream => async (_instruction, options) => {
+    options.onChunk(text)
+    return text
+  }
+  const breaks = (reason: string, text = ''): CompletionStream => async (_instruction, options) => {
+    if (text) options.onChunk(text)
+    throw new AiError(reason)
+  }
+  const output = () => useGraph.getState().outputs[0]
+  const chosenText = () => output().versions.find((version) => version.id === output().chosenVersionId)?.text
+  const choose = (index: number) => useGraph.getState().chooseVersion(output().id, output().versions[index].id)
+  const failures: Array<[string, string]> = [
+    ['http-429', ''], ['bad-key', ''], ['unreachable', ''], ['http-500', 'Lost'], ['answer-cut-off', 'Newest half'],
+  ]
+  beforeEach(() => useGraph.setState({ cards: [card('ask')] }))
+
+  it.each(failures)('stays on a partial version that the user kept after %s', async (reason, text) => {
+    await runCard('ask', { stream: answers('Old whole') })
+    await runCard('ask', { stream: breaks('connection-lost', 'Kept half') })
+    choose(1)
+    useGraph.getState().setVersionAccepted(output().id, output().versions[1].id)
+    await runCard('ask', { stream: breaks(reason, text) })
+    expect(chosenText()).toBe('Kept half')
+    const board = useGraph.getState().snapshot()
+    const result = board.cards.find((entry) => entry.id === output().resultCardId)!
+    expect(contextText(board, result)).toBe('Kept half\n(The text of this card is incomplete: the AI stopped before it finished.)')
+  })
+
+  it.each(failures)('stays on a partial version that the user picked after %s', async (reason, text) => {
+    await runCard('ask', { stream: answers('Old whole') })
+    await runCard('ask', { stream: breaks('connection-lost', 'Picked half') })
+    choose(1)
+    await runCard('ask', { stream: breaks(reason, text) })
+    await runCard('ask', { stream: breaks(reason, text) })
+    expect(chosenText()).toBe('Picked half')
+  })
+
+  it.each(failures)('stays on an older whole version after %s', async (reason, text) => {
+    await runCard('ask', { stream: answers('Old whole') })
+    await runCard('ask', { stream: answers('New whole') })
+    choose(0)
+    await runCard('ask', { stream: breaks(reason, text) })
+    expect(chosenText()).toBe('Old whole')
+  })
+
+  it('stays on an older compacted Group version', async () => {
+    useGraph.setState({ cards: [card('group', 'group'), card('note', 'note', { groupId: 'group' })] })
+    await runGroupCompression('group', { stream: answers('Old whole') })
+    await runGroupCompression('group', { stream: answers('New whole') })
+    expect(output().versions).toHaveLength(2)
+    choose(0)
+    expect(await runGroupCompression('group', { stream: breaks('http-429') })).toMatchObject({ ok: false })
+    expect(chosenText()).toBe('Old whole')
+  })
+
+  it('keeps the version that the user picks during the run', async () => {
+    await runCard('ask', { stream: answers('Old whole') })
+    await runCard('ask', { stream: answers('New whole') })
+    await runCard('ask', { stream: async () => {
+      choose(0)
+      throw new AiError('http-429')
+    } })
+    expect(chosenText()).toBe('Old whole')
+  })
+
+  it('shows the newest text when no version was ever whole', async () => {
+    await runCard('ask', { stream: breaks('answer-cut-off', 'First half') })
+    await runCard('ask', { stream: breaks('answer-cut-off', 'Second half') })
+    expect(chosenText()).toBe('Second half')
+  })
+
+  it('goes to the newest whole version when the earlier choice is gone', async () => {
+    await runCard('ask', { stream: answers('First') })
+    await runCard('ask', { stream: answers('Second') })
+    await runCard('ask', { stream: answers('Third') })
+    choose(0)
+    await runCard('ask', { stream: async (_instruction, options) => {
+      options.onChunk('Half')
+      useGraph.setState((state) => ({
+        outputs: state.outputs.map((entry) => ({ ...entry, versions: entry.versions.slice(1) })),
+      }))
+      throw new AiError('answer-cut-off')
+    } })
+    expect(chosenText()).toBe('Third')
+  })
+
+  it.each(['first', 'last'])('never lands on the text of another failed run when two runs overlap (the %s fails first)', async (order) => {
+    await runCard('ask', { stream: answers('Old whole') })
+    await runCard('ask', { stream: answers('New whole') })
+    choose(0)
+    const failing = () => {
+      let fail!: () => void
+      let begin!: () => void
+      const started = new Promise<void>((resolve) => { begin = resolve })
+      const run = runCard('ask', { stream: async (_instruction, options) => {
+        options.onChunk('Half')
+        await new Promise<void>((resolve) => { fail = resolve; begin() })
+        throw new AiError('answer-cut-off')
+      } })
+      return { started, end: async () => { fail(); await run } }
+    }
+    const first = failing()
+    await first.started
+    const second = failing()
+    await second.started
+    for (const run of order === 'first' ? [first, second] : [second, first]) await run.end()
+    expect(output().versions).toHaveLength(4)
+    expect(chosenText()).toBe('Old whole')
+    expect(versionChosenBeforeRun.size).toBe(0)
+  })
+})
+
+it.each([['', ''], ['Half', 'Half\n(This turn is incomplete: the AI stopped before it finished.)']])(
+  'marks a failed Conversation turn only when it has text (%j)', async (text, kept) => {
+    useGraph.setState({
+      cards: [card('talk', 'conversation', { conversationTurns: 1 }), card('one', 'askAi', { title: 'One' }), card('two', 'askAi', { title: 'Two' })],
+      connections: [feed('one', 'talk'), feed('two', 'talk')],
+    })
+    await runConversation('talk', { stream: async (_instruction, options) => {
+      options.onChunk(text)
+      throw new AiError('http-500')
+    } })
+    expect(useGraph.getState().outputs[0].versions[0].transcript).toMatchObject([{ text: kept }])
+  },
+)
+
+describe('connected cards that cannot be compacted', () => {
+  const long = (id: string) => card(id, 'note', { blocks: [{ id: `${id}-text`, text: 'word '.repeat(400_000) }] })
+
+  it.each([
+    [401, 'errKeyRefused', 1],
+    [402, 'errOutOfCredit', 0],
+    [429, 'errRateLimited', 0],
+  ] as const)('says why after HTTP %i and asks only once', async (status, word, setups) => {
+    useGraph.setState({ cards: [long('one'), long('two'), answerCard('ask')], connections: [feed('one', 'ask'), feed('two', 'ask')] })
+    const fetchMock = vi.fn(async () => new Response('{}', { status }))
+    vi.stubGlobal('fetch', fetchMock)
+    const onSetup = vi.fn()
+    expect(await runInlineAnswer('ask', 'Q', model, { onSetup })).toBe('failed')
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({
+      text: '', error: `Could not compact the connected cards, so nothing was sent. ${words[word]}`,
+    })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(onSetup).toHaveBeenCalledTimes(setups)
+  })
+
+  it('stops without an error when the user cancels', async () => {
+    useGraph.setState({ cards: [long('one'), answerCard('ask')], connections: [feed('one', 'ask')] })
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      cancelAskV3Run('ask')
+      init.signal?.throwIfAborted()
+      return new Response('{}', { status: 429 })
+    }))
+    expect(await runInlineAnswer('ask', 'Q', model)).toBe('canceled')
+    expect(roomMessages('ask').slice(-1)[0]).not.toHaveProperty('error')
+  })
+})
+
 describe('requests that are refused', () => {
   it.each([
     [401, 'errKeyRefused', 1],
@@ -472,7 +640,14 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(fetchMock).toHaveBeenCalledOnce()
     const version = useGraph.getState().outputs[0].versions[0]
     expect(version).toMatchObject({ provisional: true, provisionalReason: 'failed', provisionalMessage: word })
-    expect(version.transcript).toMatchObject([{ text: 'Half an ', streaming: false }])
+    const said = 'Half an \n(This turn is incomplete: the AI stopped before it finished.)'
+    expect(version.transcript).toMatchObject([{ text: said, streaming: false }])
+
+    const next = serve(() => reply([say('Fine', 'stop'), DONE]), () => reply([say('Fine', 'stop'), DONE]))
+    expect(await runConversation('talk', { continueInVersionId: version.id, rounds: 1 })).toMatchObject({ ok: true, status: 'done' })
+    const [, request] = (next.mock.calls as unknown as Array<[string, RequestInit]>)[0]
+    expect(String(request.body)).toContain(JSON.stringify(said.trim()).slice(1, -1))
+    expect(useGraph.getState().outputs[0].versions[0].text).toContain(`One: ${said}`)
   })
 
   it('marks a follow-up as failed and keeps its text', async () => {
@@ -538,6 +713,24 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(kept).toContain('Half an')
     expect(kept).toContain('(The text of this card is incomplete: the AI stopped before it finished.)')
     expect(kept).not.toContain('(Left out')
+
+    const board = useGraph.getState().snapshot()
+    const incomplete = '(The text of this card is incomplete: the AI stopped before it finished.)'
+    const result = board.cards.find((entry) => entry.id === output.resultCardId)!
+    const single = contextEntryForCard(board, { card: result })
+    expect(single).toMatchObject({ text: `Half an\n${incomplete}`, note: incomplete })
+    expect(single).not.toHaveProperty('leftOut')
+    const grouped = { ...board, cards: [...board.cards.map((entry) => entry.id === result.id ? { ...entry, groupId: 'group' } : entry), card('group', 'group')] }
+    const members = contextEntryForCard(grouped, { card: grouped.cards.slice(-1)[0], groupMode: 'full' })
+    expect(members.note).toContain(incomplete)
+    expect(members).not.toHaveProperty('leftOut')
+    const long = { ...board, outputs: board.outputs.map((entry) => ({
+      ...entry, versions: entry.versions.map((version) => ({ ...version, text: 'word '.repeat(20_000) })),
+    })) }
+    const budget = { budgetTokens: 4_000, mode: 'when-needed' as const, summaries: new Map([[result.id, 'Short']]) }
+    const short = gatherConnectedThought(long, 'next', budget)
+    expect(short.text).toContain(`Short\n${incomplete}`)
+    expect(short.preview.context[0].text).toBe(`Short\n${incomplete}`)
   })
 
   it('sends a partial Result that the user picked beside a whole one', async () => {

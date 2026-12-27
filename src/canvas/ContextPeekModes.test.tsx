@@ -350,6 +350,19 @@ describe('Answer mode', () => {
     expect(rawText()).toContain('picture "gone.png"')
   })
 
+  it.each([
+    ['kept', true], ['not kept', false],
+  ])('says that a partial Result was left out only when it was (%s)', (_name, accepted) => {
+    seed([ask({ mode: 'answer' }), card('result', 'result', '')], [feed('w-result', 'result', 'ask')])
+    useGraph.setState({ outputs: [{ id: 'output', resultCardId: 'result', chosenVersionId: 'half', versions: [{
+      id: 'half', number: 1, text: 'Half an answer', createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run',
+      provisional: true, provisionalReason: 'failed', accepted,
+    }] }] })
+    openAsk()
+    expect(within(dialog()).queryByText(words.partlyLeftOutOfContext)).toBeNull()
+    expect(within(dialog()).queryAllByText(words.leftOutOfContext)).toHaveLength(accepted ? 0 : 1)
+  })
+
   it('shows the same Task in Overview and Prompt on a new empty version', async () => {
     const user = userEvent.setup()
     const room = {

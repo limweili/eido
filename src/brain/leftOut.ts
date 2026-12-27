@@ -22,12 +22,16 @@ export function leftOutLine(card: Pick<Card, 'kind' | 'meta' | 'assets'>): strin
         ? ' is no longer supported in this version of Eido' : "'s saved data is damaged"}, so its content is not included.)`
 }
 
-export function incompleteOutputLine(output: Output | undefined): string {
-  const chosen = chosenVersion(output)
-  if (!isCutOffVersion(chosen)) return ''
-  return isWithheldVersion(output, chosen)
+export function withheldOutputLine(output: Output | undefined): string {
+  return isWithheldVersion(output, chosenVersion(output))
     ? '(Left out: the AI stopped before it finished the text of this card, so that text is not included.)'
-    : '(The text of this card is incomplete: the AI stopped before it finished.)'
+    : ''
+}
+
+export function incompleteOutputLine(output: Output | undefined): string {
+  return withheldOutputLine(output) || (isCutOffVersion(chosenVersion(output))
+    ? '(The text of this card is incomplete: the AI stopped before it finished.)'
+    : '')
 }
 
 export function leftOutConnectionsLine(board: Pick<SavedBoard, 'settings'>, cardIds: Iterable<string>): string {

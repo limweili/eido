@@ -437,6 +437,7 @@ async function readOneRequest(
   let full = ''
   let ended = false as boolean
   let paused = false
+  let open = false as boolean
   let failure = null as AiError | null
   const pendingCalls = new Map<number, { id?: string; name: string; args: string }>()
   const reasoning = createReasoningCollector()
@@ -477,13 +478,14 @@ async function readOneRequest(
   const readEvent = (data: string, bare = false) => {
     if (data === '[DONE]') {
       ended = true
+      open = false
       return
     }
     try {
       const json = JSON.parse(data) as StreamEvent
       const broken = streamFailure(json, full !== '')
       if (broken) {
-        if (!ended) failure = broken
+        if (!ended || open) failure = broken
         return
       }
       serverToolReader?.read(json)
@@ -497,9 +499,14 @@ async function readOneRequest(
       reasoning.read(message?.reasoning_details)
       const content = bare ? message?.content : delta?.content
       const text = typeof content === 'string' ? content : ''
-      if (text.trim() && paused) ended = false
-      if (choice?.finish_reason || choice?.native_finish_reason || (bare && message)) {
+      if (text.trim()) {
+        open = true
+        if (paused) ended = false
+      }
+      const finished = Boolean(choice?.finish_reason || (bare && message))
+      if (finished || choice?.native_finish_reason) {
         ended = true
+        open = !finished && Boolean(text.trim())
         paused = choice?.finish_reason === 'tool_calls'
       }
       if (text) {
@@ -529,7 +536,7 @@ async function readOneRequest(
       silence.heard()
     } catch (error) {
       if (options.signal?.aborted) throw error
-      if (ended) break
+      if (ended && !open) break
       return stopFor(new AiError(silence.isSilent() ? 'answer-silent' : 'connection-lost'))
     }
     buffer += part.done ? decoder.decode() : decoder.decode(part.value, { stream: true })

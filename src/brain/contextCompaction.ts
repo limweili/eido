@@ -100,7 +100,7 @@ export function buildCompactionInstruction(fullText: string): string {
 
 export async function ensureCompactionSummaries(
   inputs: Record<string, string>,
-  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: (cardId?: string) => boolean },
+  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: (cardId?: string) => boolean; stopOnFailure?: boolean },
 ): Promise<Map<string, string>> {
   const initialStore = useGraph.getState()
   const originIdeaId = initialStore.currentIdeaId
@@ -149,7 +149,8 @@ export async function ensureCompactionSummaries(
       }
       rememberSummary(record)
       summaries.set(cardId, summary)
-    } catch {
+    } catch (error) {
+      if (opts.stopOnFailure) throw error
     }
   }
 

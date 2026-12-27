@@ -208,7 +208,13 @@ function livePromptBoard(): SavedBoard {
   return askPromptBoard(store.snapshot(), store.settings)
 }
 
-class InlineContextError extends Error {}
+class InlineContextError extends Error {
+  readonly origin: unknown
+  constructor(message: string, origin?: unknown) {
+    super(message)
+    this.origin = origin
+  }
+}
 
 class InlinePlanChangedError extends Error {}
 
@@ -327,7 +333,7 @@ async function createCardSummaries(
   throwIfAborted(signal)
   assertValid?.()
   if (!access.ok) {
-    throw new InlineContextError('Could not compact the connected cards, so nothing was sent. Check your key.')
+    throw new InlineContextError(`Could not compact the connected cards, so nothing was sent. ${words.errNoKey}`)
   }
   const stream: CompletionStream = (instruction, options) =>
     streamCompletionWithAccess(instruction, { ...options, accessGrant: access.grant })
@@ -346,7 +352,12 @@ async function createCardSummaries(
         return true
       }
     : undefined
-  const summaries = await ensureCompactionSummaries(missing, { stream, signal, settings, shouldContinue })
+  const summaries = await ensureCompactionSummaries(missing, {
+    stream, signal, settings, shouldContinue, stopOnFailure: true,
+  }).catch((error: unknown) => {
+    const reason = words[plainError(error) as keyof typeof words]
+    throw new InlineContextError(`Could not compact the connected cards, so nothing was sent. ${reason}`, error)
+  })
   throwIfAborted(signal)
   assertValid?.()
   if (skippedPrivateCard) return
@@ -925,7 +936,7 @@ async function executeRoom(
         }
         return 'workspace-unavailable'
       }
-      const key = plainError(error)
+      const key = plainError(error instanceof InlineContextError ? error.origin : error)
       if (key === 'errHarnessUnavailable' || key === 'errHarnessPaused' || key === 'errNoKey' || key === 'errKeyRefused') {
         options.onSetup?.(provider, key)
       }
