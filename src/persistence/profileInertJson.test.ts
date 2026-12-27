@@ -5,6 +5,7 @@ import { isPlainlyInertJson } from './profileInertJson'
 import {
   hydrateProfileLogicalDocument,
   projectProfileSnapshot,
+  ProfileLogicalProjectionError,
   validateProfileLogicalDocument,
 } from './profileLogicalProjection'
 
@@ -17,7 +18,7 @@ afterEach(() => {
 })
 
 function referenceFail(message: string): never {
-  throw new Error(message)
+  throw new ProfileLogicalProjectionError(message)
 }
 
 function referenceIsPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -66,7 +67,9 @@ function outcome(check: () => unknown): string {
     check()
     return ACCEPTED
   } catch (error) {
-    return error instanceof RangeError ? 'RangeError' : (error as Error).message
+    if (error instanceof RangeError) return 'RangeError'
+    const { constructor, message } = error as Error
+    return constructor === ProfileLogicalProjectionError ? message : `${constructor.name}: ${message}`
   }
 }
 
@@ -162,6 +165,11 @@ const REJECTED: Record<string, () => unknown> = {
   'array with a negative key': () => extendedArray('-1'),
   'array with a key past the index range': () => extendedArray('4294967295'),
   'sparse array hidden by an extra key': sparseWithExtra,
+  'array hole in the middle of many values': () => {
+    const list: unknown[] = Array.from({ length: 5_000 }, (_, index) => index)
+    delete list[2_500]
+    return list
+  },
   'array getter': () => withProperty([1, 2], '0', { get: executable }),
   'array subclass': () => List.from([1, 2]),
   'array with a null prototype': () => Object.setPrototypeOf([1], null),
@@ -218,6 +226,7 @@ const PLAIN: Record<string, () => unknown> = {
   boolean: () => false,
   string: () => '',
   'lone surrogate': () => '\ud800',
+  'lone surrogate key': () => ({ '\udc00': '\ud800' }),
   number: () => Number.MAX_VALUE,
   zero: () => 0,
   'empty object': () => ({}),
@@ -228,6 +237,8 @@ const PLAIN: Record<string, () => unknown> = {
   'frozen object': () => Object.freeze({ a: Object.freeze([1, 2]) }),
   'read-only property': () => withProperty({}, 'a', { value: 1, writable: false }),
   'index keys on an object': () => ({ 1: 'a', 0: 'b', length: 2 }),
+  'large array': () => Array.from({ length: 70_000 }, (_, index) => index),
+  'object with many keys': () => Object.fromEntries(Array.from({ length: 5_000 }, (_, index) => [`key-${index}`, index])),
   'nested array': () => [[], [[1], { a: [null] }]],
   'transparent proxy': () => new Proxy({ a: [1] }, {}),
   'transparent array proxy': () => new Proxy([1, { a: 1 }], {}),
