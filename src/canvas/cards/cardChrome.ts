@@ -45,13 +45,24 @@ function runFailureText(key?: string): string {
 
 export function shownFailureText(
   key: string | undefined,
-  shown: 'incomplete' | 'earlier' | 'nothing',
+  shown: 'earlier' | 'nothing',
   kept?: OutputVersion,
 ): string {
   const reason = runFailureText(key)
   if (shown === 'nothing' || !isKnownFailure(key)) return reason
-  if (shown === 'incomplete') return `${words.incompleteText} ${reason}`
   return [words.earlierVersionShown, kept && partialVersionKept(kept.number), reason].filter(Boolean).join(' ')
+}
+
+export function incompleteFailureText(
+  key: string | undefined,
+  { withheld = false, newestFailure }: Readonly<{ withheld?: boolean; newestFailure?: { key?: string } }> = {},
+): string {
+  return [
+    words.incompleteText,
+    withheld && words.incompleteTextWithheld,
+    newestFailure && words.newestRunFailedToo,
+    runFailureText(newestFailure ? newestFailure.key : key),
+  ].filter(Boolean).join(' ')
 }
 
 export function makeBudgetLabel(): (cardId: string) => string {

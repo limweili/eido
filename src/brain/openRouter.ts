@@ -336,8 +336,8 @@ function streamFailure(event: StreamEvent, started: boolean): AiError | null {
   const choice = event.choices?.[0]
   const error = event.error ?? choice?.error
   if (!error && choice?.finish_reason !== 'error') return null
-  const { code } = (error ?? {}) as { code?: unknown }
-  return !started && typeof code === 'number' && code >= 400
+  const code = Number((error as { code?: unknown } | undefined)?.code)
+  return !started && code >= 400
     ? httpFailure(code, JSON.stringify({ error }).slice(0, 2_000))
     : new AiError('answer-cut-off')
 }
@@ -436,6 +436,7 @@ async function readOneRequest(
   let bareBody = ''
   let full = ''
   let ended = false as boolean
+  let paused = false
   let failure = null as AiError | null
   const pendingCalls = new Map<number, { id?: string; name: string; args: string }>()
   const reasoning = createReasoningCollector()
@@ -496,8 +497,11 @@ async function readOneRequest(
       reasoning.read(message?.reasoning_details)
       const content = bare ? message?.content : delta?.content
       const text = typeof content === 'string' ? content : ''
-      if (text.trim()) ended = false
-      if (choice?.finish_reason || (bare && message)) ended = true
+      if (text.trim() && paused) ended = false
+      if (choice?.finish_reason || choice?.native_finish_reason || (bare && message)) {
+        ended = true
+        paused = choice?.finish_reason === 'tool_calls'
+      }
       if (text) {
         full += text
         options.onChunk(text)

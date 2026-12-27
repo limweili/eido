@@ -15,7 +15,7 @@ import {
   runFollowUp,
   subscribeFollowUpActivity,
 } from '../../brain/followUpRunner'
-import { chosenVersion, isCutOffVersion, textHasContent } from '../../graph/graphHelpers'
+import { chosenVersion, isCutOffVersion, isWithheldVersion, textHasContent } from '../../graph/graphHelpers'
 import type { FollowUpInput, FollowUpMessage } from '../../graph/types'
 import { modelLabel } from '../../brain/models'
 import { followCardTextLink } from '../cardLinks'
@@ -54,7 +54,7 @@ import { useCardHighlights } from './useCardHighlights'
 import { ConversationResultCard } from './ConversationResultCard'
 import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
-import { makeBudgetLabel, provisionalReasonLabel, shownFailureText } from './cardChrome'
+import { incompleteFailureText, makeBudgetLabel, provisionalReasonLabel, shownFailureText } from './cardChrome'
 
 import { CliWork } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
@@ -246,12 +246,16 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     latestAskRun?.errorMessage, hasText ? 'earlier' : 'nothing', latestRunVersion,
   )
   const provisionalLabel = showsCutOffVersion && renderedRun?.errorMessage
-    ? shownFailureText(renderedRun.errorMessage, 'incomplete')
+    ? incompleteFailureText(renderedRun.errorMessage, {
+      withheld: isWithheldVersion(output, renderedVersion),
+      ...(latestAskRun?.status === 'failed' && latestAskRun.id !== renderedVersion?.fromRunId
+        ? { newestFailure: { key: latestAskRun.errorMessage } } : {}),
+    })
     : provisionalReasonLabel(renderedVersion?.provisionalReason)
   const showProvisionalCallout = Boolean(
     renderedVersion?.provisional && !showFailedRunCallout && (showsCutOffVersion || versions.length <= 1),
   )
-  const showKeepAction = Boolean(versions.length > 1 && renderedVersion)
+  const showKeepAction = Boolean(renderedVersion && (versions.length > 1 || showsCutOffVersion))
   const showCancelAction = Boolean(resultRunning && askAiCardId)
   const showContextAction = Boolean(renderedRun)
   const footActionCount = 4 + Number(showKeepAction) + Number(showCancelAction) + Number(showContextAction)

@@ -321,6 +321,8 @@ export const words = {
   provisionalCanceled: 'Stopped early, kept as a draft.',
   provisionalFailed: 'AI run failed, kept what was written.',
   incompleteText: 'This text is incomplete.',
+  incompleteTextWithheld: 'Connected cards do not get it until you keep it.',
+  newestRunFailedToo: 'The newest run failed too.',
   earlierVersionShown: 'The new version failed, so you see an earlier one.',
   you: 'You',
 

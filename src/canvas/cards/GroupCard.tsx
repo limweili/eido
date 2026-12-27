@@ -52,7 +52,7 @@ import { VersionContext } from '../VersionContext'
 import { CardShell } from './CardShell'
 import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
-import { provisionalReasonLabel, shownFailureText } from './cardChrome'
+import { incompleteFailureText, provisionalReasonLabel, shownFailureText } from './cardChrome'
 import {
   NO_LAUNCH,
   deriveCompactionView,
@@ -528,8 +528,12 @@ export function GroupCard({ id, selected, data }: NodeProps) {
     chosen,
   })
   const failedVersion = versions.find((version) => version.fromRunId === latestRun?.id)
+  const refused = launch.kind === 'refused' && launch.baselineRunId === (latestRun?.id ?? null)
   const failureText = view.kind !== 'failed' ? ''
-    : isCutOffVersion(chosen) ? shownFailureText(chosenRun?.errorMessage, 'incomplete')
+    : isCutOffVersion(chosen) ? incompleteFailureText(chosenRun?.errorMessage, {
+      ...(refused || (latestRun?.status === 'failed' && latestRun.id !== chosen?.fromRunId)
+        ? { newestFailure: { key: view.errorMessage } } : {}),
+    })
       : shownFailureText(view.errorMessage, hasChosenText ? 'earlier' : 'nothing', failedVersion)
   const runningCompression = view.kind === 'running'
   const showPreviewStage = view.kind !== 'none' && view.kind !== 'empty'

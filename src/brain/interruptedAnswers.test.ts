@@ -6,7 +6,7 @@ import type { EidoExecutedTool } from './agenticRun'
 import { resolveAiAccess } from './aiAccess'
 import { ASK_V3_META_KEY, readAskV3State } from './askMode'
 import { runInlineAnswer, runInlineChain, runInlineDebate } from './askV3Runner'
-import { contextText } from './compiler'
+import { contextEntryForCard, contextText } from './compiler'
 import { ensureCompactionSummaries } from './contextCompaction'
 import { COMPACTION_SYSTEM_PROMPT } from './conversationCompaction'
 import { runConversation } from './conversationRunner'
@@ -137,6 +137,10 @@ describe('answers that end properly', () => {
     ['the length limit', [say('Whole answer', 'length')]],
     ['a content filter', [say('Whole answer', 'content_filter')]],
     ['an unlisted finish reason', [say('Whole answer', 'end_turn')]],
+    ['only the finish reason of the provider', [
+      event({ choices: [{ delta: { content: 'Whole answer' }, finish_reason: null, native_finish_reason: 'STOP' }] }),
+    ]],
+    ['the last text after stop', [say('Whole ', 'stop'), say('answer')]],
     ['an empty error field', [event({ error: null, choices: [{ delta: { content: 'Whole answer' }, finish_reason: 'stop' }] })]],
     ['[DONE] without a final line break', [say('Whole answer'), 'data: [DONE]']],
     ['keep-alive comments around the text', [
@@ -177,6 +181,7 @@ describe('answers that are cut off', () => {
     ['a lost connection', () => cutOff['a lost connection'](), 'errConnectionLost'],
     ['only keep-alive comments', () => reply([': OPENROUTER PROCESSING\n\n']), 'errAnswerCutOff'],
     ['a rate limit before any text', () => reply([event({ error: { code: 429, message: 'Slow down' } })]), 'errRateLimited'],
+    ['a rate limit code written as text', () => reply([event({ error: { code: '429', message: 'Slow down' } })]), 'errRateLimited'],
     ['a JSON error body with status 200', () => reply([JSON.stringify({ error: { code: 402, message: 'No credit' } })]), 'errOutOfCredit'],
   ] as const)('fails after %s and asks only once', async (_name, response, word) => {
     const fetchMock = serve(response)
@@ -511,6 +516,56 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(groupMemberCompressionText(board, result)).not.toContain('Half an')
   })
 
+  it('says that a partial Result is left out, and sends it once the user keeps it', async () => {
+    useGraph.setState({ cards: [card('ask')] })
+    serve(response)
+    await runCard('ask')
+    const output = useGraph.getState().outputs[0]
+    useGraph.setState((state) => ({
+      cards: [...state.cards, answerCard('next')], connections: [...state.connections, feed(output.resultCardId, 'next')],
+    }))
+    const askNext = async () => {
+      const fetchMock = serve(() => reply([say('Fine', 'stop'), DONE]))
+      expect(await runInlineAnswer('next', 'Summarise it', model)).toBe('done')
+      return String((fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1].body)
+    }
+    const without = await askNext()
+    expect(without).toContain('(Left out: the AI stopped before it finished the text of this card')
+    expect(without).not.toContain('Half an')
+
+    useGraph.getState().setVersionAccepted(output.id, output.versions[0].id)
+    const kept = await askNext()
+    expect(kept).toContain('Half an')
+    expect(kept).toContain('(The text of this card is incomplete: the AI stopped before it finished.)')
+    expect(kept).not.toContain('(Left out')
+  })
+
+  it('sends a partial Result that the user picked beside a whole one', async () => {
+    useGraph.setState({ cards: [card('ask')] })
+    serve(() => reply([say('First answer', 'stop'), DONE]), response)
+    await runCard('ask')
+    await runCard('ask')
+    const output = useGraph.getState().outputs[0]
+    const read = () => {
+      const board = useGraph.getState().snapshot()
+      const result = board.cards.find((entry) => entry.id === output.resultCardId)!
+      return {
+        context: contextText(board, result), member: groupMemberCompressionText(board, result),
+        hash: createSourceContextSnapshot(board, [{ cardId: result.id }])?.sources[0].hash,
+        bare: createSourceContextSnapshot({ ...board, outputs: [] }, [{ cardId: result.id }])?.sources[0].hash,
+      }
+    }
+    const before = read()
+    expect(before.context).toBe('First answer')
+    expect(before.member).not.toContain('Half an')
+    useGraph.getState().chooseVersion(output.id, output.versions[1].id)
+    const after = read()
+    expect(after.context).toBe('Half an\n(The text of this card is incomplete: the AI stopped before it finished.)')
+    expect(after.member).toContain('v2 (chosen, incomplete):\nHalf an')
+    expect(after.hash).not.toBe(before.hash)
+    expect(after.hash).not.toBe(after.bare)
+  })
+
   it('shows a first partial Result, but no other card builds on it', async () => {
     useGraph.setState({ cards: [card('ask')] })
     serve(response, () => reply([say('Whole answer', 'stop'), DONE]))
@@ -520,7 +575,7 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(output.chosenVersionId).toBe(output.versions[0].id)
     const board = useGraph.getState().snapshot()
     const result = board.cards.find((entry) => entry.id === output.resultCardId)!
-    expect(contextText(board, result)).toBe('')
+    expect(contextText(board, result)).toMatch(/^\(Left out: .*\)$/)
     const seen = (outputs: typeof board.outputs) =>
       createSourceContextSnapshot({ ...board, outputs }, [{ cardId: result.id }])?.sources[0].hash
     expect(seen(board.outputs)).toBe(seen([]))
@@ -538,6 +593,10 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     const board = useGraph.getState().snapshot()
     expect(board.outputs[0].versions).toMatchObject([{ text: 'Half an ', provisional: true, provisionalReason: 'failed' }])
     expect(isGroupDigestCurrent(board, board.cards[0])).toBe(false)
+    useGraph.getState().setVersionAccepted(board.outputs[0].id, board.outputs[0].versions[0].id)
+    const kept = useGraph.getState().snapshot()
+    expect(isGroupDigestCurrent(kept, kept.cards[0])).toBe(false)
+    expect(contextEntryForCard(kept, { card: kept.cards[0], groupMode: 'compress' }).text).toBe('')
   })
 
   it('does not save a partial summary', async () => {

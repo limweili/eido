@@ -1,7 +1,7 @@
 import { COMPACTION_TARGET_CHARS, planContextBudget, type BudgetEntryInput } from '../graph/contextBudget'
 import { contractFor } from '../graph/contextContracts'
 import { CONNECTED_THOUGHT_POLICY, gatherContext, type ContextPolicy } from '../graph/contextQuery'
-import { cardById, cardLabel, cardText, isCutOffVersion, membersOf } from '../graph/graphHelpers'
+import { cardById, cardLabel, cardText, chosenVersion as chosenVersionOf, isCutOffVersion, isWithheldVersion, membersOf } from '../graph/graphHelpers'
 import type {
   AppliedMod,
   Card,
@@ -21,7 +21,7 @@ import { roomParticipants } from './askMode'
 import { debateSharedBoard } from './roomPrivacy'
 import { askInlineOutputText, askOutputMessageCount, resolvedLegacyResultOutput } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
-import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from './leftOut'
+import { incompleteOutputLine, leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from './leftOut'
 import { chosenDigestVersion, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 
@@ -140,22 +140,27 @@ export const ALREADY_EXPLORED_FRAMING =
 
 function chosenVersion(board: SavedBoard, resultCardId: string): OutputVersion | undefined {
   const output = board.outputs.find((o) => o.resultCardId === resultCardId)
-  if (!output) return undefined
-  const chosenId = output.chosenVersionId ?? output.versions[output.versions.length - 1]?.id
-  const chosen = output.versions.find((v) => v.id === chosenId)
-  return isCutOffVersion(chosen) ? undefined : chosen
+  const chosen = chosenVersionOf(output)
+  return isWithheldVersion(output, chosen) ? undefined : chosen
 }
 
 export function resultText(board: SavedBoard, resultCardId: string): string {
   return chosenVersion(board, resultCardId)?.text.trim() ?? ''
 }
 
-function chosenOutputText(board: SavedBoard, resultCardId: string): string {
-  return resultText(board, resultCardId)
+function digestText(board: SavedBoard, groupId: string): string {
+  return isCutOffVersion(chosenVersion(board, groupId)) ? '' : resultText(board, groupId)
+}
+
+function cardLeftOut(board: SavedBoard, card: Card): string {
+  const line = leftOutLine(card)
+  if (line || contractFor(card.kind).contributes !== 'chosenOutput'
+    || resolvedLegacyResultOutput(board, card.id)?.source === 'inline') return line
+  return incompleteOutputLine(board.outputs.find((output) => output.resultCardId === card.id))
 }
 
 export function contextText(board: SavedBoard, card: Card): string {
-  return withLeftOut(readableContextText(board, card), leftOutLine(card))
+  return withLeftOut(readableContextText(board, card), cardLeftOut(board, card))
 }
 
 function readableContextText(board: SavedBoard, card: Card): string {
@@ -183,7 +188,7 @@ function emptyGroupHoldsRetiredDigest(board: SavedBoard, group: Card, members: r
 
 function groupLeftOut(board: SavedBoard, group: Card, members: readonly Card[]): string {
   return [leftOutLine(group), ...members.map((member) => {
-    const line = leftOutLine(member)
+    const line = cardLeftOut(board, member)
     return line && `${contextLabel(board, member)}: ${line}`
   })].filter(Boolean).join('\n')
 }
@@ -191,7 +196,7 @@ function groupLeftOut(board: SavedBoard, group: Card, members: readonly Card[]):
 function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionGroupMode): string {
   const members = membersOf(board, group.id)
   if (groupMode === 'compress') {
-    const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : chosenOutputText(board, group.id)
+    const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : digestText(board, group.id)
     return digest || !members.length ? withLeftOut(digest, groupLeftOut(board, group, members)) : ''
   }
   const memberText = members
@@ -263,7 +268,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
       budgetStatus,
     }
   }
-  const leftOut = leftOutLine(card)
+  const leftOut = cardLeftOut(board, card)
   return {
     cardId: card.id,
     label: contextLabel(board, card),
