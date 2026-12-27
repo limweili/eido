@@ -39,6 +39,7 @@ import type { ProfileAuthority } from './profileAuthority'
 import { flushDeferredPackagedProfileState, schedulePackagedProfileState } from './profileCapture'
 import { packagedProfilePersistence, installPackagedIntentActorId } from './profileSession'
 import {
+  flushLiveText,
   withPendingBoardReplacement,
   trackActiveProfileTransition,
   releaseTransferFreezeToken,
@@ -570,6 +571,7 @@ export function createBoardCatalogActions(
         const wasAlreadyDeleting = packagedDeletingIds.has(id)
         const wasActiveAtCall = id === get().currentIdeaId
         if (wasActiveAtCall) stopCurrentBoardFollowUps()
+        flushLiveText()
         markPackagedBoardDeleting(id, opSeq)
         packagedInFlightDeleteIds.add(id)
         const executePackagedDelete = async (handoffToTransition?: () => void) => {

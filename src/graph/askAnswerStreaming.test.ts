@@ -26,6 +26,7 @@ import { createCompleteProfileFixture } from '../persistence/fixtures/profileLog
 import type { ProfileSnapshot } from '../persistence/profileServiceContract'
 import {
   createProfileRendererPersistence,
+  ProfileRendererPersistenceError,
   registerProfileRendererCheckpointHandler,
   type ProfileRendererPersistence,
 } from './profileRendererPersistence'
@@ -597,6 +598,19 @@ describe('batched answer text', () => {
     expect(useGraph.getState().cards).toBe(settled)
   })
 
+  it('keeps every chunk received before Stop when the provider restarts its answer afterwards', async () => {
+    streamMock.mockImplementation(holdStreamPastStop)
+    await openProfile([card('ask', 'askAi')])
+    const { stream, done } = await startAnswer()
+    stream.send('one ')
+    stream.send('two')
+    cancelAskV3Run('ask')
+    stream.restart()
+    stream.finish('three')
+    await expect(done).resolves.toBe('canceled')
+    expect(liveReply()).toMatchObject({ text: 'one two', streaming: false, provisional: true })
+  })
+
   it('drops the pending batch on a restart and shows the next chunk at once', async () => {
     await openProfile([card('ask', 'askAi')])
     const { stream, done } = await startAnswer()
@@ -668,6 +682,24 @@ describe('batched answer text', () => {
     await vi.advanceTimersByTimeAsync(0)
     await expect(done).resolves.toBe('plan-changed')
     expect(liveReply()?.text).toBe('kept too')
+  })
+
+  it('keeps every chunk received when the open Board cannot be deleted', async () => {
+    const { persistence, savedReply } = await openProfile([card('ask', 'askAi')])
+    const refuse = vi.spyOn(persistence, 'deleteIdea').mockRejectedValue(
+      new ProfileRendererPersistenceError('refused', undefined, { beforeCatalogSubmission: true }),
+    )
+    const { stream } = await startAnswer()
+    stream.send('one ')
+    stream.send('two')
+    const deleting = useGraph.getState().deleteIdea(HOME.id)
+    await vi.advanceTimersByTimeAsync(CHUNK_BATCH_MS)
+    await deleting
+    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS)
+    expect(refuse).toHaveBeenCalledTimes(1)
+    expect(useGraph.getState().currentIdeaId).toBe(HOME.id)
+    expect(liveReply()?.text).toBe('one two')
+    expect(savedReply()?.text).toBe('one two')
   })
 
   it('includes the pending batch in the save made on quit', async () => {
