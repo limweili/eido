@@ -147,7 +147,7 @@ export function createCardLayoutActions(
         const next = withCardEnvelope(card, growth.meta)
         if (growth.size) next.size = growth.size
         draft.cards[index] = next
-      })
+      }, { deferPackagedCapture: how === 'already-there' })
     },
 
     adoptRenderedCardSizes: (sizes) => {
