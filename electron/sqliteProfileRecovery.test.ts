@@ -1027,6 +1027,21 @@ WHERE record_id = 'card-note'`)
     expect(await copyIds(coordinator)).toEqual(ids.slice(0, 3))
   })
 
+  it('is read again, with the same copies kept, when the record of readings cannot be used', async () => {
+    const first = countedCopies()
+    const ids = [await first.save('2026-03-10T12:00:00.000Z')]
+    await first.coordinator.close()
+    const owner = new DatabaseSync(`${first.databasePath}.owner.sqlite`)
+    owner.exec('DROP TABLE profile_recovery_read_copies; CREATE TABLE profile_recovery_read_copies (other TEXT)')
+    owner.close()
+
+    const { save, coordinator, openedCopies } = countedCopies({ databasePath: first.databasePath })
+    ids.unshift(await save('2026-03-10T12:01:00.000Z', undefined, true, 8))
+    for (const minute of ['02', '03']) ids.unshift(await save(`2026-03-10T12:${minute}:00.000Z`))
+    expect(openedCopies.slice(-5)).toEqual([ids[0], ids[0], ids[0], ids[1], ids[2]])
+    expect(await copyIds(coordinator)).toEqual(ids.slice(0, 3))
+  })
+
   it('leaves no record behind for copies that were removed', async () => {
     const { save, coordinator, databasePath, generations } = countedCopies()
     for (const minute of ['00', '01', '02', '03', '04', '05']) await save(`2026-03-10T12:${minute}:00.000Z`)
