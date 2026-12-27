@@ -51,7 +51,7 @@ import type { SqliteExclusiveRuntime, SqliteOutput, SqliteRow, SqliteRuntime } f
 const RECOVERY_FORMAT = 'eido-profile-recovery'
 const RECOVERY_VERSION = 1
 const RETAINED_GENERATIONS = 3
-const COMPARED_BLOCK_BYTES = 4_096
+const COMPARED_BLOCK_BYTES = 65_536
 const NEVER_WRITTEN_BLOCK = Buffer.alloc(COMPARED_BLOCK_BYTES)
 const RETAINED_DAYS = 7
 const CANDIDATE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/

@@ -63,7 +63,7 @@ describe('startup copies left by an interrupted open', () => {
 
   it('are removed when the copy was cut short', async () => {
     const databasePath = await closedProfile()
-    const half = Math.floor(statSync(databasePath).size / 8_192) * 4_096
+    const half = Math.floor(statSync(databasePath).size / 131_072) * 65_536
     truncateSync(copyFile(databasePath, interruptOpen(databasePath)), half)
     const reserved = copyFile(databasePath, interruptOpen(databasePath))
     const size = statSync(reserved).size
@@ -91,7 +91,7 @@ describe('startup copies left by an interrupted open', () => {
   it('stay when they are longer than the Profile', async () => {
     const databasePath = await closedProfile()
     const left = interruptOpen(databasePath)
-    writeFileSync(copyFile(databasePath, left), readFileSync(databasePath).subarray(-4_096), { flag: 'a' })
+    writeFileSync(copyFile(databasePath, left), readFileSync(databasePath).subarray(-65_536), { flag: 'a' })
 
     open(databasePath)
 
