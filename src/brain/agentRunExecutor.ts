@@ -22,6 +22,7 @@ import {
   type ConversationStream,
 } from './conversationRunner'
 import { useGraph } from '../graph/store'
+import { isCutOffVersion, versionAfterFailure } from '../graph/graphHelpers'
 import type { SavedBoard } from '../graph/types'
 
 export type AgentRunExecutorFailure =
@@ -474,8 +475,10 @@ function projectOwnedAdmissionChanges(
   }
 
   for (const [outputId, latestOwnedVersionId] of latestOwnedVersionIdByOutputId) {
-    if (board.outputs.find((output) => output.id === outputId)?.chosenVersionId
-      !== latestOwnedVersionId) return undefined
+    const output = board.outputs.find((candidate) => candidate.id === outputId)
+    const latest = output?.versions.find((version) => version.id === latestOwnedVersionId)
+    const expected = isCutOffVersion(latest) ? versionAfterFailure(output!.versions) : latest
+    if (!expected || output?.chosenVersionId !== expected.id) return undefined
   }
 
   const outputs: SavedBoard['outputs'] = []
@@ -486,12 +489,14 @@ function projectOwnedAdmissionChanges(
       continue
     }
     const versions = output.versions.filter((version) => !ownedVersionIds.has(version.id))
-    const chosenWasOwned = output.chosenVersionId !== undefined
-      && ownedVersionIds.has(output.chosenVersionId)
+    const latestOwnedVersionId = latestOwnedVersionIdByOutputId.get(output.id)
+    const chosenByRun = output.chosenVersionId !== undefined
+      && (ownedVersionIds.has(output.chosenVersionId)
+        || isCutOffVersion(output.versions.find((version) => version.id === latestOwnedVersionId)))
     const baseline = baselineOutputs.get(output.id)
     if (versions.length === 0 && !baseline) continue
-    if (chosenWasOwned && !baseline) return undefined
-    const chosenVersionId = chosenWasOwned ? baseline!.chosenVersionId : output.chosenVersionId
+    if (chosenByRun && !baseline) return undefined
+    const chosenVersionId = chosenByRun ? baseline!.chosenVersionId : output.chosenVersionId
     if (chosenVersionId !== undefined
       && !versions.some((version) => version.id === chosenVersionId)) return undefined
     const { chosenVersionId: _liveChoice, ...outputWithoutChoice } = output

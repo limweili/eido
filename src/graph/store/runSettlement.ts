@@ -2,7 +2,7 @@ import { toolStepKey } from '../../brain/agenticRun'
 import { RESEARCH_JOB_SETTING, researchJobOf } from '../../brain/researchJobMeta'
 import { clearSetting, hasSetting, setCardEnvelope } from '../../persistence/settingsEnvelope'
 import { newId } from '../../shared/ids'
-import { isCutOffVersion } from '../graphHelpers'
+import { versionAfterFailure } from '../graphHelpers'
 import type {
   Card,
   Connection,
@@ -159,8 +159,7 @@ export function createRunSettlement(
         output.versions = output.versions.filter((version) => version.id !== versionId)
       }
       if (output.chosenVersionId !== versionId) continue
-      const whole = output.versions.filter((version) => !isCutOffVersion(version))
-      const fallback = whole[whole.length - 1] ?? output.versions[output.versions.length - 1]
+      const fallback = versionAfterFailure(output.versions)
       if (fallback === undefined) delete output.chosenVersionId
       else output.chosenVersionId = fallback.id
     }
