@@ -16,6 +16,7 @@ const TAG = { id: 'tag-key', name: 'Key', color: 'yellow', createdAt: AT }
 
 let root: string
 let owner: SqliteProfileOwnerCoordinator
+let generation = 0
 
 const store = () => useGraph.getState()
 
@@ -64,7 +65,6 @@ const savedBoard = async (name: string) => (await savedProfile()).boards[name]!
 
 function bridgeTo(profileOwner: SqliteProfileOwnerCoordinator): InstalledProfileBridge {
   let revision = 1
-  let generation = 0
   return {
     hydrate: async () => {
       const snapshot = await savedProfile()
@@ -98,6 +98,15 @@ function bridgeTo(profileOwner: SqliteProfileOwnerCoordinator): InstalledProfile
 
 let persistence: ReturnType<typeof createProfileRendererPersistence>
 
+async function openProfile() {
+  resetGraphPersistenceForTests()
+  persistence = createProfileRendererPersistence(bridgeTo(owner))
+  configureGraphPersistence({ kind: 'packaged-profile', persistence })
+  useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
+  await store().hydrate()
+  expect(store().profileStartupState).toBe('ready')
+}
+
 beforeEach(async () => {
   resetGraphPersistenceForTests()
   root = mkdtempSync(path.join(tmpdir(), 'eido-removed-result-'))
@@ -108,11 +117,7 @@ beforeEach(async () => {
   })
   if (!acquired.ok) throw new Error(acquired.message)
   owner = acquired.value
-  persistence = createProfileRendererPersistence(bridgeTo(owner))
-  configureGraphPersistence({ kind: 'packaged-profile', persistence })
-  useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
-  await store().hydrate()
-  expect(store().profileStartupState).toBe('ready')
+  await openProfile()
 })
 
 afterEach(async () => {
@@ -182,6 +187,10 @@ describe('a failed Run that removes its highlighted Result Card', () => {
     const run = beginRun()
     await persistence.flush()
     await store().loadIdea('second')
+    await persistence.flush()
+    expect(await savedBoard('first')).not.toHaveProperty('highlights')
+    await openProfile()
+    expect(store().currentIdeaId).toBe('second')
 
     await failAndRemoveResult(run.runId)
 
@@ -245,5 +254,99 @@ describe('a failed Run that removes its highlighted Result Card', () => {
     const playback = projectBoardAt(board, Date.now() + 60_000)
     const present = playback.cards.filter(({ id }) => !playback.ghostCardIds.has(id))
     expect(present.map(({ id }) => id)).toEqual(['first-ask', 'first-note'])
+  })
+})
+
+const highlightNote = (text = 'Synthetic') => (
+  store().addHighlight({ cardId: 'first-note', text, occurrence: 0 })!
+)
+
+const highlightIds = async () => (await savedBoard('first')).highlights?.map(({ id }) => id) ?? []
+
+describe('Highlights when a Card comes back or goes away on undo and redo', () => {
+  const removals = [
+    ['a failed Run whose Result Card had no Highlight', async () => {
+      const run = beginRun()
+      const note = highlightNote()
+      await failAndRemoveResult(run.runId)
+      return { note, cardId: run.resultCardId, returning: [] as string[] }
+    }],
+    ['a failed Run whose Result Card had a Highlight', async () => {
+      const run = beginRun()
+      const removed = store().addHighlight({ cardId: run.resultCardId, text: 'Streamed', occurrence: 0 })!
+      const note = highlightNote()
+      await failAndRemoveResult(run.runId)
+      return { note, cardId: run.resultCardId, returning: [removed] }
+    }],
+    ['a deleted Card that had a Highlight', async () => {
+      const removed = store().addHighlight({ cardId: 'first-ask', text: 'Synthetic', occurrence: 0 })!
+      const note = highlightNote()
+      store().deleteCard('first-ask')
+      return { note, cardId: 'first-ask', returning: [removed] }
+    }],
+  ] as const
+
+  it.each(removals)('keeps saving after a Tag is deleted and %s is undone', async (_name, remove) => {
+    const { cardId } = await remove()
+    store().deleteHighlightTag('first-tag-key')
+
+    store().undo()
+    await persistence.flush()
+
+    expect((await savedBoard('first')).cards.map(({ id }) => id)).toContain(cardId)
+    expect(await highlightIds()).toEqual([])
+    await expectLaterSaveToReachDisk('first-note')
+  })
+
+  it.each(removals)('keeps later Highlight changes on other Cards when %s is undone and redone', async (_name, remove) => {
+    const { note, returning } = await remove()
+    const added = highlightNote('first-note')
+    store().removeHighlight(note)
+
+    store().undo()
+    await persistence.flush()
+    expect(await highlightIds()).toEqual([...returning, added])
+
+    const addedAfterUndo = highlightNote('note')
+    store().redo()
+    await persistence.flush()
+    expect(await highlightIds()).toEqual([added, addedAfterUndo])
+    await expectLaterSaveToReachDisk('first-note')
+  })
+
+  it('keeps the current Tag of a Highlight on another Card', async () => {
+    const run = beginRun()
+    store().addHighlight({ cardId: run.resultCardId, text: 'Streamed', occurrence: 0 })
+    const note = highlightNote()
+    await failAndRemoveResult(run.runId)
+    const tagId = store().createHighlightTag('Later')
+    expect(highlightNote()).toBe(note)
+
+    store().undo()
+    await persistence.flush()
+
+    expect((await savedBoard('first')).highlights?.find(({ id }) => id === note)?.tagId).toBe(tagId)
+  })
+
+  it('removes the Highlight on a new Result Card when the start of the Run is undone', async () => {
+    const run = beginRun()
+    store().addHighlight({ cardId: run.resultCardId, text: 'Streamed', occurrence: 0 })
+    const note = highlightNote()
+
+    store().undo()
+    await persistence.flush()
+
+    expect(await highlightIds()).toEqual([note])
+    await expectLaterSaveToReachDisk('first-note')
+  })
+
+  it('leaves the Highlight list untouched when undo removes no Highlight', () => {
+    highlightNote()
+    const highlights = store().highlights
+    store().addCard('note', { x: 2000, y: 0 })
+
+    store().undo()
+
+    expect(store().highlights).toBe(highlights)
   })
 })

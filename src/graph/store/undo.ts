@@ -12,7 +12,7 @@ import {
   writeSetting,
 } from '../../persistence/settingsEnvelope'
 import { newId } from '../../shared/ids'
-import type { Card, IntentLogEventDraft } from '../types'
+import type { Card, Highlight, IntentLogEventDraft } from '../types'
 import {
   UNDO_RING_LIMIT,
   applyRingPatches,
@@ -41,6 +41,24 @@ export type UndoActions = {
     beforeCards: Card[],
     afterCards: Card[],
   ) => void
+}
+
+function highlightsAfterReplay(base: BoardCommitState, replayed: BoardCommitState): Highlight[] {
+  const baseCardIds = new Set(base.cards.map((card) => card.id))
+  const cardIds = new Set(replayed.cards.map((card) => card.id))
+  const tagIds = new Set(replayed.highlightTags.map((tag) => tag.id))
+  const liveById = new Map(base.highlights.map((highlight) => [highlight.id, highlight]))
+  const replayedIds = new Set(replayed.highlights.map((highlight) => highlight.id))
+  const next = [
+    ...replayed.highlights.flatMap((highlight) => (
+      liveById.get(highlight.id) ?? (baseCardIds.has(highlight.cardId) ? [] : highlight)
+    )),
+    ...base.highlights.filter((highlight) => !replayedIds.has(highlight.id)),
+  ].filter((highlight) => cardIds.has(highlight.cardId) && tagIds.has(highlight.tagId))
+  return next.length === base.highlights.length
+    && next.every((highlight, index) => highlight === base.highlights[index])
+    ? base.highlights
+    : next
 }
 
 export function createUndoActions(
@@ -136,7 +154,8 @@ export function createUndoActions(
     if (!profileMutationAdmitted()) return
     const patches = direction === 'undo' ? entry.inversePatches : entry.forwardPatches
     const base = boardCommitState()
-    const replayed = applyRingPatches(base, patches)
+    const patched = applyRingPatches(base, patches)
+    const replayed = { ...patched, highlights: highlightsAfterReplay(base, patched) }
     const next: BoardCommitState = {
       ...replayed,
       cards: preserveLiveCardSettings(base.cards, replayed.cards),
