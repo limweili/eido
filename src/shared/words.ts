@@ -320,6 +320,8 @@ export const words = {
   continueRun: 'Continue',
   provisionalCanceled: 'Stopped early, kept as a draft.',
   provisionalFailed: 'AI run failed, kept what was written.',
+  incompleteText: 'This text is incomplete.',
+  earlierVersionShown: 'The new version failed, so you see an earlier one.',
   you: 'You',
 
   ctxConversationTitle: 'Context',
@@ -662,16 +664,17 @@ export const words = {
 
   errNoParticipants: 'Connect at least one Ask AI card as a participant.',
   conversationProviderChanged: 'The participants, their order, or their AI settings changed. Start a new version to continue.',
-  errCouldNotReach: "Couldn't reach AI. Check your internet connection.",
+  errCouldNotReach: "Couldn't reach AI. Check your key or connection.",
+  errNoConnection: "Couldn't reach AI. Check your internet connection.",
   errNoKey: 'Add your OpenRouter key in Settings.',
   errKeyRefused: 'OpenRouter refused your key. Check it in Settings.',
   errRequestBlocked: "OpenRouter blocked this request. Check your key's limits, or try another model.",
   errOutOfCredit: 'Your OpenRouter account or key is out of credit. Add credit, then try again.',
   errRateLimited: 'Too many requests right now. Wait a moment, then try again.',
   errProviderTrouble: 'The AI service had a problem. Try again later, or choose another model.',
-  errAnswerCutOff: 'The AI service stopped before it finished, so this text is incomplete. Try again.',
-  errConnectionLost: 'The connection was lost before the AI finished, so this text is incomplete. Try again.',
-  errAnswerSilent: 'Nothing arrived from the AI for 10 minutes, so Eido stopped waiting. Any text here is incomplete. Try again.',
+  errAnswerCutOff: 'The AI service stopped before it finished. Try again.',
+  errConnectionLost: 'The connection was lost before the AI finished. Try again.',
+  errAnswerSilent: 'Nothing arrived from the AI for 10 minutes, so Eido stopped waiting. Try again.',
   errHarnessBusy: 'This conversation is already running. Wait for it to finish, or stop it and try again.',
   errHarnessAttachments: 'The CLI accepts up to 32 files, 12 MiB each and 24 MiB total after encoding. Try fewer or smaller files.',
   errUnknownSkill: 'This command is unavailable. Choose an installed skill from the slash menu.',
@@ -914,6 +917,10 @@ export function contextGroupModeLabel(title: string): string {
 
 export function contextMovedAnnouncement(title: string, position: number, total: number): string {
   return `${title}, position ${position} of ${total}`
+}
+
+export function partialVersionKept(number: number): string {
+  return `Version ${number} has the text that arrived.`
 }
 
 export function versionSourceChanges(changed: number, deleted: number): string {

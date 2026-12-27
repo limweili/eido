@@ -1,6 +1,6 @@
 import { useGraph } from '../graph/store'
 import { ensureCompactionSummaries } from './contextCompaction'
-import { AiError, ContextOverflowError } from './openRouter'
+import { AiError, ContextOverflowError, isInterruption } from './openRouter'
 import type { CompletionStream } from './runEngine'
 import type { BoardAiSettings } from '../graph/types'
 
@@ -51,7 +51,7 @@ const ERROR_WORDS: Readonly<Record<string, string>> = {
   'answer-cut-off': 'errAnswerCutOff',
   'connection-lost': 'errConnectionLost',
   'answer-silent': 'errAnswerSilent',
-  unreachable: 'errCouldNotReach',
+  unreachable: 'errNoConnection',
   'harness-unavailable': 'errHarnessUnavailable',
   'harness-paused': 'errHarnessPaused',
   'unknown-skill': 'errUnknownSkill',
@@ -84,6 +84,10 @@ function httpErrorWord(message: string): string | undefined {
 export function plainError(err: unknown): string {
   if (err instanceof ContextOverflowError) return 'errTooLong'
   return (err instanceof AiError && (ERROR_WORDS[err.message] || httpErrorWord(err.message))) || 'errGeneric'
+}
+
+export function interruptedText(error: unknown, text: string): string | undefined {
+  return isInterruption(error) && text.trim() ? text : undefined
 }
 
 export async function compileUnderBudget<T>(

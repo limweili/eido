@@ -21,7 +21,7 @@ import { canReply, replyText, withReplyContext, type RoomReply } from './roomRep
 import { beginRoomTurn, groupInputKey, openRoomInput, stopRoomTurn } from './roomInput'
 import { currentNames, hasLeft, keepRoomNames, knownNames, roomAddresses, roomGuidance, roomMentions, runMentioned, type ListenForMentions } from './roomMentions'
 import { prepareRoomDelivery, publicTurnHistory, roomTurnPrompt, type RoomTurnInput } from './roomDelivery'
-import { plainError } from './runLifecycle'
+import { interruptedText, plainError } from './runLifecycle'
 import { resolveEngineAiAccess } from './aiAccess'
 import {
   streamCompletionWithAccess,
@@ -650,6 +650,7 @@ async function executeRoom(
     const editMessage = (edit: (m: RoomMessage) => RoomMessage) => update((v) => ({
       ...v, messages: inOrder(v.messages.map((m) => m.id === msgId ? edit(m) : m)),
     }))
+    let arrived = ''
     const patch = (changes: Partial<Omit<RoomMessage, 'role'>>) => editMessage((m) => ({ ...m, ...changes }))
     try {
       valid()
@@ -857,8 +858,14 @@ async function executeRoom(
           : turnState.settings.systemPrompt || (group
           ? 'You are participating in a focused multi-perspective debate. Be direct, concrete, and concise.'
           : 'Be concise, clear, and practical.'),
-        onAnswerRestart: () => { if (!signal.aborted) patch({ text: '' }) },
-        onChunk: (chunk) => { if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk })) },
+        onAnswerRestart: () => {
+          arrived = ''
+          if (!signal.aborted) patch({ text: '' })
+        },
+        onChunk: (chunk) => {
+          arrived += chunk
+          if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk }))
+        },
       })
       if (!isOriginIdeaActive(origin)) return 'plan-changed'
       const sourceContext = createSourceContextSnapshot(board, [
@@ -923,7 +930,8 @@ async function executeRoom(
         options.onSetup?.(provider, key)
       }
       const message = error instanceof InlineContextError ? error.message : words[key as keyof typeof words] ?? key
-      patch({ streaming: false, error: message })
+      const text = interruptedText(error, arrived)
+      patch({ streaming: false, ...(text ? { text, error: `${words.incompleteText} ${message}` } : { error: message }) })
       return 'failed'
     } finally {
       unwatch()

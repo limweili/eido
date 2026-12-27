@@ -120,7 +120,7 @@ describe('plainError', () => {
     ['no-key', 'errNoKey'],
     ['bad-key', 'errKeyRefused'],
     ['key-blocked', 'errRequestBlocked'],
-    ['unreachable', 'errCouldNotReach'],
+    ['unreachable', 'errNoConnection'],
     ['answer-cut-off', 'errAnswerCutOff'],
     ['connection-lost', 'errConnectionLost'],
     ['answer-silent', 'errAnswerSilent'],

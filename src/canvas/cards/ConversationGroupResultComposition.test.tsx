@@ -11,7 +11,7 @@ import * as runEngine from '../../brain/runEngine'
 import { planAiExecution } from '../../brain/executionPlan'
 import { useGraph } from '../../graph/store'
 import type { Card, Connection, Output, OutputVersion, RunKind, RunRecord } from '../../graph/types'
-import { words } from '../../shared/words'
+import { partialVersionKept, words } from '../../shared/words'
 import { OverlayProvider } from '../../ui/overlays'
 import { ConversationResultCard } from './ConversationResultCard'
 import { GroupCard } from './GroupCard'
@@ -328,20 +328,37 @@ describe('Conversation Result and Group shared result chrome', () => {
 
   it('says why a Conversation or a Group compaction was cut off', async () => {
     const cutOffVersion: OutputVersion = {
-      ...conversationVersion, number: 1, provisionalReason: 'failed', provisionalMessage: 'errAnswerCutOff',
+      ...conversationVersion, provisionalReason: 'failed', provisionalMessage: 'errAnswerCutOff',
     }
+    const earlier: OutputVersion = { ...conversationVersion, id: 'earlier', number: 1, provisional: undefined, provisionalReason: undefined }
     reset([member, conversation, conversationResult], [conversationConnection], [{
       id: 'cut-off-output', resultCardId: conversationResult.id,
-      chosenVersionId: cutOffVersion.id, versions: [cutOffVersion],
+      chosenVersionId: cutOffVersion.id, versions: [earlier, cutOffVersion],
     }], [conversationRun])
     const conversationView = renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
-    expect(conversationView.container.querySelector('.e-callout')).toHaveTextContent(words.errAnswerCutOff)
+    expect(conversationView.container.querySelector('.e-callout')).toHaveTextContent(`${words.incompleteText} ${words.errAnswerCutOff}`)
     conversationView.unmount()
 
     reset([member, group], [], [groupOutput], [{ ...groupRun, status: 'failed', errorMessage: 'errConnectionLost' }])
     renderCard(<GroupCard {...props(group.id)} />)
     await userEvent.setup().click(screen.getByRole('button', { name: words.groupDetails }))
     expect(document.querySelector('.group-version-review .e-callout')).toHaveTextContent(words.errConnectionLost)
+  })
+
+  it('tells a cut-off compaction apart from the whole one before it', async () => {
+    const whole: OutputVersion = { ...groupVersion, id: 'whole', number: 1, provisional: undefined, provisionalReason: undefined, fromRunId: 'whole-run' }
+    const cutOff: OutputVersion = { ...groupVersion, id: 'cut-off', text: 'Half a', provisionalReason: 'failed', fromRunId: groupRun.id }
+    const show = async (chosenVersionId: string) => {
+      reset([member, group], [], [{ id: 'cut-off-output', resultCardId: group.id, chosenVersionId, versions: [whole, cutOff] }],
+        [{ ...groupRun, status: 'failed', errorMessage: 'errAnswerCutOff' }])
+      const view = renderCard(<GroupCard {...props(group.id)} />)
+      await userEvent.setup().click(screen.getByRole('button', { name: words.groupDetails }))
+      const text = document.querySelector('.group-version-review .e-callout')?.textContent?.replace(/^!/, '')
+      view.unmount()
+      return text
+    }
+    expect(await show('whole')).toBe(`${words.earlierVersionShown} ${partialVersionKept(2)} ${words.errAnswerCutOff}`)
+    expect(await show('cut-off')).toBe(`${words.incompleteText} ${words.errAnswerCutOff}`)
   })
 
   it('pairs one next-step callout with the failed state for a lone conversation draft or failed compression', async () => {

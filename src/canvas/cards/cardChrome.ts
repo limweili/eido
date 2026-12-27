@@ -1,5 +1,6 @@
 import { contextLabel } from '../../brain/compiler'
-import { words } from '../../shared/words'
+import type { OutputVersion } from '../../graph/types'
+import { partialVersionKept, words } from '../../shared/words'
 import { boardSnapshotNow } from '../graphSelectors'
 
 export function provisionalReasonLabel(reason?: 'canceled' | 'failed'): string {
@@ -9,6 +10,7 @@ export function provisionalReasonLabel(reason?: 'canceled' | 'failed'): string {
 const RUN_FAILURE_KEYS = [
   'errTooLong',
   'errCouldNotReach',
+  'errNoConnection',
   'errNoKey',
   'errKeyRefused',
   'errRequestBlocked',
@@ -31,9 +33,25 @@ const RUN_FAILURE_KEYS = [
   'webSearchErrorNoKey',
 ] as const
 
-export function runFailureText(key?: string): string {
-  const known = RUN_FAILURE_KEYS.find((candidate) => candidate === key)
-  return known ? words[known] : words.resultFailureNextStep
+type RunFailureKey = (typeof RUN_FAILURE_KEYS)[number]
+
+function isKnownFailure(key?: string): key is RunFailureKey {
+  return RUN_FAILURE_KEYS.some((known) => known === key)
+}
+
+function runFailureText(key?: string): string {
+  return isKnownFailure(key) ? words[key] : words.resultFailureNextStep
+}
+
+export function shownFailureText(
+  key: string | undefined,
+  shown: 'incomplete' | 'earlier' | 'nothing',
+  kept?: OutputVersion,
+): string {
+  const reason = runFailureText(key)
+  if (shown === 'nothing' || !isKnownFailure(key)) return reason
+  if (shown === 'incomplete') return `${words.incompleteText} ${reason}`
+  return [words.earlierVersionShown, kept && partialVersionKept(kept.number), reason].filter(Boolean).join(' ')
 }
 
 export function makeBudgetLabel(): (cardId: string) => string {

@@ -52,11 +52,8 @@ export function deriveCompactionView(input: CompactionViewInput): CompactionView
   if (intent === 'starting' || latestRun?.status === 'running') return { kind: 'running' }
   if (intent === 'refused') return { kind: 'failed' }
   if (latestRun?.status === 'failed') return { kind: 'failed', errorMessage: latestRun.errorMessage }
-  if (chosen?.provisional && versions <= 1) {
-    return chosen.provisionalReason === 'failed'
-      ? { kind: 'failed' }
-      : { kind: 'provisional', reason: chosen.provisionalReason }
-  }
+  if (chosen?.provisional && chosen.provisionalReason === 'failed') return { kind: 'failed' }
+  if (chosen?.provisional && versions <= 1) return { kind: 'provisional', reason: chosen.provisionalReason }
   if (versions > 0) return { kind: 'ready' }
   return input.members === 0 ? { kind: 'empty' } : { kind: 'none' }
 }

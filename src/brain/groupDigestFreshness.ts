@@ -2,7 +2,7 @@ import { cardAiSettingsForBoard } from './cardAiSettings'
 import {
   boardAiSettingsOf,
 } from '../graph/boardAiSettings'
-import { cardLabel, cardText, chosenVersion, membersOf } from '../graph/graphHelpers'
+import { cardLabel, cardText, chosenVersion, isCutOffVersion, membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
 import { unreadableCard } from '../graph/unreadable'
 import type { Mod, ModKind } from '../mods/model'
@@ -97,11 +97,12 @@ function memberCompressionText(board: SavedBoard, member: Card, treatmentWording
       parts.push('Type: Result')
       if (title) parts.push(`Title: ${title}`)
       const output = board.outputs.find((candidate) => candidate.resultCardId === member.id)
-      if (output?.versions.length) {
+      const versions = output?.versions.filter((version) => !isCutOffVersion(version))
+      if (versions?.length) {
         const chosen = chosenVersion(output)
         parts.push(
           'Output versions:\n' +
-            output.versions
+            versions
               .map((version) => versionText(version, version.id === chosen?.id))
               .join('\n\n'),
         )

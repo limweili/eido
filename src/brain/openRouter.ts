@@ -117,6 +117,12 @@ export type AccessControlledStreamOptions = StreamOptions & Readonly<{
 
 export class AiError extends Error {}
 
+const INTERRUPTIONS: ReadonlySet<string> = new Set(['answer-cut-off', 'connection-lost', 'answer-silent'])
+
+export function isInterruption(error: unknown): boolean {
+  return error instanceof AiError && INTERRUPTIONS.has(error.message)
+}
+
 export function streamCompletionWithAccess(
   instruction: string,
   options: AccessControlledStreamOptions,
@@ -316,22 +322,24 @@ function createReasoningCollector() {
   }
 }
 
-function httpFailure(status: number, detail: string): string {
-  if (status === 401) return 'bad-key'
-  if (status === 403) return 'key-blocked'
-  return `http-${status}${detail ? ': ' + detail.slice(0, 200) : ''}`
+function httpFailure(status: number, detail: string): AiError {
+  if (status === 401) return new AiError('bad-key')
+  if (status === 403) return new AiError('key-blocked')
+  const message = `http-${status}${detail ? ': ' + detail.slice(0, 200) : ''}`
+  const limit = contextOverflowLimit(status, detail)
+  return limit === undefined ? new AiError(message) : new ContextOverflowError(message, limit ?? undefined)
 }
 
 type StreamEvent = { choices?: Array<Record<string, unknown>>; usage?: unknown; error?: unknown }
 
-function streamFailure(event: StreamEvent, started: boolean): string | null {
+function streamFailure(event: StreamEvent, started: boolean): AiError | null {
   const choice = event.choices?.[0]
   const error = event.error ?? choice?.error
   if (!error && choice?.finish_reason !== 'error') return null
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown }
+  const { code } = (error ?? {}) as { code?: unknown }
   return !started && typeof code === 'number' && code >= 400
-    ? httpFailure(code, typeof message === 'string' ? message : '')
-    : 'answer-cut-off'
+    ? httpFailure(code, JSON.stringify({ error }).slice(0, 2_000))
+    : new AiError('answer-cut-off')
 }
 
 type StreamedTurn = {
@@ -419,10 +427,7 @@ async function readOneRequest(
       body = (await res.text()).slice(0, 2_000)
     } catch {
     }
-    const message = httpFailure(res.status, body)
-    const limit = contextOverflowLimit(res.status, body)
-    if (limit !== undefined) throw new ContextOverflowError(message, limit ?? undefined)
-    throw new AiError(message)
+    throw httpFailure(res.status, body)
   }
 
   const reader = res.body.getReader()
@@ -431,7 +436,7 @@ async function readOneRequest(
   let bareBody = ''
   let full = ''
   let ended = false as boolean
-  let failure = null as string | null
+  let failure = null as AiError | null
   const pendingCalls = new Map<number, { id?: string; name: string; args: string }>()
   const reasoning = createReasoningCollector()
   let usage: StreamedTurn['usage'] = null
@@ -475,8 +480,11 @@ async function readOneRequest(
     }
     try {
       const json = JSON.parse(data) as StreamEvent
-      failure = streamFailure(json, full !== '')
-      if (failure) return
+      const broken = streamFailure(json, full !== '')
+      if (broken) {
+        if (!ended) failure = broken
+        return
+      }
       serverToolReader?.read(json)
       readUsage(json.usage)
       const choice = json.choices?.[0]
@@ -488,8 +496,8 @@ async function readOneRequest(
       reasoning.read(message?.reasoning_details)
       const content = bare ? message?.content : delta?.content
       const text = typeof content === 'string' ? content : ''
-      if (text) ended = false
-      if (choice?.finish_reason) ended = true
+      if (text.trim()) ended = false
+      if (choice?.finish_reason || (bare && message)) ended = true
       if (text) {
         full += text
         options.onChunk(text)
@@ -504,10 +512,10 @@ async function readOneRequest(
     else if (!trimmed.startsWith(':')) bareBody += trimmed
   }
 
-  const stopFor = (reason: string): never => {
-    wireRecordFailure(ENDPOINT, res.status, reason)
+  const stopFor = (error: AiError): never => {
+    wireRecordFailure(ENDPOINT, res.status, error.message.split(':')[0])
     void reader.cancel().catch(() => {})
-    throw new AiError(reason)
+    throw error
   }
 
   while (true) {
@@ -518,7 +526,7 @@ async function readOneRequest(
     } catch (error) {
       if (options.signal?.aborted) throw error
       if (ended) break
-      return stopFor(silence.isSilent() ? 'answer-silent' : 'connection-lost')
+      return stopFor(new AiError(silence.isSilent() ? 'answer-silent' : 'connection-lost'))
     }
     buffer += part.done ? decoder.decode() : decoder.decode(part.value, { stream: true })
     const lines = buffer.split('\n')
@@ -532,7 +540,7 @@ async function readOneRequest(
 
   if (!ended && !full && bareBody) readEvent(bareBody, true)
   if (failure) return stopFor(failure)
-  if (!ended) return stopFor('answer-cut-off')
+  if (!ended) return stopFor(new AiError('answer-cut-off'))
 
   serverToolReader?.flush()
   return {
@@ -661,6 +669,7 @@ async function streamCompletion(
   let contextNoteSent = false
   let overflowRecovered = false
   let compactionFailures = 0
+  let summaryInterrupted = false
 
   const projectedPromptTokens = (): number =>
     lastUsage
@@ -672,6 +681,7 @@ async function streamCompletion(
   const compactConversation = async (): Promise<
     'reduced' | 'insufficient' | 'failed' | 'not-worth-it'
   > => {
+    if (summaryInterrupted) return 'failed'
     const plan = planCompaction(conversation, compactionThreshold)
     if (!plan) return 'not-worth-it'
     let summary = ''
@@ -698,6 +708,7 @@ async function streamCompletion(
       summary = written.text.trim()
     } catch (err) {
       if (options.signal?.aborted) throw err
+      summaryInterrupted = isInterruption(err)
       return 'failed'
     }
     if (!summary) return 'failed'

@@ -2,6 +2,7 @@ import { toolStepKey } from '../../brain/agenticRun'
 import { RESEARCH_JOB_SETTING, researchJobOf } from '../../brain/researchJobMeta'
 import { clearSetting, hasSetting, setCardEnvelope } from '../../persistence/settingsEnvelope'
 import { newId } from '../../shared/ids'
+import { isCutOffVersion } from '../graphHelpers'
 import type {
   Card,
   Connection,
@@ -140,6 +141,29 @@ export function createRunSettlement(
       assertDoneSettlementValid(run, outputs, opts)
     }
     return true
+  }
+
+  const settleFailedVersion = (
+    outputs: Output[],
+    versionId: string | undefined,
+    keptText: string | undefined,
+  ): void => {
+    for (const output of outputs) {
+      const failed = output.versions.find((version) => version.id === versionId)
+      if (!failed) continue
+      if (keptText) {
+        failed.text = keptText
+        failed.provisional = true
+        failed.provisionalReason = 'failed'
+      } else {
+        output.versions = output.versions.filter((version) => version.id !== versionId)
+      }
+      if (output.chosenVersionId !== versionId) continue
+      const whole = output.versions.filter((version) => !isCutOffVersion(version))
+      const fallback = whole[whole.length - 1] ?? output.versions[output.versions.length - 1]
+      if (fallback === undefined) delete output.chosenVersionId
+      else output.chosenVersionId = fallback.id
+    }
   }
 
   const mergeToolSteps = (
@@ -288,15 +312,7 @@ export function createRunSettlement(
         version.text = opts.finalText!
       })
     } else if (status === 'failed' && run.kind !== 'conversation') {
-      for (const output of board.outputs) {
-        if (!output.versions.some((v) => v.id === run.producedVersionId)) continue
-        output.versions = output.versions.filter((v) => v.id !== run.producedVersionId)
-        if (output.chosenVersionId === run.producedVersionId) {
-          const fallbackVersionId = output.versions[output.versions.length - 1]?.id
-          if (fallbackVersionId === undefined) delete output.chosenVersionId
-          else output.chosenVersionId = fallbackVersionId
-        }
-      }
+      settleFailedVersion(board.outputs, run.producedVersionId, opts?.keptText)
       if (emptyOutputIds.size > 0) {
         board.outputs = board.outputs.filter((o) => !emptyOutputIds.has(o.id))
         board.cards = board.cards.filter((c) => !emptyResultCardIds.has(c.id))
@@ -412,15 +428,7 @@ export function createRunSettlement(
                 version.text = opts.finalText!
               })
             } else if (status === 'failed' && run.kind !== 'conversation') {
-              for (const output of draft.outputs) {
-                if (!output.versions.some((v) => v.id === run.producedVersionId)) continue
-                output.versions = output.versions.filter((v) => v.id !== run.producedVersionId)
-                if (output.chosenVersionId === run.producedVersionId) {
-                  const fallbackVersionId = output.versions[output.versions.length - 1]?.id
-                  if (fallbackVersionId === undefined) delete output.chosenVersionId
-                  else output.chosenVersionId = fallbackVersionId
-                }
-              }
+              settleFailedVersion(draft.outputs, run.producedVersionId, opts?.keptText)
               if (emptyOutputIds.size > 0) {
                 draft.outputs = draft.outputs.filter((o) => !emptyOutputIds.has(o.id))
                 draft.cards = draft.cards.filter((c) => !emptyResultCardIds.has(c.id))

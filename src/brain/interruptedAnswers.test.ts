@@ -6,14 +6,19 @@ import type { EidoExecutedTool } from './agenticRun'
 import { resolveAiAccess } from './aiAccess'
 import { ASK_V3_META_KEY, readAskV3State } from './askMode'
 import { runInlineAnswer, runInlineChain, runInlineDebate } from './askV3Runner'
+import { contextText } from './compiler'
 import { ensureCompactionSummaries } from './contextCompaction'
+import { COMPACTION_SYSTEM_PROMPT } from './conversationCompaction'
 import { runConversation } from './conversationRunner'
 import { runFollowUp } from './followUpRunner'
+import { groupMemberCompressionText, isGroupDigestCurrent } from './groupDigestFreshness'
+import { recordModelWindow, resetModelWindowsForTests } from './modelWindows'
 import {
-  AiError, bindCompletionAccess, SILENCE_LIMIT_MS, streamCompletionWithAccess, type StreamOptions,
+  AiError, bindCompletionAccess, ContextOverflowError, SILENCE_LIMIT_MS, streamCompletionWithAccess, type StreamOptions,
 } from './openRouter'
 import { runCard, runGroupCompression } from './runEngine'
 import { plainError } from './runLifecycle'
+import { createSourceContextSnapshot } from './sourceContext'
 
 vi.mock('./modelWindows', async (original) => ({
   ...await original<typeof import('./modelWindows')>(),
@@ -115,6 +120,7 @@ beforeEach(() => {
   }))
 })
 afterEach(() => {
+  resetModelWindowsForTests()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -136,12 +142,19 @@ describe('answers that end properly', () => {
     ['keep-alive comments around the text', [
       ': OPENROUTER PROCESSING\n\n', say('Whole '), ': OPENROUTER PROCESSING\n\n', say('answer', 'stop'), DONE,
     ]],
+    ['an error after the finish reason', [say('Whole answer', 'stop'), brokenProvider]],
+    ['one JSON body without a finish reason', [JSON.stringify({ choices: [{ message: { content: 'Whole answer' }, finish_reason: null }] })]],
     ['one JSON body', [JSON.stringify({ choices: [{ message: { content: 'Whole answer' }, finish_reason: 'stop' }] }, null, 2)]],
   ])('accepts %s', async (_name, parts) => {
     serve(() => reply(parts))
     const chunks: string[] = []
     await expect(ask({ onChunk: (text) => chunks.push(text) })).resolves.toBe('Whole answer')
     expect(chunks.join('')).toBe('Whole answer')
+  })
+
+  it('accepts a line break after the finish reason', async () => {
+    serve(() => reply([say('Whole answer', 'stop'), say('\n')]))
+    await expect(ask()).resolves.toBe('Whole answer\n')
   })
 
   it.each([
@@ -171,6 +184,35 @@ describe('answers that are cut off', () => {
     expect(error).toBeInstanceOf(AiError)
     expect(plainError(error)).toBe(word)
     expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['an error event', event({ error: { code: 400, message: 'maximum context length is 8192 tokens' } })],
+    ['a JSON body with status 200', JSON.stringify({ error: { code: 400, message: 'maximum context length is 8192 tokens' } })],
+  ])('says that the context is too long after %s', async (_name, body) => {
+    serve(() => reply([body]))
+    const error = await failureOf(ask())
+    expect(error).toBeInstanceOf(ContextOverflowError)
+    expect(error).toMatchObject({ limitTokens: 8192 })
+    expect(plainError(error)).toBe('errTooLong')
+  })
+
+  it.each(cutOffs)('asks only once for a conversation summary after %s', async (_name, response) => {
+    recordModelWindow(model, 20_000)
+    const tool: EidoExecutedTool = {
+      declaration: { type: 'function', function: { name: 'lookup', description: '', parameters: {} } },
+      matches: (name) => name === 'lookup',
+      execute: async () => ({ resultText: 'Long finding. '.repeat(6_000), failed: false }),
+    }
+    const call = () => reply([event({ choices: [{
+      delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'lookup', arguments: '{}' } }] }, finish_reason: 'tool_calls',
+    }] }), DONE])
+    const fetchMock = serve(call, response, call, () => reply([say('Whole answer', 'stop'), DONE]))
+    await expect(ask({
+      agentic: true, eidoTools: { tools: [tool], promptReserveTokens: 0, brief: '' },
+    })).resolves.toBe('Whole answer')
+    const bodies = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>).map(([, init]) => String(init.body))
+    expect(bodies.filter((body) => body.includes(JSON.stringify(COMPACTION_SYSTEM_PROMPT)))).toHaveLength(1)
   })
 
   it.each(cutOffs)('never runs a tool call that was cut off by %s', async (name) => {
@@ -241,7 +283,7 @@ describe('a connection that goes silent', () => {
     await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS)
     expect(await pending).toBe('failed')
     expect(roomMessages('ask').slice(-1)[0]).toMatchObject({
-      text: 'Half an ', streaming: false, error: words.errAnswerSilent,
+      text: 'Half an ', streaming: false, error: `${words.incompleteText} ${words.errAnswerSilent}`,
     })
     expect(signals[0].aborted).toBe(true)
     expect(fetchMock).toHaveBeenCalledOnce()
@@ -306,6 +348,46 @@ describe('a connection that goes silent', () => {
   })
 })
 
+describe('answers that are cut off before any text', () => {
+  const empty = () => reply([say('\n')])
+
+  it('does not talk about text on an Ask AI card', async () => {
+    useGraph.setState({ cards: [answerCard('ask')] })
+    serve(empty)
+    expect(await runInlineAnswer('ask', 'Q', model)).toBe('failed')
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ streaming: false, error: words.errAnswerCutOff })
+  })
+
+  it('leaves no empty Result version', async () => {
+    useGraph.setState({ cards: [card('ask')] })
+    serve(empty)
+    expect(await runCard('ask')).toMatchObject({ ok: false, message: 'errAnswerCutOff' })
+    expect(useGraph.getState().outputs[0].versions).toEqual([])
+  })
+})
+
+it('keeps only the text after the last lookup', async () => {
+  useGraph.setState((state) => ({
+    cards: [{ ...answerCard('ask'), agentic: true, meta: { [ASK_V3_META_KEY]: { mode: 'answer' }, reachMode: 'web' } }],
+    linkupKeyPresent: true, settings: { ...state.settings, linkupKey: 'fake-linkup-key' },
+  }))
+  const fetchMock = serve(() => reply([say('Let me look. '), event({ choices: [{
+    delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'search_web', arguments: '{}' } }] }, finish_reason: 'tool_calls',
+  }] }), DONE]), cutOff['a close without an ending'])
+  expect(await runInlineAnswer('ask', 'Q', model)).toBe('failed')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ text: 'Half an ' })
+})
+
+it('keeps no Result version when a run fails for another reason', async () => {
+  useGraph.setState({ cards: [card('ask')] })
+  expect(await runCard('ask', { stream: async (_instruction, options) => {
+    options.onChunk('Half an ')
+    throw new AiError('http-500')
+  } })).toMatchObject({ ok: false, message: 'errProviderTrouble' })
+  expect(useGraph.getState().outputs[0].versions).toEqual([])
+})
+
 describe('requests that are refused', () => {
   it.each([
     [401, 'errKeyRefused', 1],
@@ -329,19 +411,20 @@ describe('requests that are refused', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
     const onSetup = vi.fn()
     expect(await runInlineAnswer('ask', 'Q', model, { onSetup })).toBe('failed')
-    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ error: words.errCouldNotReach })
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ error: words.errNoConnection })
     expect(onSetup).not.toHaveBeenCalled()
   })
 })
 
 describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
   const word = response === cutOff['a lost connection'] ? 'errConnectionLost' : 'errAnswerCutOff'
+  const partial = { text: 'Half an ', streaming: false, error: `${words.incompleteText} ${words[word]}` }
 
   it('keeps the partial text of an Ask AI answer and marks it', async () => {
     useGraph.setState({ cards: [answerCard('ask')] })
     const fetchMock = serve(response)
     expect(await runInlineAnswer('ask', 'Q', model)).toBe('failed')
-    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ text: 'Half an ', streaming: false, error: words[word] })
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject(partial)
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
@@ -350,7 +433,7 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     const fetchMock = serve(response)
     expect(await runInlineChain('second', { targetPrompt: 'Q' })).toBe('failed')
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(roomMessages('first').slice(-1)[0]).toMatchObject({ text: 'Half an ', error: words[word] })
+    expect(roomMessages('first').slice(-1)[0]).toMatchObject(partial)
     expect(roomMessages('second')).toEqual([])
   })
 
@@ -365,13 +448,13 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     serve(response, () => reply([say('Second view', 'stop'), DONE]))
     await runInlineDebate('ask', { userMessage: '@all Q' })
     expect(roomMessages('ask').filter((message) => message.role === 'speaker')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ streaming: false, error: words[word] }),
+      expect.objectContaining(partial),
       expect.objectContaining({ streaming: false, text: 'Second view' }),
     ]))
 
     serve(response)
     await runInlineDebate('ask', { participantId: 'wire:left-ask' })
-    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ text: 'Half an ', streaming: false, error: words[word] })
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject(partial)
   })
 
   it('stops a Conversation and keeps what was said', async () => {
@@ -405,20 +488,56 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
       .toMatchObject({ role: 'assistant', text: 'Half an ', status: 'failed' })
   })
 
-  it('does not save a partial Result', async () => {
+  it('keeps a partial Result beside the whole one, which stays in use', async () => {
     useGraph.setState({ cards: [card('ask')] })
-    serve(() => reply([say('First answer', 'stop'), DONE]), response)
-    expect(await runCard('ask')).toMatchObject({ ok: true, status: 'done' })
-    expect(await runCard('ask')).toMatchObject({ ok: false, reason: 'failed', message: word })
-    expect(useGraph.getState().outputs[0].versions.map((version) => version.text)).toEqual(['First answer'])
+    serve(() => reply([say('First answer', 'stop'), DONE]), response, response)
+    const whole = await runCard('ask')
+    expect(whole).toMatchObject({ ok: true, status: 'done' })
+    for (let round = 0; round < 2; round += 1) {
+      expect(await runCard('ask')).toMatchObject({ ok: false, reason: 'failed', message: word })
+    }
+    const output = useGraph.getState().outputs[0]
+    expect(output.versions).toMatchObject([
+      { text: 'First answer' },
+      { text: 'Half an ', provisional: true, provisionalReason: 'failed' },
+      { text: 'Half an ', provisional: true, provisionalReason: 'failed' },
+    ])
+    expect(output.versions[0]).not.toHaveProperty('provisional')
+    expect(output.chosenVersionId).toBe(output.versions[0].id)
     expect(useGraph.getState().runs.slice(-1)[0]).toMatchObject({ status: 'failed', errorMessage: word })
+    const board = useGraph.getState().snapshot()
+    const result = board.cards.find((entry) => entry.id === output.resultCardId)!
+    expect(contextText(board, result)).toBe('First answer')
+    expect(groupMemberCompressionText(board, result)).not.toContain('Half an')
   })
 
-  it('does not save a partial compacted Group', async () => {
+  it('shows a first partial Result, but no other card builds on it', async () => {
+    useGraph.setState({ cards: [card('ask')] })
+    serve(response, () => reply([say('Whole answer', 'stop'), DONE]))
+    expect(await runCard('ask')).toMatchObject({ ok: false, reason: 'failed', message: word })
+    const output = useGraph.getState().outputs[0]
+    expect(output.versions).toMatchObject([{ text: 'Half an ', provisional: true, provisionalReason: 'failed' }])
+    expect(output.chosenVersionId).toBe(output.versions[0].id)
+    const board = useGraph.getState().snapshot()
+    const result = board.cards.find((entry) => entry.id === output.resultCardId)!
+    expect(contextText(board, result)).toBe('')
+    const seen = (outputs: typeof board.outputs) =>
+      createSourceContextSnapshot({ ...board, outputs }, [{ cardId: result.id }])?.sources[0].hash
+    expect(seen(board.outputs)).toBe(seen([]))
+    expect(groupMemberCompressionText(board, result)).not.toContain('Half an')
+
+    expect(await runCard('ask')).toMatchObject({ ok: true, status: 'done' })
+    const later = useGraph.getState().snapshot()
+    expect(contextText(later, later.cards.find((entry) => entry.id === output.resultCardId)!)).toBe('Whole answer')
+  })
+
+  it('keeps a partial compacted Group as a draft that never counts as current', async () => {
     useGraph.setState({ cards: [card('group', 'group'), card('note', 'note', { groupId: 'group' })] })
     serve(response)
     expect(await runGroupCompression('group')).toMatchObject({ ok: false, reason: 'failed', message: word })
-    expect(useGraph.getState().outputs.flatMap((output) => output.versions)).toEqual([])
+    const board = useGraph.getState().snapshot()
+    expect(board.outputs[0].versions).toMatchObject([{ text: 'Half an ', provisional: true, provisionalReason: 'failed' }])
+    expect(isGroupDigestCurrent(board, board.cards[0])).toBe(false)
   })
 
   it('does not save a partial summary', async () => {

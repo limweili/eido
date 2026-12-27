@@ -1,7 +1,7 @@
 import { COMPACTION_TARGET_CHARS, planContextBudget, type BudgetEntryInput } from '../graph/contextBudget'
 import { contractFor } from '../graph/contextContracts'
 import { CONNECTED_THOUGHT_POLICY, gatherContext, type ContextPolicy } from '../graph/contextQuery'
-import { cardById, cardLabel, cardText, membersOf } from '../graph/graphHelpers'
+import { cardById, cardLabel, cardText, isCutOffVersion, membersOf } from '../graph/graphHelpers'
 import type {
   AppliedMod,
   Card,
@@ -142,7 +142,8 @@ function chosenVersion(board: SavedBoard, resultCardId: string): OutputVersion |
   const output = board.outputs.find((o) => o.resultCardId === resultCardId)
   if (!output) return undefined
   const chosenId = output.chosenVersionId ?? output.versions[output.versions.length - 1]?.id
-  return output.versions.find((v) => v.id === chosenId)
+  const chosen = output.versions.find((v) => v.id === chosenId)
+  return isCutOffVersion(chosen) ? undefined : chosen
 }
 
 export function resultText(board: SavedBoard, resultCardId: string): string {

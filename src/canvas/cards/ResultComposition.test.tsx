@@ -15,7 +15,7 @@ import {
 } from '../../graph/graphHelpers'
 import type { Card, Connection, FollowUpMessage, Output, OutputVersion, RunRecord } from '../../graph/types'
 import { renderMarkdown } from '../../shared/markdown'
-import { words } from '../../shared/words'
+import { partialVersionKept, words } from '../../shared/words'
 import { setOpenRouterWebSearchReminderDismissed } from '../../ui/openRouterWebSearchReminder'
 import { OverlayProvider } from '../../ui/overlays'
 import { DESIGN_TIMING_MS } from '../../ui/tokens'
@@ -365,6 +365,47 @@ describe('Plain Result composition', () => {
     expect(lone.container.querySelector('.version-switcher')).toBeNull()
     expect(lone.container.querySelectorAll('.e-callout')).toHaveLength(1)
     expect(screen.getByText(words.provisionalFailed)).toBeInTheDocument()
+  })
+
+  describe('after a new version was cut off', () => {
+    const wholeVersion = multiVersionOutput.versions[0]!
+    const cutOffVersion: OutputVersion = {
+      id: 'cut-off', number: 2, text: 'Half an answer', createdAt: '2026-07-18T00:00:05.000Z',
+      fromRunId: 'cut-off-run', provisional: true, provisionalReason: 'failed',
+    }
+    const cutOffRun: RunRecord = {
+      ...run, id: 'cut-off-run', producedVersionId: 'cut-off', status: 'failed', errorMessage: 'errAnswerCutOff',
+    }
+    const show = (versions: OutputVersion[], chosenVersionId?: string) => {
+      useGraph.setState({
+        connections: [producingConnection], runs: [cutOffRun],
+        outputs: [{ id: 'output', resultCardId: resultCard.id, versions, chosenVersionId }],
+      })
+      const callouts = renderResult().container.querySelectorAll('.e-callout')
+      expect(callouts).toHaveLength(1)
+      return callouts[0]!.textContent!.replace(/^!/, '')
+    }
+
+    it('never calls the whole earlier version incomplete and says where the new text is', () => {
+      expect(show([wholeVersion, cutOffVersion], wholeVersion.id))
+        .toBe(`${words.earlierVersionShown} ${partialVersionKept(2)} ${words.errAnswerCutOff}`)
+      expect(screen.getByText('Earlier answer')).toBeInTheDocument()
+    })
+
+    it('says that the text is incomplete under the cut-off version', () => {
+      const expected = `${words.incompleteText} ${words.errAnswerCutOff}`
+      expect(show([wholeVersion, cutOffVersion], cutOffVersion.id)).toBe(expected)
+      cleanup()
+      expect(show([cutOffVersion], cutOffVersion.id)).toBe(expected)
+    })
+
+    it('points to no version when nothing arrived', () => {
+      expect(show([wholeVersion], wholeVersion.id)).toBe(`${words.earlierVersionShown} ${words.errAnswerCutOff}`)
+    })
+
+    it('does not talk about text on an empty card', () => {
+      expect(show([])).toBe(words.errAnswerCutOff)
+    })
   })
 
   it('keeps running status in the body without a Result foot indicator', () => {

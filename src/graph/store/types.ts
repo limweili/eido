@@ -127,6 +127,7 @@ export type DuplicateCardsOptions = {
 export type SettleRunOptions = Readonly<{
   cleanupEmptyResult?: boolean
   finalText?: string
+  keptText?: string
   appendToolSteps?: readonly RunToolStep[]
   clearResearchJob?: Readonly<{ cardId: string; expectedJobId?: string }>
 }>

@@ -164,6 +164,10 @@ export function chosenVersion(output: Output | undefined): OutputVersion | undef
   return output.versions.find((version) => version.id === chosenId)
 }
 
+export function isCutOffVersion(version: OutputVersion | undefined): boolean {
+  return Boolean(version?.provisional && version.provisionalReason === 'failed' && !version.transcript)
+}
+
 export function cardText(card: Card): string {
   return cardTextFromBlocks(card.blocks).trim()
 }
