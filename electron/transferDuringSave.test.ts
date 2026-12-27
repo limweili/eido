@@ -1,0 +1,306 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
+import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
+import type { ConversationProvenance, ConversationTurnRecord, SavedBoard, TranscriptMessage } from '../src/graph/types'
+import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
+import { createInstalledProfileRouter } from './installedProfileRouter'
+import {
+  createInstalledProfileBridge,
+  type InstalledProfileBridge,
+  type ProfileBridgeRequest,
+} from './profileBridgeContract'
+import type { ProfileUtilityClient } from './profileUtilityClient'
+import { createProfileUtilityHost } from './profileUtilityHost'
+import { createProfileUtilityRequest, type ProfileUtilityOperation } from './profileUtilityProtocol'
+import { acquireSqliteProfileOwner, type SqliteProfileOwnerCoordinator } from './sqliteProfileOwnerCoordinator'
+
+const AT = '2026-07-19T00:00:00.000Z'
+const roots: string[] = []
+const owners: SqliteProfileOwnerCoordinator[] = []
+
+beforeEach(resetGraphPersistenceForTests)
+
+afterEach(async () => {
+  resetGraphPersistenceForTests()
+  for (const owner of owners.splice(0)) await owner.close()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+const message = (id: string, text: string, streaming: boolean): TranscriptMessage => (
+  { id, speakerKind: 'participant', speakerName: 'One', text, turnNumber: 1, streaming } as TranscriptMessage
+)
+
+const run = (id: string, kind: 'ask' | 'conversation') => ({
+  id: `run-${id}`, kind, startedAt: AT, askAiCardId: id, model: 'synthetic-model', usedCardIds: [id],
+  usedConnectionIds: [], modIds: [], appliedMods: [], compiledInstruction: 'Synthetic', status: 'running',
+  producedVersionId: `version-${id}`,
+})
+
+const conversation: ConversationProvenance = {
+  settings: { topic: 'Topic', style: 'debate', turnsPerParticipant: 1 },
+  participants: [],
+  sharedContext: [],
+  topLevelMods: [],
+  turns: [],
+}
+
+const boardWithRuns = {
+  version: 1,
+  cards: [
+    { id: 'ask', kind: 'askAi', blocks: [{ id: 'ask-block', text: 'Question' }], position: { x: 0, y: 0 } },
+    { id: 'result', kind: 'result', blocks: [], position: { x: 400, y: 0 } },
+    { id: 'talk', kind: 'conversation', blocks: [], position: { x: 0, y: 400 } },
+  ],
+  connections: [],
+  outputs: [
+    {
+      id: 'output-ask', resultCardId: 'result',
+      versions: [{ id: 'version-ask', number: 1, text: 'Copy', createdAt: AT, fromRunId: 'run-ask' }],
+    },
+    {
+      id: 'output-talk', resultCardId: 'talk',
+      versions: [{
+        id: 'version-talk', number: 1, text: '', createdAt: AT, fromRunId: 'run-talk',
+        transcript: [message('line', 'Copy', true)],
+      }],
+    },
+  ],
+  runs: [run('ask', 'ask'), { ...run('talk', 'conversation'), conversation }],
+  updatedAt: AT,
+} as unknown as SavedBoard
+
+const seedWith = (activeIdeaId: string): ProfileSnapshot => ({
+  profileId: 'profile-synthetic',
+  revision: 1,
+  versions: PROFILE_CONTRACT_VERSIONS,
+  activeIdeaId,
+  ideas: ['other', 'running'].map((id) => ({ id, name: id, createdAt: AT, updatedAt: AT, lastOpenedAt: AT })),
+  boards: {
+    other: { version: 1, cards: [], connections: [], outputs: [], runs: [], updatedAt: AT },
+    running: boardWithRuns,
+  },
+  modTemplates: [],
+  modInstances: [],
+  profileSettings: [],
+  migrationLedger: [],
+  recoveryPoints: [],
+  compatibility: { read: 'supported', write: 'supported', source: 'friends-alpha' },
+})
+
+const store = () => useGraph.getState()
+
+function streamAnswer(text: string) {
+  store().appendVersionText('version-ask', text, 'running')
+  void store().flushBackgroundIdeaWrites('running')
+}
+
+async function openEido(activeIdeaId = 'other') {
+  const root = mkdtempSync(path.join(tmpdir(), 'eido-transfer-'))
+  roots.push(root)
+  const picked: { path?: string } = {}
+  let owner!: SqliteProfileOwnerCoordinator
+  const host = createProfileUtilityHost({
+    acquireProfileOwner: (options) => {
+      const acquired = acquireSqliteProfileOwner({
+        ...options, seed: seedWith(activeIdeaId), automaticRecoveryPoints: false,
+      })
+      if (acquired.ok) owners.push(owner = acquired.value)
+      return acquired
+    },
+  })
+  const ready = await host.initialize({
+    route: 'active-owner', databasePath: path.join(root, 'profile.sqlite'), portableTempRoot: path.join(root, 'portable'),
+  })
+  if (ready.kind !== 'ready') throw new Error('Synthetic Profile did not open')
+  let count = 0
+  const nextId = (kind: string) => `${kind}-${root.slice(-6)}-${count += 1}`
+  const pickWhileStreaming = async () => {
+    streamAnswer(' and more')
+    await new Promise((resolve) => { setTimeout(resolve, 20) })
+    return picked.path
+  }
+  const router = await createInstalledProfileRouter({
+    client: {
+      ready: async () => ready,
+      request: async (operation: ProfileUtilityOperation, payload: never) => (
+        (await host.handle(createProfileUtilityRequest(nextId('request'), operation, payload))).result
+      ),
+      onTerminalLoss: () => () => {},
+    } as unknown as ProfileUtilityClient,
+    trustedActorId: 'actor-trusted-owner',
+    createHydrationEpoch: () => nextId('epoch'),
+    createIdentity: () => ({
+      clientTxnId: nextId('txn'), idempotencyKey: nextId('key'), committedAt: new Date().toISOString(),
+    }),
+    choosePortableExportPath: async () => path.join(root, 'backup.zip'),
+    chooseIdeaExportPath: async () => path.join(root, 'board.zip'),
+    choosePortableRestorePath: pickWhileStreaming,
+    choosePortableImportPath: pickWhileStreaming,
+  })
+  const routed = createInstalledProfileBridge((_channel, request) => router.route(request as ProfileBridgeRequest))
+  const bridge: InstalledProfileBridge = {
+    ...routed,
+    restoreRecovery: (copyId) => {
+      const restored = routed.restoreRecovery(copyId)
+      streamAnswer(' and more')
+      return restored
+    },
+  }
+  const persistence = createProfileRendererPersistence(bridge)
+  configureGraphPersistence({ kind: 'packaged-profile', persistence })
+  useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
+  await store().hydrate()
+  return {
+    pick: (name?: string) => { picked.path = name && path.join(root, name) },
+    makeEarlierCopy: async () => {
+      expect(await owner.createRecoveryPoint()).toMatchObject({ ok: true })
+      return (await store().listEarlierCopies())[0]!.id
+    },
+    savedBoard: async (id: string) => {
+      await store().flushBackgroundIdeaWrites()
+      await persistence.flush()
+      const snapshot = await owner.snapshot()
+      if (!snapshot.ok) throw new Error(snapshot.message)
+      return snapshot.value.boards[id]!
+    },
+  }
+}
+
+type Eido = Awaited<ReturnType<typeof openEido>>
+
+const restoreFrom: Record<string, (eido: Eido) => Promise<() => Promise<boolean>>> = {
+  'a full backup': async (eido) => {
+    expect(await store().exportFullBackup()).toBe(true)
+    eido.pick('backup.zip')
+    return () => store().restoreFullBackupFromNative()
+  },
+  'an earlier copy': async (eido) => {
+    const copyId = await eido.makeEarlierCopy()
+    return () => store().restoreEarlierCopy(copyId)
+  },
+}
+
+async function expectSavingGoesOn(eido: Eido) {
+  const kept = store().addCard('note', { x: 0, y: 800 })
+  expect((await eido.savedBoard(store().currentIdeaId!)).cards.map(({ id }) => id)).toContain(kept)
+  expect(store()).toMatchObject({ profileStartupState: 'ready', saveState: 'saved' })
+}
+
+const versionText = (board: SavedBoard, id = 'version-ask') => (
+  board.outputs.flatMap(({ versions }) => versions).find((version) => version.id === id)!.text
+)
+
+it.each(Object.keys(restoreFrom))('restores %s while the Run of a closed Board saves its answer', async (source) => {
+  const eido = await openEido()
+  const restore = await restoreFrom[source]!(eido)
+
+  expect(await restore()).toBe(true)
+  await expectSavingGoesOn(eido)
+
+  streamAnswer(' at the end')
+  store().recordRunToolStep('run-ask', { tool: 'web_search', query: 'late', at: AT } as never, 'running')
+  store().resetVersionText('version-ask', 'running')
+  const untouched = await eido.savedBoard('running')
+  expect(versionText(untouched)).toBe('Copy')
+  expect(untouched.runs[0]).toEqual(boardWithRuns.runs[0])
+
+  await expect(store().finishRun('run-ask', 'running', { finalText: 'Late answer' })).rejects.toThrow('restored')
+  const ended = await eido.savedBoard('running')
+  expect(versionText(ended)).toBe('Copy')
+  expect(ended.runs[0]).toMatchObject({ status: 'canceled' })
+  await expectSavingGoesOn(eido)
+})
+
+it.each<[string, string | undefined, () => Promise<boolean>]>([
+  ['a cancelled import', undefined, () => store().importIdeaFromNative()],
+  ['an import of a file that cannot be read', 'missing.zip', () => store().importIdeaFromNative()],
+  ['a cancelled restore', undefined, () => store().restoreFullBackupFromNative()],
+  ['a restore of a file that cannot be read', 'missing.zip', () => store().restoreFullBackupFromNative()],
+])('keeps the answer of a closed Board after %s', async (_name, file, transfer) => {
+  const eido = await openEido()
+  eido.pick(file)
+
+  expect(await transfer()).toBe(false)
+  streamAnswer(' at the end')
+  await expectSavingGoesOn(eido)
+  expect(versionText(await eido.savedBoard('running'))).toBe('Copy and more at the end')
+  await store().finishRun('run-ask', 'running', { finalText: 'Full answer' })
+  expect(versionText(await eido.savedBoard('running'))).toBe('Full answer')
+})
+
+it('imports a Board while the Run of a closed Board saves its answer', async () => {
+  const eido = await openEido()
+  expect(await store().exportIdea('other')).toBe(true)
+  eido.pick('board.zip')
+
+  expect(await store().importIdeaFromNative()).toBe(true)
+  await expectSavingGoesOn(eido)
+  expect(store().ideas).toHaveLength(3)
+  expect(versionText(await eido.savedBoard('running'))).toBe('Copy and more')
+})
+
+it('duplicates a closed Board while its Run saves its answer', async () => {
+  const eido = await openEido()
+  streamAnswer(' and')
+  streamAnswer(' more')
+  const duplicated = store().duplicateIdea('running', 'Twin')
+  streamAnswer(' at the end')
+  await duplicated
+
+  await expectSavingGoesOn(eido)
+  expect(store().ideas).toHaveLength(3)
+  expect(versionText(await eido.savedBoard('running'))).toBe('Copy and more at the end')
+})
+
+it('keeps the restored text of the open Board when an earlier Run goes on, stops or fails', async () => {
+  const eido = await openEido('running')
+  const restore = await restoreFrom['a full backup']!(eido)
+  expect(await restore()).toBe(true)
+
+  store().resetVersionText('version-ask', 'running')
+  streamAnswer(' at the end')
+  await expectSavingGoesOn(eido)
+  store().appendVersionText('version-ask', ' late', 'running')
+  store().recordRunToolStep('run-ask', { tool: 'web_search', query: 'late', at: AT } as never, 'running')
+  store().appendTranscriptChunk('version-talk', 'line', ' late')
+  store().resetTranscriptMessage('version-talk', 'line')
+  store().finishTranscriptMessage('version-talk', 'line')
+  store().appendTranscriptMessage('version-talk', message('late', 'Late', true))
+  store().recordConversationTurn('run-talk', { messageId: 'late' } as unknown as ConversationTurnRecord)
+  await expectSavingGoesOn(eido)
+  const { outputs, runs } = await eido.savedBoard('running')
+  expect({ outputs, runs }).toEqual({ outputs: boardWithRuns.outputs, runs: boardWithRuns.runs })
+
+  await store().failRun('run-ask', 'errGeneric', 'running', { cleanupEmptyResult: true })
+  await store().cancelRun('run-talk', 'running', { finalText: 'Late' })
+  const ended = await eido.savedBoard('running')
+  expect(ended.runs.map(({ status }) => status)).toEqual(['canceled', 'canceled'])
+  expect(versionText(ended)).toBe('Copy')
+  expect(ended.outputs[1]!.versions[0]!.transcript).toEqual([message('line', 'Copy', false)])
+})
+
+it('lets a Run that starts after the restore write its answer', async () => {
+  const eido = await openEido('running')
+  expect(await (await restoreFrom['a full backup']!(eido))()).toBe(true)
+
+  const { runId, versionId } = store().beginRun('ask', {
+    text: 'Synthetic', model: 'synthetic-model', usedCardIds: ['ask'], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  store().appendVersionText(versionId, 'New', 'running')
+  await store().finishRun(runId, 'running', { finalText: 'New answer' })
+  store().finishConversationRun('run-talk')
+  expect((await eido.savedBoard('running')).runs[1]).toMatchObject({ id: 'run-talk', status: 'canceled' })
+  useGraph.setState(({ settings }) => ({ settings: { ...settings, model: 'synthetic-model' } }))
+  store().continueConversationRun('talk', 'version-talk', conversation)
+  store().appendTranscriptMessage('version-talk', message('next', 'Next', false))
+  store().finishConversationRun('run-talk')
+
+  const board = await eido.savedBoard('running')
+  expect(versionText(board, versionId)).toBe('New answer')
+  expect(board.runs.find(({ id }) => id === runId)).toMatchObject({ status: 'done' })
+  expect(board.runs.find(({ id }) => id === 'run-talk')).toMatchObject({ status: 'done' })
+  expect(board.outputs[1]!.versions[0]!.transcript!.map(({ id }) => id)).toEqual(['line', 'next'])
+})

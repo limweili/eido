@@ -32,6 +32,7 @@ import {
   requirePackagedIntentActorId,
 } from './profileSession'
 import { isActiveBoardReplacing } from './profileTransitions'
+import { cutRunsAtRestore } from './restoredRuns'
 
 export function createProfileAuthority(
   set: SetGraph,
@@ -149,6 +150,7 @@ export function createProfileAuthority(
     cancelDeferredPackagedProfileCapture()
     clearReconciledPackagedCatalogState()
     const resetOrigins = pendingPackagedRestoreResetTokens.size > 0
+    if (resetOrigins) cutRunsAtRestore(Object.values(packagedProfilePersistence()?.getCachedBoards?.() ?? {}))
     set(profileHydrationState(hydration, resetOrigins, false))
     return undefined
   }

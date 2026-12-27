@@ -27,6 +27,9 @@ import type { DurableCommits } from './durableCommits'
 import type { ProfileAuthority } from './profileAuthority'
 import { packagedProfilePersistence, requirePackagedIntentActorId } from './profileSession'
 import { BOARD_REPLACEMENT_DEFERRED_ERROR } from './profileTransitions'
+import { isRunCutByRestore } from './restoredRuns'
+
+const RUN_CUT_BY_RESTORE_ERROR = new Error('The Profile was restored while this Run was active')
 
 
 
@@ -132,6 +135,9 @@ export function createRunSettlement(
         throw new Error(`Persisted run ${runId} is not running on target Board`)
       }
       return false
+    }
+    if (isRunCutByRestore(run.id) && (status !== 'canceled' || opts !== undefined)) {
+      throw RUN_CUT_BY_RESTORE_ERROR
     }
     if (strictTarget && !hasDestinationVersion(outputs, run.producedVersionId)) {
       throw new Error('Destination Result version was removed before delivery')
@@ -348,6 +354,12 @@ export function createRunSettlement(
     const originatingIdeaId = targetIdeaId === undefined ? get().currentIdeaId : targetIdeaId
     const requirePersisted = requiresStrictSettlementTarget(status, targetIdeaId, opts)
     let attemptedAuthorityReconcile = false
+    const endRunCutByRestore = (error: unknown): Promise<void> => {
+      if (error !== RUN_CUT_BY_RESTORE_ERROR) throw error
+      return settleRun(runId, 'canceled', undefined, targetIdeaId).then(() => {
+        if (status === 'done' && requirePersisted) throw error
+      })
+    }
     const executeSettlementAttempt = (resolvedTargetIdeaId: string | null | undefined): Promise<void> => {
       const effectiveIdeaId = resolvedTargetIdeaId === undefined ? get().currentIdeaId : resolvedTargetIdeaId
       if (effectiveIdeaId) {
@@ -581,7 +593,7 @@ export function createRunSettlement(
           if (error === BOARD_REPLACEMENT_DEFERRED_ERROR) {
             continue
           }
-          throw error
+          return endRunCutByRestore(error)
         }
       }
       throw new Error(`Run ${runId} settlement could not complete during repeated Board replacements`)
@@ -595,7 +607,7 @@ export function createRunSettlement(
         if (error === BOARD_REPLACEMENT_DEFERRED_ERROR) {
           return executeSettleRunWithReplacementWait(1)
         }
-        throw error
+        return endRunCutByRestore(error)
       })
     } catch (error) {
       if (error === BOARD_REPLACEMENT_DEFERRED_ERROR) {
