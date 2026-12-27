@@ -21,6 +21,7 @@ const BLACK_ENDPOINT = '#000000'
 const WHITE_ENDPOINT = '#ffffff'
 const AA_CONTRAST = 4.5
 const OPAQUE_HEX = /^#[\da-f]{6}$/i
+const RESOLVED_IDENTITY_LIMIT = 256
 
 export type CardBodyForegrounds = Readonly<{
   ink: string
@@ -86,7 +87,7 @@ export const DEFAULT_CARD_IDENTITY = CARD_IDENTITY_PRESETS.find(
   ({ id }) => id === 'purple',
 )!.solid
 
-export type ResolvedCardIdentity = {
+export type ResolvedCardIdentity = Readonly<{
   solid: string
   onSolid: string
   soft: string
@@ -100,7 +101,7 @@ export type ResolvedCardIdentity = {
   patternHead: string
   pattern: string
   paletteIdentity?: (typeof CARD_IDENTITIES)[number]['name']
-}
+}>
 
 type Rgb = { r: number; g: number; b: number }
 
@@ -235,20 +236,19 @@ function customOnColor(rawColor: string): string {
   return rgb ? warmOnColor(rgb) : WARM_INK
 }
 
-export function resolveCardIdentity(rawColor: string): ResolvedCardIdentity {
-  const solid = OPAQUE_HEX.test(rawColor) ? rawColor : DEFAULT_CARD_IDENTITY
+function computeCardIdentity(solid: string): ResolvedCardIdentity {
   const paletteIdentity = CARD_IDENTITIES.find(
     (identity) => identity.solid.toLowerCase() === solid.toLowerCase(),
   )
   const onSolid = paletteIdentity?.onSolid ?? customOnColor(solid)
   const solidRgb = parseHexColor(solid)!
-  const bodyForegroundsLight = bodyForegroundsForTheme(solidRgb, 'light')
-  const bodyForegroundsDark = bodyForegroundsForTheme(solidRgb, 'dark')
-  const bodyForegrounds = pairThemeForegrounds(bodyForegroundsLight, bodyForegroundsDark)
+  const bodyForegroundsLight = Object.freeze(bodyForegroundsForTheme(solidRgb, 'light'))
+  const bodyForegroundsDark = Object.freeze(bodyForegroundsForTheme(solidRgb, 'dark'))
+  const bodyForegrounds = Object.freeze(pairThemeForegrounds(bodyForegroundsLight, bodyForegroundsDark))
   const bodyInkLight = bodyForegroundsLight.ink
   const bodyInkDark = bodyForegroundsDark.ink
 
-  return {
+  return Object.freeze({
     solid,
     onSolid,
     soft: `color-mix(in srgb, ${solid} 12%, var(--e-surface-card))`,
@@ -264,5 +264,21 @@ export function resolveCardIdentity(rawColor: string): ResolvedCardIdentity {
     patternHead: `color-mix(in srgb, ${solid} 10%, var(--e-surface-card))`,
     pattern: `color-mix(in srgb, ${solid} 20%, transparent)`,
     ...(paletteIdentity ? { paletteIdentity: paletteIdentity.name } : {}),
+  })
+}
+
+const resolvedIdentities = new Map<string, ResolvedCardIdentity>()
+
+export function resolveCardIdentity(rawColor: string): ResolvedCardIdentity {
+  const solid = OPAQUE_HEX.test(rawColor) ? rawColor : DEFAULT_CARD_IDENTITY
+  const known = resolvedIdentities.get(solid)
+  if (known) return known
+
+  const resolved = computeCardIdentity(solid)
+  if (resolvedIdentities.size >= RESOLVED_IDENTITY_LIMIT) {
+    const [oldest] = resolvedIdentities.keys()
+    resolvedIdentities.delete(oldest!)
   }
+  resolvedIdentities.set(solid, resolved)
+  return resolved
 }
