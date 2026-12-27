@@ -514,6 +514,7 @@ export const useGraph = create<GraphState>((set, get) => {
       ? []
       : rebaseUndoStackForAuthoritativeUpdate(
           get().undoStack,
+          'undo',
           base,
           next,
           authoritativeBefore,
@@ -524,6 +525,7 @@ export const useGraph = create<GraphState>((set, get) => {
       ? []
       : rebaseUndoStackForAuthoritativeUpdate(
           get().redoStack,
+          'redo',
           base,
           next,
           authoritativeBefore,

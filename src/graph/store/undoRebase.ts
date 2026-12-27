@@ -1,13 +1,12 @@
-import type { Patch } from 'immer'
+import { applyPatches, type Patch } from 'immer'
 import { stableStringify } from '../../shared/stableHash'
 import type { Connection } from '../types'
 import {
   isPatchUndoEntry,
   type BoardCommitState,
-  type PatchUndoEntry,
   type UndoEntry,
 } from '../commitFunnel'
-import type { CardStructuralPatch, HistoryEntry } from '../history'
+import { applyHistoryAction, type CardStructuralPatch, type HistoryEntry } from '../history'
 
 const PATCH_IDENTITY_COLLECTIONS = new Set([
   'cards',
@@ -19,15 +18,6 @@ const PATCH_IDENTITY_COLLECTIONS = new Set([
   'compactionSummaries',
 ] as const)
 
-type PatchIdentityCollection =
-  | 'cards'
-  | 'connections'
-  | 'outputs'
-  | 'runs'
-  | 'highlights'
-  | 'highlightTags'
-  | 'compactionSummaries'
-
 function patchIdentity(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined
   const candidate = value as { id?: unknown; cardId?: unknown }
@@ -35,20 +25,43 @@ function patchIdentity(value: unknown): string | undefined {
   return typeof id === 'string' ? id : undefined
 }
 
-function valueAtPath(value: unknown, path: readonly (string | number)[]): unknown {
-  let current = value
-  for (const part of path) {
-    if (!current || typeof current !== 'object') return undefined
-    current = (current as Record<string | number, unknown>)[part]
-  }
-  return current
+type Path = readonly (string | number)[]
+
+function isRecord(value: unknown): value is Record<string | number, unknown> {
+  return Boolean(value) && typeof value === 'object'
 }
 
-function identityItems(
-  state: BoardCommitState,
-  collection: PatchIdentityCollection,
-): readonly unknown[] {
-  return state[collection]
+function sameContent(left: unknown, right: unknown): boolean {
+  return stableStringify(withoutAuthorship(left)) === stableStringify(withoutAuthorship(right))
+}
+
+function withoutAuthorship(value: unknown): unknown {
+  if (!isRecord(value) || Array.isArray(value)) return value
+  const { createdBy: _createdBy, lastModifiedBy: _lastModifiedBy, ...content } = value
+  return content
+}
+
+function indexOfIdentity(items: unknown, identity: string, expectedIndex = 0): number {
+  if (!Array.isArray(items)) return -1
+  return patchIdentity(items[expectedIndex]) === identity
+    ? expectedIndex
+    : items.findIndex((item) => patchIdentity(item) === identity)
+}
+
+function locatePath(path: Path, source: unknown, target: unknown): { path: Path; value: unknown } | null {
+  const located: (string | number)[] = []
+  let from = source
+  let to = target
+  for (const part of path) {
+    if (!isRecord(from) || !isRecord(to)) return null
+    const identity = typeof part === 'number' ? patchIdentity(from[part]) : undefined
+    const key = identity ? indexOfIdentity(to, identity, part as number) : part
+    if (key === -1) return null
+    located.push(key)
+    from = from[part]
+    to = to[key]
+  }
+  return { path: located, value: to }
 }
 
 export function authorityChangedAnyBoardCollection(
@@ -60,113 +73,91 @@ export function authorityChangedAnyBoardCollection(
   ))
 }
 
-function rebasePatchUndoEntry(
-  entry: PatchUndoEntry,
+type AuthorityTransition = {
+  before: BoardCommitState
+  after: BoardCommitState
+  changed: boolean
+}
+
+function rebasePatch(
+  patch: Patch,
   before: BoardCommitState,
   after: BoardCommitState,
-  authoritativeBefore: BoardCommitState = before,
-  authoritativeAfter: BoardCommitState = after,
-  authoritativeBoardChanged = authorityChangedAnyBoardCollection(
-    authoritativeBefore,
-    authoritativeAfter,
-  ),
-): PatchUndoEntry | null {
-  const identities = new Map<string, string>()
-  const ambiguousIdentities = new Set<string>()
-  const allPatches = [...entry.inversePatches, ...entry.forwardPatches]
-  const replacesWholeCollection = allPatches.some((patch) => {
-    const [collection] = patch.path
-    return patch.path.length === 1
-      && typeof collection === 'string'
-      && PATCH_IDENTITY_COLLECTIONS.has(collection as PatchIdentityCollection)
-  })
-  if (replacesWholeCollection && authoritativeBoardChanged) {
+  authority: AuthorityTransition,
+  restored?: BoardCommitState,
+): Patch | null {
+  const { path } = patch
+  if (path.length === 1) return authority.changed ? null : patch
+  const index = path[path.length - 1]
+  const added = patch.op === 'add' && typeof index === 'number' ? patchIdentity(patch.value) : undefined
+  if (added) {
+    const listPath = path.slice(0, -1)
+    const list = locatePath(listPath, before, after)
+    if (!list || !Array.isArray(list.value) || indexOfIdentity(list.value, added) >= 0) return null
+    const restoredIndex = indexOfIdentity(locatePath(listPath, before, restored)?.value, added)
+    return { ...patch, path: [...list.path, restoredIndex >= 0 ? restoredIndex : index as number] }
+  }
+
+  const value = locatePath(path, before, before)?.value
+  if (patch.op === 'replace' && typeof index === 'number'
+    && patchIdentity(patch.value) !== patchIdentity(value)) return null
+  const located = locatePath(path, before, after)
+  if (!located || !sameContent(value, located.value)) return null
+  const inAuthorityBefore = locatePath(path, before, authority.before)
+  const inAuthorityAfter = locatePath(path, before, authority.after)
+  if (Boolean(inAuthorityBefore) !== Boolean(inAuthorityAfter)
+    || !sameContent(inAuthorityBefore?.value, inAuthorityAfter?.value)) return null
+  return { ...patch, path: [...located.path] }
+}
+
+function rebasePatches(
+  patches: Patch[],
+  before: BoardCommitState,
+  after: BoardCommitState,
+  authority: AuthorityTransition,
+  restored?: BoardCommitState,
+): Patch[] | null {
+  const rebased: Patch[] = []
+  for (const patch of patches) {
+    const next = rebasePatch(patch, before, after, authority, restored)
+    if (!next) return null
+    rebased.push(next)
+  }
+  return rebased
+}
+
+function replayEntry(
+  entry: UndoEntry,
+  direction: 'undo' | 'redo',
+  board: BoardCommitState,
+): BoardCommitState | null {
+  if (!isPatchUndoEntry(entry)) {
+    return {
+      ...board,
+      ...applyHistoryAction(board, entry.action, direction === 'undo' ? 'backward' : 'forward'),
+    }
+  }
+  const patches = direction === 'undo' ? entry.inversePatches : entry.forwardPatches
+  if (patches.every((patch) => patch.path.length === 1)) {
+    return {
+      ...board,
+      ...Object.fromEntries(patches.map((patch) => [patch.path[0], patch.value as unknown])),
+    }
+  }
+  try {
+    return applyPatches(board, patches)
+  } catch {
     return null
   }
-  for (const patch of allPatches) {
-    const [collection, index] = patch.path
-    if (typeof collection !== 'string'
-      || !PATCH_IDENTITY_COLLECTIONS.has(collection as PatchIdentityCollection)
-      || typeof index !== 'number') continue
-    const key = `${collection}:${index}`
-    const id = patchIdentity(patch.value)
-    if (id && identities.has(key) && identities.get(key) !== id) {
-      ambiguousIdentities.add(key)
-      identities.delete(key)
-    } else if (id && !ambiguousIdentities.has(key)) {
-      identities.set(key, id)
-    }
-  }
-  for (const patch of allPatches) {
-    const [collection, index] = patch.path
-    if (typeof collection !== 'string'
-      || !PATCH_IDENTITY_COLLECTIONS.has(collection as PatchIdentityCollection)
-      || typeof index !== 'number') continue
-    const key = `${collection}:${index}`
-    if (identities.has(key) || ambiguousIdentities.has(key)) continue
-    const id = patchIdentity(identityItems(before, collection as PatchIdentityCollection)[index])
-    if (id) identities.set(key, id)
-  }
+}
 
-  const rebase = (patch: Patch): Patch | null => {
-    const [collection, index, ...suffix] = patch.path
-    if (typeof collection !== 'string'
-      || !PATCH_IDENTITY_COLLECTIONS.has(collection as PatchIdentityCollection)
-      || typeof index !== 'number') return patch
-    const identityKey = `${collection}:${index}`
-    if (ambiguousIdentities.has(identityKey)) return null
-    const identity = identities.get(identityKey)
-    if (!identity) return null
-    const beforeItems = identityItems(before, collection as PatchIdentityCollection)
-    const afterItems = identityItems(after, collection as PatchIdentityCollection)
-    const beforeIndex = beforeItems.findIndex((item) => patchIdentity(item) === identity)
-    const afterIndex = afterItems.findIndex((item) => patchIdentity(item) === identity)
-    if (beforeIndex >= 0 && afterIndex < 0) return null
-    if (beforeIndex < 0 && afterIndex >= 0) return null
-    const authoritativeBeforeItems = identityItems(
-      authoritativeBefore,
-      collection as PatchIdentityCollection,
-    )
-    const authoritativeAfterItems = identityItems(
-      authoritativeAfter,
-      collection as PatchIdentityCollection,
-    )
-    const authoritativeBeforeIndex = authoritativeBeforeItems.findIndex(
-      (item) => patchIdentity(item) === identity,
-    )
-    const authoritativeAfterIndex = authoritativeAfterItems.findIndex(
-      (item) => patchIdentity(item) === identity,
-    )
-    if ((authoritativeBeforeIndex >= 0) !== (authoritativeAfterIndex >= 0)) return null
-    if (authoritativeBeforeIndex >= 0 && authoritativeAfterIndex >= 0) {
-      const beforeValue = valueAtPath(authoritativeBeforeItems[authoritativeBeforeIndex], suffix)
-      const afterValue = valueAtPath(authoritativeAfterItems[authoritativeAfterIndex], suffix)
-      if (JSON.stringify(beforeValue) !== JSON.stringify(afterValue)) return null
-    }
-    const targetIndex = afterIndex >= 0 ? afterIndex : Math.min(index, afterItems.length)
-    if (beforeIndex >= 0 && afterIndex >= 0) {
-      const beforeValue = valueAtPath(beforeItems[beforeIndex], suffix)
-      const afterValue = valueAtPath(afterItems[afterIndex], suffix)
-      if (JSON.stringify(beforeValue) !== JSON.stringify(afterValue)) return null
-    }
-    if (targetIndex === index) return patch
-    return { ...patch, path: [collection, targetIndex, ...suffix] }
-  }
-
-  const inversePatches = entry.inversePatches.flatMap((patch) => {
-    const rebased = rebase(patch)
-    return rebased ? [rebased] : []
-  })
-  const forwardPatches = entry.forwardPatches.flatMap((patch) => {
-    const rebased = rebase(patch)
-    return rebased ? [rebased] : []
-  })
-  if (!inversePatches.length || !forwardPatches.length) return null
-  if (inversePatches.every((patch, index) => patch === entry.inversePatches[index])
-    && forwardPatches.every((patch, index) => patch === entry.forwardPatches[index])) {
-    return entry
-  }
-  return { ...entry, inversePatches, forwardPatches }
+function boardReferencesResolve(board: BoardCommitState): boolean {
+  const kinds = new Map(board.cards.map((card) => [card.id, card.kind]))
+  return board.cards.every((card) => card.groupId === undefined || kinds.get(card.groupId) === 'group')
+    && board.connections.every(({ from, to }) => kinds.has(from.cardId) && kinds.has(to.cardId))
+    && board.outputs.every((output) => kinds.has(output.resultCardId)
+      && (output.chosenVersionId === undefined
+        || output.versions.some((version) => version.id === output.chosenVersionId)))
 }
 
 function recordById<T extends { id: string }>(items: readonly T[], id: string): T | undefined {
@@ -255,8 +246,15 @@ function semanticHistoryOverlapsAuthority(
     || Boolean(recordById(before.cards, action.groupId)) !== Boolean(recordById(after.cards, action.groupId))
 }
 
+function movesMissingCard({ action }: HistoryEntry, board: BoardCommitState): boolean {
+  if (action.type !== 'cardsUpdated') return false
+  const cardIds = new Set(board.cards.map((card) => card.id))
+  return action.patches.some((patch) => !cardIds.has(patch.id))
+}
+
 export function rebaseUndoStackForAuthoritativeUpdate(
   stack: UndoEntry[],
+  direction: 'undo' | 'redo',
   before: BoardCommitState,
   after: BoardCommitState,
   authoritativeBefore: BoardCommitState = before,
@@ -266,31 +264,46 @@ export function rebaseUndoStackForAuthoritativeUpdate(
     authoritativeAfter,
   ),
 ): UndoEntry[] {
-  let changed = false
-  const rebased: UndoEntry[] = []
-  for (const entry of stack) {
-    if (!isPatchUndoEntry(entry)) {
-      if (semanticHistoryOverlapsAuthority(entry, authoritativeBefore, authoritativeAfter)) {
-        changed = true
-        continue
-      }
-      rebased.push(entry)
-      continue
-    }
-    const next = rebasePatchUndoEntry(
-      entry,
-      before,
-      after,
-      authoritativeBefore,
-      authoritativeAfter,
-      authoritativeBoardChanged,
-    )
-    if (next === entry) {
-      rebased.push(entry)
-      continue
-    }
-    changed = true
-    if (next) rebased.push(next)
+  const authority = {
+    before: authoritativeBefore,
+    after: authoritativeAfter,
+    changed: authoritativeBoardChanged,
   }
-  return changed ? rebased : stack
+  const rebaseEntry = (
+    entry: UndoEntry,
+    from: BoardCommitState,
+    fromNext: BoardCommitState,
+    to: BoardCommitState,
+  ): { entry: UndoEntry; next: BoardCommitState } | null => {
+    if (!isPatchUndoEntry(entry)) {
+      if (semanticHistoryOverlapsAuthority(entry, authority.before, authority.after)
+        || movesMissingCard(entry, to)) return null
+      const next = replayEntry(entry, direction, to)
+      return next && { entry, next }
+    }
+    const [first, second] = direction === 'undo'
+      ? ['inversePatches', 'forwardPatches'] as const
+      : ['forwardPatches', 'inversePatches'] as const
+    const firstPatches = rebasePatches(entry[first], from, to, authority)
+    if (!firstPatches) return null
+    const next = replayEntry({ ...entry, [first]: firstPatches }, direction, to)
+    if (!next) return null
+    const secondPatches = rebasePatches(entry[second], fromNext, next, authority, to)
+    return secondPatches && { entry: { ...entry, [first]: firstPatches, [second]: secondPatches }, next }
+  }
+
+  const rebased: UndoEntry[] = []
+  let from = before
+  let to = after
+  for (const entry of [...stack].reverse()) {
+    const fromNext = replayEntry(entry, direction, from)
+    if (!fromNext) break
+    const kept = rebaseEntry(entry, from, fromNext, to)
+    if (kept && boardReferencesResolve(kept.next)) {
+      rebased.push(kept.entry)
+      to = kept.next
+    }
+    from = fromNext
+  }
+  return rebased.reverse()
 }
