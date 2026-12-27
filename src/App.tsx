@@ -8,6 +8,7 @@ import { EarlierCopyRow } from './canvas/EarlierCopies'
 import { HighlightsPanel } from './canvas/HighlightsPanel'
 import { renderedCardSize } from './canvas/renderPlanning'
 import { SaveStatusPopover, platformShortcut } from './canvas/SaveStatusPopover'
+import { useSteadySaveState } from './canvas/useSteadySaveState'
 import { TimelinePlayback } from './canvas/TimelinePlayback'
 import { playbackEventIndexAtProgress, playbackProgressForEventIndex } from './canvas/playbackTimeline'
 import { UndoControls } from './canvas/UndoControls'
@@ -564,7 +565,7 @@ export function TopBar({
   const [moreActionsOpen, setMoreActionsOpen] = useState(false)
   const [topbarWidth, setTopbarWidth] = useState(0)
 
-  const saveState = useGraph((s) => s.saveState)
+  const saveState = useSteadySaveState()
   const storageStatus = useGraph((s) => s.storageStatus)
   const ideas = useGraph((s) => s.ideas)
   const currentIdeaId = useGraph((s) => s.currentIdeaId)
