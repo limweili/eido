@@ -48,6 +48,7 @@ export function isRunCanceled(
 const ERROR_WORDS: Readonly<Record<string, string>> = {
   'bad-key': 'errKeyRefused',
   'key-blocked': 'errRequestBlocked',
+  'budget-in-use': 'errRateLimited',
   'answer-cut-off': 'errAnswerCutOff',
   'connection-lost': 'errConnectionLost',
   'answer-silent': 'errAnswerSilent',

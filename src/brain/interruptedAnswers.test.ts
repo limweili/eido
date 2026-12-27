@@ -39,6 +39,12 @@ const brokenProvider = event({
   choices: [{ delta: { content: '' }, finish_reason: 'error' }],
 })
 
+const inFlightBudget = { error: {
+  code: 402,
+  message: 'This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.',
+  metadata: { reason: 'in_flight_budget_exhausted', limit_source: 'openrouter_in_flight_budget' },
+} }
+
 const providerEnd = (content: string) =>
   event({ choices: [{ delta: { content }, finish_reason: null, native_finish_reason: 'STOP' }] })
 
@@ -145,6 +151,7 @@ describe('answers that end properly', () => {
     ['only the finish reason of the provider', [
       event({ choices: [{ delta: { content: 'Whole answer' }, finish_reason: null, native_finish_reason: 'STOP' }] }),
     ]],
+    ['only the usage report', [say('Whole answer'), event({ choices: [], usage: { prompt_tokens: 3 } })]],
     ['the finish reason of the provider on every part', [providerEnd('Whole '), providerEnd('answer')]],
     ['an error after the finish reason of the provider', [say('Whole answer'), providerEnd(''), brokenProvider]],
     ['the last text after stop', [say('Whole ', 'stop'), say('answer')]],
@@ -187,11 +194,16 @@ describe('answers that are cut off', () => {
     ['more text after a finish reason', () => reply([say('Looking.', 'tool_calls'), say('Half an ')]), 'errAnswerCutOff'],
     ['an error after new text that follows stop', () => reply([say('Half ', 'stop'), say('an '), brokenProvider]), 'errAnswerCutOff'],
     ['an error when every part has the finish reason of the provider', () => reply([providerEnd('Half '), providerEnd('an '), brokenProvider]), 'errAnswerCutOff'],
+    ['a lost connection when every part has a usage report', () => reply([
+      event({ choices: [{ delta: { content: 'Half an ' } }], usage: { prompt_tokens: 3 } }),
+    ], 'reset'), 'errConnectionLost'],
+    ['a close when the usage field is empty', () => reply([event({ choices: [{ delta: { content: 'Half an ' } }], usage: null })]), 'errAnswerCutOff'],
     ['a connection lost after new text that follows stop', () => reply([say('Half ', 'stop'), say('an ')], 'reset'), 'errConnectionLost'],
     ['a lost connection', () => cutOff['a lost connection'](), 'errConnectionLost'],
     ['only keep-alive comments', () => reply([': OPENROUTER PROCESSING\n\n']), 'errAnswerCutOff'],
     ['a rate limit before any text', () => reply([event({ error: { code: 429, message: 'Slow down' } })]), 'errRateLimited'],
     ['a rate limit code written as text', () => reply([event({ error: { code: '429', message: 'Slow down' } })]), 'errRateLimited'],
+    ['a full in-flight budget before any text', () => reply([event(inFlightBudget)]), 'errRateLimited'],
     ['a JSON error body with status 200', () => reply([JSON.stringify({ error: { code: 402, message: 'No credit' } })]), 'errOutOfCredit'],
   ] as const)('fails after %s and asks only once', async (_name, response, word) => {
     const fetchMock = serve(response)
@@ -578,6 +590,16 @@ describe('requests that are refused', () => {
     expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ text: '', error: words[word] })
     expect(words[word]).not.toContain('fake-key')
     expect(onSetup).toHaveBeenCalledTimes(setups)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('asks to wait, not to add credit, when running requests fill the budget', async () => {
+    const body = JSON.stringify(inFlightBudget)
+    expect(body.slice(0, 200)).not.toContain('in_flight_budget')
+    useGraph.setState({ cards: [answerCard('ask')] })
+    const fetchMock = serve(() => new Response(body, { status: 402 }))
+    expect(await runInlineAnswer('ask', 'Q', model)).toBe('failed')
+    expect(roomMessages('ask').slice(-1)[0]).toMatchObject({ text: '', error: words.errRateLimited })
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 

@@ -327,6 +327,7 @@ function createReasoningCollector() {
 function httpFailure(status: number, detail: string): AiError {
   if (status === 401) return new AiError('bad-key')
   if (status === 403) return new AiError('key-blocked')
+  if (status === 402 && detail.includes('in_flight_budget')) return new AiError('budget-in-use')
   const message = `http-${status}${detail ? ': ' + detail.slice(0, 200) : ''}`
   const limit = contextOverflowLimit(status, detail)
   return limit === undefined ? new AiError(message) : new ContextOverflowError(message, limit ?? undefined)
@@ -507,7 +508,7 @@ async function readOneRequest(
         if (paused) ended = false
       }
       const finished = Boolean(choice?.finish_reason || (bare && message))
-      if (finished || choice?.native_finish_reason) {
+      if (finished || choice?.native_finish_reason || json.usage) {
         ended = true
         open = !finished && Boolean(text.trim())
         paused = choice?.finish_reason === 'tool_calls'
