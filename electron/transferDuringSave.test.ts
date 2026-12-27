@@ -4,7 +4,9 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
 import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
-import type { ConversationProvenance, ConversationTurnRecord, SavedBoard, TranscriptMessage } from '../src/graph/types'
+import { runConversation, type ConversationRunOptions, type ConversationStream } from '../src/brain/conversationRunner'
+import { userMessage } from '../src/brain/transcript'
+import type { ConversationProvenance, SavedBoard, TranscriptMessage } from '../src/graph/types'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
 import { createInstalledProfileRouter } from './installedProfileRouter'
 import {
@@ -47,6 +49,20 @@ const conversation: ConversationProvenance = {
   turns: [],
 }
 
+const conversationBoard = (speaker: string) => ({
+  version: 1,
+  cards: [
+    { id: 'talk', kind: 'conversation', blocks: [{ id: 'talk-block', text: 'Topic' }], position: { x: 0, y: 0 } },
+    { id: 'speaker', kind: 'askAi', title: speaker, blocks: [{ id: 'speaker-block', text: 'For' }], position: { x: -400, y: 0 } },
+  ],
+  connections: [{
+    id: 'speaks', from: { cardId: 'speaker' }, to: { cardId: 'talk' }, strength: 'strong', polarity: 'helps', role: 'feeds',
+  }],
+  outputs: [],
+  runs: [],
+  updatedAt: AT,
+} as unknown as SavedBoard)
+
 const boardWithRuns = {
   version: 1,
   cards: [
@@ -72,7 +88,7 @@ const boardWithRuns = {
   updatedAt: AT,
 } as unknown as SavedBoard
 
-const seedWith = (activeIdeaId: string): ProfileSnapshot => ({
+const seedWith = (activeIdeaId: string, running: SavedBoard): ProfileSnapshot => ({
   profileId: 'profile-synthetic',
   revision: 1,
   versions: PROFILE_CONTRACT_VERSIONS,
@@ -80,7 +96,7 @@ const seedWith = (activeIdeaId: string): ProfileSnapshot => ({
   ideas: ['other', 'running'].map((id) => ({ id, name: id, createdAt: AT, updatedAt: AT, lastOpenedAt: AT })),
   boards: {
     other: { version: 1, cards: [], connections: [], outputs: [], runs: [], updatedAt: AT },
-    running: boardWithRuns,
+    running,
   },
   modTemplates: [],
   modInstances: [],
@@ -97,7 +113,7 @@ function streamAnswer(text: string) {
   void store().flushBackgroundIdeaWrites('running')
 }
 
-async function openEido(activeIdeaId = 'other') {
+async function openEido(activeIdeaId = 'other', running = boardWithRuns) {
   const root = mkdtempSync(path.join(tmpdir(), 'eido-transfer-'))
   roots.push(root)
   const picked: { path?: string } = {}
@@ -105,7 +121,7 @@ async function openEido(activeIdeaId = 'other') {
   const host = createProfileUtilityHost({
     acquireProfileOwner: (options) => {
       const acquired = acquireSqliteProfileOwner({
-        ...options, seed: seedWith(activeIdeaId), automaticRecoveryPoints: false,
+        ...options, seed: seedWith(activeIdeaId, running), automaticRecoveryPoints: false,
       })
       if (acquired.ok) owners.push(owner = acquired.value)
       return acquired
@@ -265,11 +281,6 @@ it('keeps the restored text of the open Board when an earlier Run goes on, stops
   await expectSavingGoesOn(eido)
   store().appendVersionText('version-ask', ' late', 'running')
   store().recordRunToolStep('run-ask', { tool: 'web_search', query: 'late', at: AT } as never, 'running')
-  store().appendTranscriptChunk('version-talk', 'line', ' late')
-  store().resetTranscriptMessage('version-talk', 'line')
-  store().finishTranscriptMessage('version-talk', 'line')
-  store().appendTranscriptMessage('version-talk', message('late', 'Late', true))
-  store().recordConversationTurn('run-talk', { messageId: 'late' } as unknown as ConversationTurnRecord)
   await expectSavingGoesOn(eido)
   const { outputs, runs } = await eido.savedBoard('running')
   expect({ outputs, runs }).toEqual({ outputs: boardWithRuns.outputs, runs: boardWithRuns.runs })
@@ -303,4 +314,158 @@ it('lets a Run that starts after the restore write its answer', async () => {
   expect(board.runs.find(({ id }) => id === runId)).toMatchObject({ status: 'done' })
   expect(board.runs.find(({ id }) => id === 'run-talk')).toMatchObject({ status: 'done' })
   expect(board.outputs[1]!.versions[0]!.transcript!.map(({ id }) => id)).toEqual(['line', 'next'])
+})
+
+it.each<[string, () => Promise<void>]>([
+  ['renamed', () => store().renameIdea('running', 'Renamed')],
+  ['duplicated', () => store().duplicateIdea('other', 'Twin')],
+])('goes on saving when a Board is %s as a restore starts', async (_name, change) => {
+  const eido = await openEido()
+  const restore = await restoreFrom['a full backup']!(eido)
+  const restoring = restore()
+  streamAnswer(' and more')
+  const changed = change()
+
+  expect(await restoring).toBe(true)
+  await changed
+  await expectSavingGoesOn(eido)
+})
+
+it('keeps the restored text when an earlier Run is stopped', async () => {
+  const eido = await openEido('running')
+  expect(await (await restoreFrom['a full backup']!(eido))()).toBe(true)
+
+  await store().cancelRun('run-ask', 'running', { finalText: 'Late answer' })
+  const ended = await eido.savedBoard('running')
+  expect(ended.runs[0]).toMatchObject({ status: 'canceled' })
+  expect(versionText(ended)).toBe('Copy')
+})
+
+it('ends a Run that finishes while the restore goes on', async () => {
+  const eido = await openEido()
+  const restoring = (await restoreFrom['a full backup']!(eido))()
+  const finished = expect(store().finishRun('run-ask', 'running', { finalText: 'Late answer' })).rejects.toThrow('restored')
+
+  expect(await restoring).toBe(true)
+  await finished
+  const ended = await eido.savedBoard('running')
+  expect(ended.runs[0]).toMatchObject({ status: 'canceled' })
+  expect(versionText(ended)).toBe('Copy')
+})
+
+it('keeps a message typed into a conversation that was running in the backup', async () => {
+  const eido = await openEido('running')
+  expect(await (await restoreFrom['a full backup']!(eido))()).toBe(true)
+
+  store().appendTranscriptMessage('version-talk', userMessage('My question'))
+  expect((await eido.savedBoard('running')).outputs[1]!.versions[0]!.transcript!.map(({ text }) => text))
+    .toEqual(['Copy', 'My question'])
+})
+
+function heldAnswer() {
+  let start!: () => void
+  let end!: () => void
+  let write!: (chunk: string) => void
+  const started = new Promise<void>((resolve) => { start = resolve })
+  const ended = new Promise<void>((resolve) => { end = resolve })
+  const stream: ConversationStream = async (_instruction, { onChunk }) => {
+    write = onChunk
+    start()
+    await ended
+    return 'Done'
+  }
+  return { stream, started, write: (chunk: string) => write(chunk), end }
+}
+
+const answerWith = (text: string): ConversationStream => async (_instruction, { onChunk }) => {
+  onChunk(text)
+  return text
+}
+
+async function openConversation(speaker = 'One') {
+  const eido = await openEido('running', conversationBoard(speaker))
+  useGraph.setState(({ settings }) => ({
+    settings: { ...settings, apiKey: 'synthetic-key', model: 'synthetic-model', models: ['synthetic-model'] },
+  }))
+  return eido
+}
+
+async function talk(options: ConversationRunOptions) {
+  const outcome = await runConversation('talk', { rounds: 1, ...options })
+  if (!outcome.ok || !outcome.versionId) throw new Error('Synthetic conversation did not run')
+  return { status: outcome.status, versionId: outcome.versionId }
+}
+
+const conversationOn = ({ outputs, runs }: Pick<SavedBoard, 'outputs' | 'runs'>) => ({
+  lines: outputs[0]!.versions[0]!.transcript!.map(({ text }) => text),
+  status: runs[0]!.status,
+})
+
+it.each(Object.keys(restoreFrom))('keeps a finished conversation as it was in %s when it was continued later', async (source) => {
+  const eido = await openConversation()
+  const { versionId } = await talk({ stream: answerWith('First answer') })
+  await expectSavingGoesOn(eido)
+  const restore = await restoreFrom[source]!(eido)
+  const old = heldAnswer()
+  const continued = talk({
+    stream: old.stream, continueInVersionId: versionId, leadingUserMessage: 'Old question', rounds: 2,
+  })
+  await old.started
+  old.write('Old answer')
+
+  expect(await restore()).toBe(true)
+  old.write(' late')
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['First answer'], status: 'done' })
+
+  const next = heldAnswer()
+  const asked = talk({ stream: next.stream, continueInVersionId: versionId, leadingUserMessage: 'New question' })
+  await next.started
+  old.end()
+  expect(await continued).toMatchObject({ status: 'canceled' })
+  expect(conversationOn(store())).toMatchObject({ status: 'running' })
+  next.write('New answer')
+  next.end()
+  expect(await asked).toMatchObject({ status: 'done' })
+  expect(conversationOn(await eido.savedBoard('running')))
+    .toEqual({ lines: ['First answer', 'New question', 'New answer'], status: 'done' })
+})
+
+it.each(['running', 'other'])('ends a conversation that was running in the backup while the %s Board is open', async (open) => {
+  const eido = await openConversation()
+  const old = heldAnswer()
+  const running = talk({ stream: old.stream })
+  await old.started
+  old.write('Half')
+  await expectSavingGoesOn(eido)
+  if (open === 'other') await store().loadIdea('other')
+  const restore = await restoreFrom['an earlier copy']!(eido)
+  old.write(' and more')
+
+  expect(await restore()).toBe(true)
+  old.write(' late')
+  await store().flushBackgroundIdeaWrites()
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half'], status: 'canceled' })
+  old.end()
+  await running
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half'], status: 'canceled' })
+})
+
+it('does not name a restored Card for a conversation that began before the restore', async () => {
+  const eido = await openConversation('')
+  const restore = await restoreFrom['a full backup']!(eido)
+  let named!: (name: string) => void
+  const naming = new Promise<void>((begun) => {
+    void talk({
+      stream: answerWith('Late'),
+      generateSpeakerName: () => new Promise((resolve) => { named = resolve; begun() }),
+    })
+  })
+  await naming
+
+  expect(await restore()).toBe(true)
+  named('Late name')
+  await new Promise((resolve) => { setTimeout(resolve, 20) })
+  const board = await eido.savedBoard('running')
+  expect(board.cards.map(({ title }) => title)).toEqual(conversationBoard('').cards.map(({ title }) => title))
+  expect(board.runs).toEqual([])
 })

@@ -1,4 +1,4 @@
-import { useGraph } from '../graph/store'
+import { registerConversationStopper, useGraph } from '../graph/store'
 import { incomingConnections } from '../graph/graphHelpers'
 import {
   DEFAULT_COMPACTION_MODE,
@@ -114,6 +114,16 @@ export type AgentConversationRunOptions = Readonly<{
 class ConversationPlanChanged extends Error {}
 
 const activeRuns = createAbortRegistry()
+const writingRuns = new Map<AbortController, () => void>()
+
+registerConversationStopper(() => {
+  const stopped = [...writingRuns]
+  writingRuns.clear()
+  for (const [controller, endRun] of stopped) {
+    controller.abort()
+    endRun()
+  }
+})
 
 export function cancelConversation(conversationCardId: string): void {
   activeRuns.abort(conversationCardId)
@@ -617,6 +627,15 @@ async function runConversationVariation(
     resultCardId = begun.resultCardId
   }
 
+  const ideaId = useGraph.getState().currentIdeaId
+  writingRuns.set(controller, () => {
+    void useGraph.getState().cancelRun(runId, ideaId).catch(() => {})
+  })
+  const mayWrite = () => writingRuns.has(controller)
+  const cancelRun = () => {
+    if (mayWrite()) useGraph.getState().cancelConversationRun(runId)
+  }
+
   const artifacts: readonly AgentRunArtifactReference[] = Object.freeze([
     Object.freeze({ kind: 'run-record' as const, recordId: runId, cardId: conversationCardId }),
     ...(outputId && resultCardId
@@ -660,6 +679,10 @@ async function runConversationVariation(
       } catch {
         name = fallback
       }
+      if (!mayWrite()) {
+        await executionBatch.release('cancelled')
+        return { ok: true, versionId, status: 'canceled', artifacts }
+      }
       nameByCard.set(participant.cardId, name)
       useGraph.getState().setCardTitle(participant.cardId, name)
       generatedAny = true
@@ -690,7 +713,7 @@ async function runConversationVariation(
 
     for (const turn of plan) {
       if (isRunCanceled(runId, controller.signal)) {
-        useGraph.getState().cancelConversationRun(runId)
+        cancelRun()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
@@ -754,13 +777,14 @@ async function runConversationVariation(
               if (isRunCanceled(runId, controller.signal)) return
               useGraph.getState().resetTranscriptMessage(versionId, message.id)
             },
-            onChunk: (chunk) =>
-              useGraph.getState().appendTranscriptChunk(versionId, message.id, chunk),
+            onChunk: (chunk) => {
+              if (mayWrite()) useGraph.getState().appendTranscriptChunk(versionId, message.id, chunk)
+            },
           }),
         )
       } catch (err) {
         if (isRunCanceled(runId, controller.signal)) {
-          useGraph.getState().cancelConversationRun(runId)
+          cancelRun()
           await executionBatch.release('cancelled')
           return { ok: true, versionId, status: 'canceled', artifacts }
         }
@@ -775,7 +799,7 @@ async function runConversationVariation(
       }
 
       if (isRunCanceled(runId, controller.signal)) {
-        useGraph.getState().cancelConversationRun(runId)
+        cancelRun()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
@@ -795,6 +819,7 @@ async function runConversationVariation(
     useGraph.getState().finishConversationRun(runId)
     return { ok: true, versionId, status: 'done', artifacts }
   } finally {
+    writingRuns.delete(controller)
     activeRuns.remove(conversationCardId, controller)
   }
 }

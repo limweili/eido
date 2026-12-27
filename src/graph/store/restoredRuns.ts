@@ -1,14 +1,19 @@
 import type { RunRecord, SavedBoard } from '../types'
 
 const runsCutByRestore = new Set<string>()
+let stopConversations = () => {}
+
+export function registerConversationStopper(stopper: () => void): void {
+  stopConversations = stopper
+}
 
 export function cutRunsAtRestore(boards: Iterable<SavedBoard>): void {
-  runsCutByRestore.clear()
   for (const board of boards) {
     for (const run of board.runs) {
       if (run.status === 'running') runsCutByRestore.add(run.id)
     }
   }
+  stopConversations()
 }
 
 export function forgetRestoredRunCut(runId?: string): void {
@@ -16,8 +21,8 @@ export function forgetRestoredRunCut(runId?: string): void {
   else runsCutByRestore.delete(runId)
 }
 
-export function isRunCutByRestore(runId: string | undefined): boolean {
-  return runId !== undefined && runsCutByRestore.has(runId)
+export function isRunCutByRestore(runId: string): boolean {
+  return runsCutByRestore.has(runId)
 }
 
 export function isRunWritable(run: RunRecord): boolean {

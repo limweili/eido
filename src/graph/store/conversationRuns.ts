@@ -17,7 +17,7 @@ import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { cloneForLog } from './cardHelpers'
 import { cloneAiAccessPhases } from './runs'
-import { forgetRestoredRunCut, isRunCutByRestore } from './restoredRuns'
+import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
 
 export type ConversationRunActions = {
@@ -70,8 +70,6 @@ export function createConversationRunActions(
     settleRun,
   }: BoardSaving & BoardCommits & BackgroundWrites & RunSettlement & Pick<GraphCore, 'startRun'>,
 ): ConversationRunActions {
-  const isTranscriptCut = (versionId: string) => isRunCutByRestore(get().graph().runForVersion(versionId)?.id)
-
   return {
     beginConversationRun: (conversationCardId, init) =>
       startRun(conversationCardId, 'conversation', {
@@ -199,7 +197,6 @@ export function createConversationRunActions(
     },
 
     appendTranscriptMessage: (versionId, message) => {
-      if (isTranscriptCut(versionId)) return
       writeBoardState((draft) => {
         visitOutputVersions(draft, versionId, (version) => {
           version.transcript = [...(version.transcript ?? []), message]
@@ -208,7 +205,6 @@ export function createConversationRunActions(
     },
 
     appendTranscriptChunk: (versionId, messageId, chunk) => {
-      if (isTranscriptCut(versionId)) return
       writeBoardState(
         (draft) => {
           visitOutputVersions(draft, versionId, (version) => {
@@ -222,7 +218,6 @@ export function createConversationRunActions(
     },
 
     resetTranscriptMessage: (versionId, messageId) => {
-      if (isTranscriptCut(versionId)) return
       writeBoardState(
         (draft) => {
           visitOutputVersions(draft, versionId, (version) => {
@@ -237,7 +232,6 @@ export function createConversationRunActions(
     },
 
     finishTranscriptMessage: (versionId, messageId) => {
-      if (isTranscriptCut(versionId)) return
       writeBoardState((draft) => {
         visitOutputVersions(draft, versionId, (version) => {
           const transcript = (version.transcript ?? []).map((m) =>
@@ -250,7 +244,6 @@ export function createConversationRunActions(
     },
 
     recordConversationTurn: (runId, turn) => {
-      if (isRunCutByRestore(runId)) return
       writeBoardState((draft) => {
         const run = findDraftItem(draft.runs, (r) => r.id === runId && r.conversation)
         if (run?.conversation) {

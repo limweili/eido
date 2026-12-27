@@ -153,6 +153,7 @@ export type {
 } from './store/types'
 export { settleBoardSnapshotForDuplicate } from './store/boardNormalization'
 export { registerFollowUpStreamStopper } from './store/followUps'
+export { registerConversationStopper } from './store/restoredRuns'
 export {
   PACKAGED_PROFILE_CAPTURE_QUIET_MS,
   PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS,
