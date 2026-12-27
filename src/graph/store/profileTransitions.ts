@@ -128,5 +128,6 @@ export async function waitForActiveProfileTransition(): Promise<void> {
 }
 
 export function freezeProfileRendererMutationAdmissionForUpdate(): void {
+  flushLiveText()
   shared.profileRendererMutationAdmissionFrozen = true
 }

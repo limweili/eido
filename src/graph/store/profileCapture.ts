@@ -5,6 +5,7 @@ import {
   type ProfileRendererFlushReceipt,
   type ProfileRendererPersistence,
   type ProfileRendererPersistenceSelection,
+  type ProfileRendererSaveReceiptMeta,
   type ProfileRendererSaveStatus,
 } from '../profileRendererPersistence'
 import type { GuiNewModOrigin } from '../../persistence/profileGuiProjection'
@@ -33,7 +34,7 @@ export const PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS = 4_000
 let deferredPackagedProfileCaptureTimer: ReturnType<typeof setTimeout> | null = null
 let deferredPackagedProfileMaxWaitTimer: ReturnType<typeof setTimeout> | null = null
 let deferredPackagedProfileCaptureFrame: number | null = null
-let captureWhenSaveEnds = false
+let saveHeldText: (() => void) | null = null
 
 let lastScheduledPackagedSaveAt: string | null = null
 let lastScheduledPackagedSaveIdeaId: string | null = null
@@ -129,21 +130,19 @@ function clearDeferredPackagedProfileTimers(): void {
 export function cancelDeferredPackagedProfileCapture(): void {
   clearDeferredPackagedProfileTimers()
   shared.deferredPackagedProfileCapturePending = false
-  captureWhenSaveEnds = false
+  saveHeldText = null
 }
 
-export function captureAfterCurrentSave(): void {
-  captureWhenSaveEnds = true
+export function holdTextForSave(save: () => void): void {
+  saveHeldText = save
 }
 
-function captureTextHeldForSave(): void {
-  if (!captureWhenSaveEnds) return
-  if (activeProfileTransitions.size > 0 || shared.activeCandidateCommitCount > 0) return
-  try {
-    flushDeferredPackagedProfileState(requirePackagedProfilePersistence())
-  } catch {
-    shared.useGraph.setState({ saveState: 'failed' })
-  }
+export function isTextHeldForSave(): boolean {
+  return saveHeldText !== null
+}
+
+export function saveTextHeldForSave(): void {
+  if (shared.storeCatalogOpDepth === 0) saveHeldText?.()
 }
 
 export function deferPackagedProfileState(
@@ -320,12 +319,17 @@ export function profileRendererCheckpointPersistence(): ProfileRendererCheckpoin
 
 export function applyProfileRendererSaveStatus(
   status: ProfileRendererSaveStatus,
-  meta?: Readonly<{
-    generation: number
-    activeIdeaId: string
-    savedAt: string
-    catalogMutation: boolean
-  }>,
+  meta?: ProfileRendererSaveReceiptMeta,
+): void {
+  const waits = status === 'saved' && isTextHeldForSave() && shared.storeCatalogOpDepth > 0
+  showProfileRendererSaveStatus(status, waits ? 'saving' : status, meta)
+  if (status === 'saved') saveTextHeldForSave()
+}
+
+function showProfileRendererSaveStatus(
+  status: ProfileRendererSaveStatus,
+  saveState: ProfileRendererSaveStatus,
+  meta?: ProfileRendererSaveReceiptMeta,
 ): void {
   shared.lastPersistenceSaveStatus = status
   if (status === 'saved') {
@@ -354,17 +358,15 @@ export function applyProfileRendererSaveStatus(
     if (confirmedSavedAt) {
       const nextSavedAt = confirmedSavedAt
       shared.useGraph.setState((state) => ({
-        saveState: status,
+        saveState,
         lastSavedAt: state.lastSavedAt
           ? maxIsoTimestampString(state.lastSavedAt, nextSavedAt)
           : nextSavedAt,
       }))
-      captureTextHeldForSave()
       return
     }
   }
-  shared.useGraph.setState({ saveState: status })
-  if (status === 'saved') captureTextHeldForSave()
+  shared.useGraph.setState({ saveState })
 }
 
 export function configureGraphPersistence(selection: ProfileRendererPersistenceSelection): void {

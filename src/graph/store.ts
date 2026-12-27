@@ -119,8 +119,8 @@ import { deriveIdeaVisualPreview } from './store/ideaPreviews'
 import { createModActions, type ModActions } from './store/mods'
 import { createProfileAuthority } from './store/profileAuthority'
 import {
-  captureAfterCurrentSave,
   deferPackagedProfileState,
+  holdTextForSave,
   schedulePackagedProfileState,
   advancePackagedBoardActivationEpoch,
   cancelDeferredPackagedProfileCapture,
@@ -319,7 +319,7 @@ export const useGraph = create<GraphState>((set, get) => {
       const waitForSave = captureTiming === 'after-current-save' && get().saveState === 'saving'
       if (captureTiming === 'routine-quiet' || waitForSave) {
         deferPackagedProfileState(profilePersistence, () => set({ saveState: 'failed' }))
-        if (waitForSave) captureAfterCurrentSave()
+        if (waitForSave) holdTextForSave(persist)
       } else {
         schedulePackagedProfileState(profilePersistence)
       }

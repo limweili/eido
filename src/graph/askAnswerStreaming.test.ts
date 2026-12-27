@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../brain/openRouter', async (importOriginal) => ({
@@ -19,23 +20,27 @@ import { ASK_V3_META_KEY, readAskV3State, type RoomMessage } from '../brain/askM
 import { cancelAskV3Run, isAskV3Running, runInlineAnswer, runRound } from '../brain/askV3Runner'
 import { CHUNK_BATCH_MS } from '../brain/chunkBatch'
 import { AiError, streamCompletionWithAccess } from '../brain/openRouter'
+import { useSteadySaveState } from '../canvas/useSteadySaveState'
 import { registerProfileAgentMutationBarrierHandler } from '../desktop/profileAgentMutationBarrier'
 import { createCompleteProfileFixture } from '../persistence/fixtures/profileLogicalProjectionFixture'
 import type { ProfileSnapshot } from '../persistence/profileServiceContract'
 import {
   createProfileRendererPersistence,
   registerProfileRendererCheckpointHandler,
+  type ProfileRendererPersistence,
 } from './profileRendererPersistence'
 import {
   captureCurrentProfileRendererCommitState,
   configureGraphPersistence,
+  freezeProfileRendererMutationAdmissionForUpdate,
   isActiveBoardReplacing,
   PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS,
   profileRendererCheckpointPersistence,
   resetGraphPersistenceForTests,
   useGraph,
 } from './store'
-import { activeProfileTransitions, shared } from './store/sharedState'
+import { applyProfileRendererSaveStatus } from './store/profileCapture'
+import { liveTextFlushers, shared } from './store/sharedState'
 import type { Card, IdeaSummary, SavedBoard } from './types'
 
 type StreamOptions = Parameters<typeof streamCompletionWithAccess>[1]
@@ -176,6 +181,27 @@ async function streamFor(stream: LiveStream, durationMs: number, everyMs: number
   return sent
 }
 
+function agentBarrier(bridge: InstalledProfileBridge, persistence: ProfileRendererPersistence) {
+  const target = new EventTarget()
+  const acknowledgements: ProfileRendererAgentBarrierAck[] = []
+  target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+    acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
+  })
+  disposers.push(registerProfileAgentMutationBarrierHandler(
+    target, bridge, persistence, captureCurrentProfileRendererCommitState,
+    {
+      maxApplyAttempts: 1,
+      waitForRetry: async () => undefined,
+      freezeMutationAdmission: freezeProfileRendererMutationAdmissionForUpdate,
+    },
+  ))
+  return async (detail: Record<string, unknown>) => {
+    target.dispatchEvent(new CustomEvent(PROFILE_RENDERER_AGENT_BARRIER_REQUEST_EVENT, { detail }))
+    await vi.advanceTimersByTimeAsync(0)
+    return acknowledgements[acknowledgements.length - 1]!
+  }
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   resetGraphPersistenceForTests()
@@ -242,17 +268,7 @@ describe('saves while an Ask AI answer streams', () => {
     await vi.advanceTimersByTimeAsync(20_000)
   })
 
-  it.each([
-    ['another change is being committed', () => {
-      shared.activeCandidateCommitCount += 1
-      return () => { shared.activeCandidateCommitCount -= 1 }
-    }],
-    ['the Board is changing', () => {
-      const change = Promise.resolve()
-      activeProfileTransitions.add(change)
-      return () => { activeProfileTransitions.delete(change) }
-    }],
-  ])('keeps waiting text for later when a save ends while %s', async (_name, begin) => {
+  it('keeps waiting text for later when a save ends while another change is being committed', async () => {
     const { disk, copyBoard, savedReply } = await openProfile([card('ask', 'askAi')])
     const { stream } = await startAnswer()
     disk.saveMs = 120
@@ -261,10 +277,10 @@ describe('saves while an Ask AI answer streams', () => {
     stream.send('second')
     await vi.advanceTimersByTimeAsync(10)
     copyBoard.mockClear()
-    const end = begin()
+    shared.activeCandidateCommitCount += 1
     await vi.advanceTimersByTimeAsync(60)
     expect(copyBoard).not.toHaveBeenCalled()
-    end()
+    shared.activeCandidateCommitCount -= 1
     await vi.advanceTimersByTimeAsync(1_000)
     expect(savedReply()?.text).toBe('first second')
     disk.saveMs = 0
@@ -302,6 +318,153 @@ describe('saves while an Ask AI answer streams', () => {
     expect(useGraph.getState().saveState).toBe('saving')
     await vi.advanceTimersByTimeAsync(120)
     expect(useGraph.getState().saveState).toBe('saved')
+    disk.saveMs = 0
+  })
+
+  it('shows a failed save when waiting text cannot be captured, and saves it on the next try', async () => {
+    const { disk, copyBoard, savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    disk.saveMs = 120
+    stream.send('first ')
+    await vi.advanceTimersByTimeAsync(60)
+    stream.send('second')
+    copyBoard.mockImplementationOnce(() => { throw new Error('synthetic refusal') })
+    await vi.advanceTimersByTimeAsync(60)
+    expect(useGraph.getState().saveState).toBe('failed')
+    disk.saveMs = 0
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(useGraph.getState().saveState).toBe('saved')
+    expect(savedReply()?.text).toBe('first second')
+  })
+
+  it.each([
+    ['a Board', 'exportIdeaClosure', () => useGraph.getState().exportIdea(HOME.id)],
+    ['a full backup', 'exportPortable', () => useGraph.getState().exportFullBackup()],
+  ] as const)('exports %s with all text received and never shows a failed save', async (_name, route, begin) => {
+    const { bridge, disk, savedReply } = await openProfile([card('ask', 'askAi')])
+    let atExport: string | undefined
+    let closeDialog!: () => void
+    Object.assign(bridge, {
+      [route]: vi.fn(() => new Promise((resolve) => {
+        atExport = savedReply()?.text
+        closeDialog = () => resolve({ ok: true, value: { cancelled: true } })
+      })),
+    })
+    const { stream } = await startAnswer()
+    disk.saveMs = 20
+    stream.send('one ')
+    stream.send('two ')
+    const states: string[] = []
+    disposers.push(useGraph.subscribe(({ saveState }, before) => {
+      if (saveState !== before.saveState) states.push(saveState)
+    }))
+    const exporting = begin()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(atExport).toBe('one two ')
+    const sent = await streamFor(stream, 1_000, 20)
+    closeDialog()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await exporting
+    expect(states).not.toContain('failed')
+    expect(useGraph.getState().saveState).toBe('saved')
+    expect(savedReply()?.text).toBe(`one two ${sent}`)
+  })
+
+  it('never shows Saved while text waits when the Board is renamed mid-answer', async () => {
+    const early: unknown[] = []
+    for (const saveMs of [30, 120, 300]) {
+      for (const chunks of [2, 6, 12]) {
+        for (const phase of [0, 60]) {
+          const { disk, savedReply } = await openProfile([card('ask', 'askAi')])
+          const view = renderHook(() => useSteadySaveState())
+          const step = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+          const { stream, done } = await startAnswer()
+          await step(600)
+          disk.saveMs = saveMs
+          stream.send('a ')
+          await step(phase)
+          const renaming = useGraph.getState().renameIdea(HOME.id, 'New name')
+          for (let i = 0; i < 300; i += 1) {
+            if (i % 4 === 0 && i / 4 < chunks) stream.send(`${i} `)
+            await step(5)
+            const saved = savedReply()?.text === liveReply()?.text
+            if (!saved && [view.result.current, useGraph.getState().saveState].includes('saved')) {
+              early.push({ saveMs, chunks, phase, at: i * 5 })
+            }
+          }
+          await renaming
+          expect(useGraph.getState().ideas.find(({ id }) => id === HOME.id)?.name).toBe('New name')
+          expect(view.result.current).toBe('saved')
+          view.unmount()
+          disk.saveMs = 0
+          cancelAskV3Run('ask')
+          await done
+          await vi.advanceTimersByTimeAsync(1_000)
+          resetGraphPersistenceForTests()
+        }
+      }
+    }
+    expect(early).toEqual([])
+  })
+
+  it('finishes a rename and any other wait for a save while the answer still streams, then saves the held text', async () => {
+    const { persistence, disk, copyBoard, savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    disk.saveMs = 120
+    await streamFor(stream, 500, 8)
+    const finished: string[] = []
+    void useGraph.getState().renameIdea(HOME.id, 'New name').then(() => finished.push('rename'))
+    void persistence.flush().then(() => finished.push('wait'), () => finished.push('wait failed'))
+    copyBoard.mockClear()
+    await streamFor(stream, 1_000, 8)
+    expect(finished).toContain('rename')
+    expect(finished).not.toContain('wait failed')
+    expect(copyBoard.mock.calls.length).toBeLessThanOrEqual(1_000 / disk.saveMs + 1)
+    stream.send('last')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(finished).toContain('wait')
+    expect(savedReply()?.text).toBe(liveReply()?.text)
+    disk.saveMs = 0
+  })
+
+  it('never fails another wait for a save that ends together with an export while text waits', async () => {
+    const { bridge, persistence, disk, savedReply } = await openProfile([card('ask', 'askAi')])
+    let closeDialog!: () => void
+    Object.assign(bridge, {
+      exportIdeaClosure: vi.fn(() => new Promise((resolve) => {
+        closeDialog = () => resolve({ ok: true, value: { cancelled: true } })
+      })),
+    })
+    const { stream } = await startAnswer()
+    disk.saveMs = 20
+    const exporting = useGraph.getState().exportIdea(HOME.id)
+    await vi.advanceTimersByTimeAsync(100)
+    const waiting = persistence.flush().then(() => 'saved', (error: Error) => error.message)
+    await streamFor(stream, 200, 20)
+    closeDialog()
+    await vi.advanceTimersByTimeAsync(500)
+    await exporting
+    expect(await waiting).toBe('saved')
+    expect(savedReply()?.text).toBe(liveReply()?.text)
+  })
+
+  it('changes the label during a Board list operation only for a save that ends with text waiting', async () => {
+    const { disk } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    const shown = (status: 'saved' | 'failed') => {
+      applyProfileRendererSaveStatus(status)
+      return useGraph.getState().saveState
+    }
+    shared.storeCatalogOpDepth += 1
+    expect(shown('failed')).toBe('failed')
+    expect(shown('saved')).toBe('saved')
+    disk.saveMs = 120
+    stream.send('first ')
+    await vi.advanceTimersByTimeAsync(60)
+    stream.send('second')
+    expect(shown('saved')).toBe('saving')
+    expect(shown('failed')).toBe('failed')
+    shared.storeCatalogOpDepth -= 1
     disk.saveMs = 0
   })
 
@@ -526,6 +689,40 @@ describe('batched answer text', () => {
     expect(savedReply()?.text).toBe('kept on quit')
   })
 
+  it('includes the pending batch in the save made before an update is installed', async () => {
+    const { bridge, persistence, savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream } = await startAnswer()
+    const request = agentBarrier(bridge, persistence)
+    expect(await request({ token: 'update', phase: 'begin' })).toMatchObject({ ok: true })
+    stream.send('kept ')
+    stream.send('on ')
+    stream.send('update')
+    expect(await request({ token: 'update', phase: 'seal' })).toMatchObject({ ok: true })
+    expect(savedReply()?.text).toBe('kept on update')
+  })
+
+  it('brings back every chunk received when a deleted Card is restored', async () => {
+    const { savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream, done } = await startAnswer()
+    stream.send('one ')
+    stream.send('two')
+    useGraph.getState().deleteCard('ask')
+    await done
+    useGraph.getState().undo()
+    await vi.advanceTimersByTimeAsync(CHUNK_BATCH_MS)
+    expect(liveReply()?.text).toBe('one two')
+    expect(savedReply()?.text).toBe('one two')
+  })
+
+  it('leaves nothing registered once an answer has ended', async () => {
+    await openProfile([card('ask', 'askAi')])
+    const { stream, done } = await startAnswer()
+    expect(liveTextFlushers.size).toBe(1)
+    stream.finish('answer')
+    await done
+    expect(liveTextFlushers.size).toBe(0)
+  })
+
   it('keeps text that arrives while the Board refuses changes and writes it when it can', async () => {
     await openProfile([card('ask', 'askAi')])
     const { stream, done } = await startAnswer()
@@ -549,20 +746,7 @@ describe('batched answer text', () => {
     const { bridge, persistence, saves, publish, current, savedReply } = await openProfile([card('ask', 'askAi')])
     const { stream, done } = await startAnswer()
     const sent = await streamFor(stream, 500, 20)
-    const target = new EventTarget()
-    const acknowledgements: ProfileRendererAgentBarrierAck[] = []
-    target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
-      acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
-    })
-    disposers.push(registerProfileAgentMutationBarrierHandler(
-      target, bridge, persistence, captureCurrentProfileRendererCommitState,
-      { maxApplyAttempts: 1, waitForRetry: async () => undefined },
-    ))
-    const request = async (detail: Record<string, unknown>) => {
-      target.dispatchEvent(new CustomEvent(PROFILE_RENDERER_AGENT_BARRIER_REQUEST_EVENT, { detail }))
-      await vi.advanceTimersByTimeAsync(0)
-      return acknowledgements[acknowledgements.length - 1]!
-    }
+    const request = agentBarrier(bridge, persistence)
     const began = await request({ token: 'edit', phase: 'begin' })
     if (!began.ok || began.phase !== 'begin') throw new Error('Synthetic Agent change did not begin')
     expect(savedReply()?.text.length).toBeGreaterThanOrEqual(sent.length - 12)

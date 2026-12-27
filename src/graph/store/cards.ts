@@ -57,6 +57,7 @@ import {
   applyContextOrderNormalization,
 } from './contextOrders'
 import { packagedProfilePersistence, stageProfileModOrigin } from './profileSession'
+import { flushLiveText } from './profileTransitions'
 
 export type CardActions = {
   addCard: (kind: CardKind, position: { x: number; y: number }) => string
@@ -274,6 +275,7 @@ export function createCardActions(
 
     deleteCard: (id) => {
       if (!profileMutationAdmitted()) return
+      flushLiveText()
       const graph = get().graph()
       const candidate = graph.cardById(id)
       if (!candidate) return
