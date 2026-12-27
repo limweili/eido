@@ -180,4 +180,14 @@ describe('useAutoGrow measuring', () => {
     view.rerender(<Box value={'x'.repeat(40)} tick={2} />)
     expect(box().style.height).toBe('40px')
   })
+
+  it('stops listening for web fonts when the box goes away', () => {
+    const listening = new Set<unknown>()
+    vi.spyOn(fonts, 'addEventListener').mockImplementation((_type, listener) => { listening.add(listener) })
+    vi.spyOn(fonts, 'removeEventListener').mockImplementation((_type, listener) => { listening.delete(listener) })
+    const view = render(<Box value="question" />)
+    expect(listening.size).toBe(1)
+    view.unmount()
+    expect(listening.size).toBe(0)
+  })
 })
