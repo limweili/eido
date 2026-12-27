@@ -499,3 +499,139 @@ describe('undo keeps what did not change', () => {
     expect(replacement[0]!.title).toBeUndefined()
   })
 })
+
+type Item = { id?: string; name?: string; tags?: string[]; place?: { x: number; y: number }; note?: string | undefined }
+type Lists = { first: Item[]; second: Item[] }
+
+function objectsIn(value: unknown, found = new Set<object>()): Set<object> {
+  if (!value || typeof value !== 'object' || found.has(value)) return found
+  found.add(value)
+  for (const item of Object.values(value)) objectsIn(item, found)
+  return found
+}
+
+function randomItem(random: Random, shared: { x: number; y: number }): Item {
+  const fields: [keyof Item, unknown][] = [
+    ['name', `name ${Math.floor(random() * 3)}`],
+    ['tags', random() < 0.5 ? [] : ['a', 'b'].slice(Math.floor(random() * 2))],
+    ['place', random() < 0.4 ? shared : { x: Math.floor(random() * 2), y: random() < 0.2 ? -0 : 0 }],
+    ['note', random() < 0.5 ? undefined : 'words'],
+  ]
+  const chosen = fields.filter(() => random() < 0.7)
+  if (random() < 0.3) chosen.reverse()
+  return {
+    ...(random() < 0.1 ? {} : { id: `item-${Math.floor(random() * 6)}` }),
+    ...Object.fromEntries(chosen),
+  }
+}
+
+function randomEdit(draft: Lists, random: Random, shared: { x: number; y: number }) {
+  const name = random() < 0.7 ? 'first' : 'second'
+  const list = draft[name]
+  const index = Math.floor(random() * list.length)
+  const item = list[index]
+  const roll = random()
+  if (roll < 0.15) draft[name] = list.filter((_, position) => position !== index)
+  else if (roll < 0.3) draft[name] = [...list].reverse()
+  else if (roll < 0.4) draft[name] = [...list]
+  else if (roll < 0.5) list.splice(index, 0, randomItem(random, shared))
+  else if (roll < 0.6) draft[name] = [...list, randomItem(random, shared)]
+  else if (!item) list.push(randomItem(random, shared))
+  else if (roll < 0.68) list.push(item)
+  else if (roll < 0.76) item.name = `name ${Math.floor(random() * 3)}`
+  else if (roll < 0.82) item.place = { ...shared }
+  else if (roll < 0.88) (item.tags ??= []).push('c')
+  else if (roll < 0.94) delete item.note
+  else item.note = undefined
+}
+
+const COMPARISONS = 1_000
+
+describe('replayed patches', () => {
+  it('match plain Immer in content, order, key order and frozen state, and never share a value with history only', () => {
+    const seen = { kept: 0, copied: 0, duplicates: 0, moved: 0, nestedAfterList: 0 }
+    for (let seed = 1; seed <= COMPARISONS; seed += 1) {
+      const random = seededRandom(seed)
+      const shared = { x: 1, y: 1 }
+      const list = () => Array.from({ length: Math.floor(random() * 6) }, () => randomItem(random, shared))
+      const recordedOn: Lists = { first: list(), second: list() }
+      const [, forward, inverse] = produceWithPatches(recordedOn, (draft) => {
+        for (let count = 0; count < 3; count += 1) randomEdit(draft, random, shared)
+      })
+      const [live] = produceWithPatches(recordedOn, (draft) => {
+        if (random() < 0.6 && draft.first[0]) draft.first[0].name = 'later'
+      })
+      const target = random() < 0.5 ? 'first' : 'second'
+      const replacement = [...live[target]].sort(() => random() - 0.5)
+      if (replacement[0] && random() < 0.5) replacement.push(replacement[0])
+      const listThenNested: Patch[] = [
+        { op: 'replace', path: [target], value: replacement },
+        ...(replacement.length
+          ? [{ op: 'replace' as const, path: [target, Math.floor(random() * replacement.length), 'name'], value: 'nested' }]
+          : []),
+        ...(random() < 0.5 ? [{ op: 'add' as const, path: [target, 0], value: randomItem(random, shared) }] : []),
+      ]
+      for (const patches of [forward, inverse, listThenNested]) {
+        const attempt = (apply: (base: Lists, applied: Patch[]) => Lists) => {
+          try {
+            return { value: apply(live, patches) }
+          } catch (error) {
+            return { failure: String(error) }
+          }
+        }
+        const inputs = JSON.stringify([live, patches])
+        const expected = attempt(applyPatches)
+        const actual = attempt(applyRingPatches)
+        expect(JSON.stringify([live, patches])).toBe(inputs)
+        expect(actual.failure).toBe(expected.failure)
+        if (!actual.value || !expected.value) continue
+        expect(actual.value).toStrictEqual(expected.value)
+        expect(JSON.stringify(actual.value)).toBe(JSON.stringify(expected.value))
+        const liveObjects = objectsIn(live)
+        const historyObjects = objectsIn(patches)
+        for (const object of objectsIn(actual.value)) {
+          expect(Object.isFrozen(object)).toBe(false)
+          if (historyObjects.has(object)) expect(liveObjects.has(object)).toBe(true)
+        }
+        for (const name of ['first', 'second'] as const) {
+          const ids = actual.value[name].map((item) => item.id)
+          if (new Set(ids).size < ids.length) seen.duplicates += 1
+          actual.value[name].forEach((item, index) => {
+            const from = live[name].indexOf(item)
+            if (from === -1) seen.copied += 1
+            else seen.kept += 1
+            if (from !== -1 && from !== index) seen.moved += 1
+          })
+        }
+        if (patches === listThenNested && patches.length > 1) seen.nestedAfterList += 1
+      }
+    }
+    for (const count of Object.values(seen)) expect(count).toBeGreaterThan(COMPARISONS / 10)
+  })
+
+  it('take the value from history when the live value only looks alike', () => {
+    class Stamp {
+      constructor(readonly at: number) {}
+    }
+    const base = {
+      items: [
+        { id: 'a', value: new Map([['k', 1]]) },
+        { id: 'b', value: new Stamp(1) },
+        { id: 'c', value: new Array(1) },
+        { id: 'd', value: {} },
+        { id: 'e', value: 0 },
+        { id: 'f', value: { left: 1 } },
+      ],
+    }
+    const recorded = [
+      { id: 'a', value: new Map([['k', 2]]) },
+      { id: 'b', value: new Stamp(2) },
+      { id: 'c', value: [] },
+      { id: 'd', value: [] },
+      { id: 'e', value: -0 },
+      { id: 'f', value: { right: 1 } },
+    ]
+    const patches: Patch[] = [{ op: 'replace', path: ['items'], value: recorded }]
+    expect(applyRingPatches(base, patches)).toStrictEqual(applyPatches(base, patches))
+  })
+})
