@@ -121,6 +121,15 @@ function cardAspectForPath(pathPart: unknown): BoardChangeCardAspect {
   return 'content'
 }
 
+const PLACEMENT_FIELDS: ReadonlySet<string> = new Set(['position', 'size', 'groupId', 'zIndex'])
+
+function contentReplaced(before: Card, after: Card): boolean {
+  return Object.keys({ ...before, ...after }).some((field) => (
+    !PLACEMENT_FIELDS.has(field)
+    && before[field as keyof Card] !== after[field as keyof Card]
+  ))
+}
+
 function addCardAspects(aspects: Set<BoardChangeCardAspect>, before: Card, after: Card) {
   const moved = !samePosition(before.position, after.position)
   const resized = !sameSize(before.size, after.size)
@@ -130,7 +139,9 @@ function addCardAspects(aspects: Set<BoardChangeCardAspect>, before: Card, after
   if (resized) aspects.add('size')
   if (regrouped) aspects.add('grouping')
   if (restacked) aspects.add('layer')
-  if (before !== after && !moved && !resized && !regrouped && !restacked) aspects.add('content')
+  if (before === after) return
+  const placed = moved || resized || regrouped || restacked
+  if (!placed || contentReplaced(before, after)) aspects.add('content')
 }
 
 function itemAt<T>(items: T[], index: unknown): T | undefined {

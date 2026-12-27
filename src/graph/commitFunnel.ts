@@ -54,8 +54,35 @@ export function captureCommitPatches<T extends object>(
   return { next, forwardPatches, inversePatches }
 }
 
+function restoreItems(live: readonly unknown[], recorded: readonly unknown[]): unknown[] {
+  const unchanged = new Set(live)
+  const changed = recorded.filter((item) => !unchanged.has(item))
+  const copies = applyPatches<{ items: unknown[] }>(
+    { items: [] },
+    [{ op: 'replace', path: ['items'], value: changed }],
+  ).items
+  let nextCopy = 0
+  return recorded.map((item) => unchanged.has(item) ? item : copies[nextCopy++])
+}
+
 export function applyRingPatches<T extends object>(base: T, patches: Patch[]): T {
-  return applyPatches(base, patches)
+  let state = base
+  let pending: Patch[] = []
+  for (const patch of patches) {
+    const collection = patch.path[0] as keyof T
+    if (patch.op !== 'replace' || patch.path.length !== 1 || !Array.isArray(patch.value)) {
+      pending.push(patch)
+      continue
+    }
+    if (pending.length) state = applyPatches(state, pending)
+    pending = []
+    const live = state[collection]
+    state = {
+      ...state,
+      [collection]: restoreItems(Array.isArray(live) ? live : [], patch.value),
+    }
+  }
+  return pending.length ? applyPatches(state, pending) : state
 }
 
 const ACTOR_ID_KEY = 'eido-v3-actor-id'
