@@ -456,6 +456,7 @@ describe('group mentions', () => {
     ['its wire is deleted', () => useGraph.getState().deleteConnections(['w-critic'])],
     ['its wire becomes Avoid', () => useGraph.getState().setConnectionRole('w-critic', { kind: 'avoid' })],
     ['its Card is deleted', () => useGraph.getState().deleteCard('critic')],
+    ['its Card is deleted in a selection', () => useGraph.getState().deleteCardsAndConnections(['critic'], ['w-critic'])],
   ] as const)('stops a Card AI when %s, and the rest carry on', async (_how, remove) => {
     team()
     const wired = useGraph.getState()
@@ -498,6 +499,20 @@ describe('group mentions', () => {
     finish.forEach(end => end('Too late.'))
     expect(await first).toBe('canceled')
     expect(version().messages.some(m => m.streaming || m.text === 'Too late.')).toBe(false)
+  })
+
+  it('stops the Run of an Ask AI Card that is deleted in a selection', async () => {
+    const finish = hold()
+    useGraph.setState({
+      cards: [...useGraph.getState().cards, { id: 'beside', kind: 'note', blocks: [], position: { x: 0, y: 0 } }],
+    })
+    const first = chat('Write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    useGraph.getState().deleteCardsAndConnections(['beside', 'ask'], [])
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(request(0).requestId))
+    finish[0]('Too late.')
+    expect(await first).toBe('plan-changed')
+    expect(useGraph.getState().cards.some((card) => card.id === 'ask' || card.id === 'beside')).toBe(false)
   })
 
   it('keeps ordinary finals passive until a later mention and does not wake participants from replayed history', async () => {

@@ -50,6 +50,7 @@ import { shared } from './sharedState'
 import { pinInheritedAiSelection } from './aiSettings'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
+import { planCardDeletion } from './cardDeletion'
 import { cloneCardsFrom, cloneForLog, noteBodyForPastedLink, sameLinkPreview } from './cardHelpers'
 import {
   planConnectionContextOrders,
@@ -73,6 +74,7 @@ export type CardActions = {
   copyCards: (ids: string[]) => void
   pasteCards: (position?: { x: number; y: number }) => string[]
   deleteCard: (id: string) => void
+  deleteCardsAndConnections: (cardIds: readonly string[], connectionIds: readonly string[]) => void
   setCardTitle: (id: string, title: string) => void
   setCardHeaderColor: (id: string, color?: string, fill?: Card['headerFill']) => void
   recordCardContentEdited: (
@@ -327,6 +329,35 @@ export function createCardActions(
       set((s) => ({
         selection: null,
         selectedCardIds: s.selectedCardIds.filter((cardId) => cardId !== id),
+        connectionEditorId: null,
+      }))
+    },
+
+    deleteCardsAndConnections: (cardIds, connectionIds) => {
+      if (!profileMutationAdmitted()) return
+      const graph = get().graph()
+      const doomed = new Set(cardIds.filter((id) => graph.cardById(id)))
+      if (!doomed.size) {
+        get().deleteConnections([...connectionIds])
+        return
+      }
+      const versionIds = [...doomed].flatMap((id) => (
+        graph.outputForResultCard(id)?.versions.map((version) => version.id) ?? []
+      ))
+      if (versionIds.length) shared.stopLiveFollowUpStreams(versionIds)
+      adoptAgentCards(get().cards.flatMap((card) => {
+        const deleted = doomed.has(card.id)
+        const leavesGroup = card.groupId !== undefined && doomed.has(card.groupId) && canJoinGroup(card)
+        return [
+          ...(deleted || leavesGroup ? [card.id] : []),
+          ...(deleted && card.groupId ? [card.groupId] : []),
+        ]
+      }))
+      const plan = planCardDeletion(currentHistoryBoard(), [...doomed], connectionIds)
+      commit('Delete cards', plan.apply, plan.events)
+      set((s) => ({
+        selection: null,
+        selectedCardIds: s.selectedCardIds.filter((id) => !doomed.has(id)),
         connectionEditorId: null,
       }))
     },
