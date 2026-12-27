@@ -46,6 +46,7 @@ const tree = (readOnly = false) => (
 )
 
 const settle = () => act(async () => {
+  for (let frame = 0; frame < 4; frame += 1) await new Promise((resolve) => requestAnimationFrame(resolve))
   await new Promise((resolve) => setTimeout(resolve, 250))
 })
 
@@ -126,6 +127,15 @@ describe('Board props for React Flow', () => {
     await setZoom(READING_ZOOM)
     const steps = [10, 20, 30, 40].map((x) => () => api.setState({ transform: [x, 0, READING_ZOOM] }))
     expect(await changedFieldsPerStep(steps)).toEqual(steps.map(() => ['transform']))
+  })
+
+  it('sends the zoom limit once to a fit that stays queued', async () => {
+    await openBoard()
+    await setZoom(READING_ZOOM)
+    await act(async () => api.setState({ fitViewQueued: true, fitViewOptions: undefined }))
+    const steps = [10, 20, 30].map((x) => () => api.setState({ transform: [x, 0, READING_ZOOM] }))
+    expect(await changedFieldsPerStep(steps)).toEqual([['transform', 'fitViewOptions'], ['transform'], ['transform']])
+    expect(api.getState()).toMatchObject({ fitViewQueued: true, fitViewOptions: { maxZoom: 1.5 } })
   })
 
   it('broadcasts only Card and Connection data while a Card moves', async () => {
@@ -242,12 +252,26 @@ describe('Board events after a change', () => {
     expect(boardIds()).toEqual({ cards: ['b', 'c'], connections: ['b-c'] })
   })
 
-  it('gives React Flow the zoom limit again when another Board queues a fit', async () => {
+  it('gives React Flow the zoom limit together with the fit that another Board queues', async () => {
     await openBoard()
     await act(async () => api.setState({ fitViewQueued: false, fitViewOptions: undefined }))
-    act(() => {
-      flushSync(() => useGraph.setState({ currentIdeaId: 'board-two', cards: [note('d', 0)], connections: [] }))
-    })
+    const [fields] = await changedFieldsPerStep([
+      () => useGraph.setState({ currentIdeaId: 'board-two', cards: [note('d', 0)], connections: [] }),
+    ])
+    expect(fields[fields.indexOf('fitViewQueued') + 1]).toBe('fitViewOptions')
     expect(api.getState()).toMatchObject({ fitViewQueued: true, fitViewOptions: { maxZoom: 1.5 } })
+  })
+
+  it('gives React Flow the zoom limit again each time the Fit button queues a fit', async () => {
+    const { container } = await openBoard()
+    const pressFit = () => act(async () =>
+      container.querySelector<HTMLButtonElement>('.react-flow__controls-fitview')?.click())
+    await act(async () => useGraph.setState({ cards: [], connections: [] }))
+    for (const cards of [[note('d', 0)], [note('d', 0), note('e', 400)]]) {
+      await pressFit()
+      expect(api.getState()).toMatchObject({ fitViewQueued: true, fitViewOptions: undefined })
+      await act(async () => useGraph.setState({ cards }))
+      expect(api.getState()).toMatchObject({ fitViewQueued: true, fitViewOptions: { maxZoom: 1.5 } })
+    }
   })
 })

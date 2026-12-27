@@ -14,15 +14,14 @@ function fitViewOptionsViolations(text: string): string[] {
     const start = text.indexOf(marker, searchFrom)
     if (start === -1) break
     const valueStart = start + marker.length
-    const constant = /^\w+ \? ([A-Z][A-Z_]*) : undefined\}/.exec(text.slice(valueStart))?.[1]
-    const declaration = `const ${constant} = `
-    const declared = constant && text.split(declaration).length === 2
-    const literalOpen = declared ? text.indexOf(declaration) + declaration.length : valueStart
+    const condition = /^\w+ \? (?=\{)/.exec(text.slice(valueStart))?.[0] ?? ''
+    const expressionEnd = condition ? ' : undefined}' : '}'
+    const literalOpen = valueStart + condition.length
     if (text[literalOpen] !== '{') {
       violations.push(
         `fitViewOptions at offset ${start} is not an inline object literal - it cannot be proven duration-free`,
       )
-      searchFrom = valueStart
+      searchFrom = literalOpen
       continue
     }
     let depth = 0
@@ -45,7 +44,10 @@ function fitViewOptionsViolations(text: string): string[] {
     if (/\bduration\b/.test(body)) {
       violations.push(`fitViewOptions at offset ${start} carries a duration: ${body}`)
     }
-    searchFrom = declared ? valueStart : end + 1
+    if (!text.startsWith(expressionEnd, end + 1)) {
+      violations.push(`fitViewOptions at offset ${start} has more than one possible value`)
+    }
+    searchFrom = end + 1
   }
   return violations
 }
@@ -135,15 +137,16 @@ describe('app-wide reduced-motion contract', () => {
     expect(presence).not.toContain('matchMedia')
   })
 
-  it('proves fit options duration-free through a named constant and refuses what it cannot resolve', () => {
-    const board = (declaration: string) =>
-      `${declaration}\nfitViewOptions={pending ? FIT_OPTIONS : undefined}`
-    expect(fitViewOptionsViolations(board('const FIT_OPTIONS = { maxZoom: 1.5 }'))).toEqual([])
-    expect(fitViewOptionsViolations(board('const FIT_OPTIONS = { maxZoom: 1.5, duration: 200 }'))).toHaveLength(1)
-    expect(fitViewOptionsViolations(board('const FIT_OPTIONS = createOptions()'))).toHaveLength(1)
-    expect(fitViewOptionsViolations(board(''))).toHaveLength(1)
-    expect(fitViewOptionsViolations('fitViewOptions={options}')).toHaveLength(1)
-    expect(fitViewOptionsViolations('fitViewOptions={{ duration: 200 }}')).toHaveLength(1)
+  it('accepts one inline fit options literal, also behind a condition, and refuses all other forms', () => {
+    const violations = (value: string) => fitViewOptionsViolations(`fitViewOptions={${value}}`)
+    expect(violations('{ maxZoom: 1.5 }')).toEqual([])
+    expect(violations('pending ? { maxZoom: 1.5 } : undefined')).toEqual([])
+    expect(violations('{ duration: 200 }')).toHaveLength(1)
+    expect(violations('pending ? { duration: 200 } : undefined')).toHaveLength(1)
+    expect(violations('pending ? { maxZoom: 1.5 } : SLOW')).toHaveLength(1)
+    expect(violations('{ maxZoom: 1.5 } && SLOW')).toHaveLength(1)
+    expect(violations('FIT_OPTIONS')).toHaveLength(1)
+    expect(violations('pending ? FIT_OPTIONS : undefined')).toHaveLength(1)
   })
 
   it('keeps semantic playback progression independent from reduced motion', () => {

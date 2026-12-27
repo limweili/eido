@@ -186,7 +186,6 @@ const defaultEdgeOptions = {
 }
 
 const BOARD_FIT_MAX_ZOOM = 1.5
-const BOARD_FIT_VIEW_OPTIONS = { maxZoom: BOARD_FIT_MAX_ZOOM }
 const CONNECTION_ZOOM_THRESHOLD = 0.01
 const CONNECTION_SNAP_SCREEN_PX = 20
 const DETAIL_APERTURE_SETTLE_MS = 140
@@ -3534,6 +3533,9 @@ export function Board({
     !resumeViewport &&
     fittedIdeaIdRef.current !== currentIdeaId &&
     readingCardOpacity > 0
+  const { fitViewQueued, fitViewOptions: queuedFitOptions } = reactFlowStore.getState()
+  const fitNeedsZoomLimit =
+    fitViewPending || (fitViewQueued && queuedFitOptions?.maxZoom !== BOARD_FIT_MAX_ZOOM)
 
   return (
     <div
@@ -3755,7 +3757,7 @@ export function Board({
         nodesFocusable={!readOnly && activeTool !== 'pan'}
         edgesFocusable={!readOnly && activeTool === 'select'}
         fitView={fitViewPending}
-        fitViewOptions={fitViewPending ? BOARD_FIT_VIEW_OPTIONS : undefined}
+        fitViewOptions={fitNeedsZoomLimit ? { maxZoom: BOARD_FIT_MAX_ZOOM } : undefined}
         defaultViewport={!readOnly && resumeViewport ? resumeViewport : undefined}
         proOptions={{ hideAttribution: true }}
         minZoom={minZoom}
