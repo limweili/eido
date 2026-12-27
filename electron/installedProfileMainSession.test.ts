@@ -73,23 +73,31 @@ describe('installed Profile main session', () => {
     expect(restored.host.shutdown).toHaveBeenCalledWith({ nativeGeneration: 3, revision: 7 })
   })
 
-  it('waits for the renderer only until it adopts the Profile or needs repair', async () => {
-    const adopted = sessionFixture('ready')
-    expect(adopted.session.awaitingRenderer()).toBe(true)
-    await acknowledgeHydration(adopted)
-    expect(adopted.session.awaitingRenderer()).toBe(false)
-    expect(sessionFixture('recovery-required').session.awaitingRenderer()).toBe(false)
+  it.each([
+    ['at launch', false],
+    ['after a window reload', true],
+  ])('closes cleanly from the repair screen when damage is found %s', async (_when, reloaded) => {
+    const fixture = sessionFixture('ready')
+    if (reloaded) await acknowledgeHydration(fixture)
+    await failHydration(fixture, 'corrupt-or-recovery-required')
+    await fixture.session.shutdown()
+    expect(fixture.requestCheckpoint).not.toHaveBeenCalled()
+    expect(fixture.host.shutdown).toHaveBeenCalledWith(undefined)
+    expect(fixture.host.terminate).not.toHaveBeenCalled()
+  })
 
-    const damaged = await failHydration('corrupt-or-recovery-required')
-    expect(damaged.session.awaitingRenderer()).toBe(false)
-    await damaged.session.shutdown()
-    expect(damaged.requestCheckpoint).not.toHaveBeenCalled()
-    expect(damaged.host.shutdown).toHaveBeenCalledWith(undefined)
+  it('does not take another failed hydration for damage', async () => {
+    const launched = sessionFixture('ready')
+    await failHydration(launched, 'internal')
+    await expect(launched.session.shutdown()).rejects.toThrow('never adopted')
+    expect(launched.host.shutdown).not.toHaveBeenCalled()
+    expect(launched.host.terminate).toHaveBeenCalledOnce()
 
-    const failed = await failHydration('internal')
-    expect(failed.session.awaitingRenderer()).toBe(true)
-    await expect(failed.session.shutdown()).rejects.toThrow('never adopted')
-    expect(failed.host.terminate).toHaveBeenCalledOnce()
+    const reloaded = sessionFixture('ready')
+    await acknowledgeHydration(reloaded)
+    await failHydration(reloaded, 'internal')
+    await reloaded.session.shutdown()
+    expect(reloaded.requestCheckpoint).toHaveBeenCalledOnce()
   })
 
   it('terminates an unadopted restored authority instead of requesting a false checkpoint', async () => {
@@ -182,7 +190,6 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
           kind: 'ready',
           route: 'active-owner',
           state,
-          profileId: 'profile-main',
           revision: 6,
         }
       : {
@@ -232,8 +239,10 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
   }
 }
 
-async function failHydration(code: 'corrupt-or-recovery-required' | 'internal') {
-  const fixture = sessionFixture('ready')
+async function failHydration(
+  fixture: ReturnType<typeof sessionFixture>,
+  code: 'corrupt-or-recovery-required' | 'internal',
+): Promise<void> {
   const request = Object.freeze({
     version: PROFILE_BRIDGE_VERSION,
     requestId: 'hydrate-1',
@@ -248,7 +257,6 @@ async function failHydration(code: 'corrupt-or-recovery-required' | 'internal') 
     error: { code, message: 'synthetic failure', retryable: false },
   })
   await fixture.session.route(eventFor(fixture.target), [request])
-  return fixture
 }
 
 async function acknowledgeHydration(

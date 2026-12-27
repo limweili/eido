@@ -167,11 +167,9 @@ export async function createInstalledProfileRouter(
 
   const ready = await options.client.ready()
   if (ready.state === 'recovery-required') {
-    recoveryRequired = true
-    recoveryCurrentRevision = ready.currentRevision
+    requireRecovery(ready.currentRevision)
   } else {
-    authoritativeProfileId = ready.profileId
-    scheduler = createScheduler(ready.revision)
+    requireRendererRehydration(Object.freeze({ kind: 'conflict', revision: ready.revision }))
   }
 
   function createScheduler(
@@ -248,17 +246,11 @@ export async function createInstalledProfileRouter(
     return hydrated
   }
 
-  function refuseUnreadRendererWork(failure: ProfileServiceFailure, revision: number): void {
-    if (failure.code === 'corrupt-or-recovery-required') {
-      scheduler = undefined
-      rendererRehydrationGuard = undefined
-      pendingHydrationAcknowledgement = undefined
-      acceptedHydrationAcknowledgement = undefined
-      recoveryRequired = true
-      recoveryCurrentRevision = revision
-    } else if (rendererRehydrationGuard === undefined && issuedHydrationEpochs.size === 0) {
-      requireRendererRehydration(Object.freeze({ kind: 'conflict', revision }))
-    }
+  function requireRecovery(revision: number): void {
+    scheduler = undefined
+    rendererRehydrationGuard = undefined
+    recoveryRequired = true
+    recoveryCurrentRevision = revision
   }
 
   async function choosePickerPath(
@@ -592,7 +584,7 @@ export async function createInstalledProfileRouter(
           }
           const hydrated = await hydrate(expectedRevision)
           if (!hydrated.ok) {
-            refuseUnreadRendererWork(hydrated, expectedRevision)
+            if (hydrated.code === 'corrupt-or-recovery-required') requireRecovery(expectedRevision)
             return bridgeFailure(request, hydrated)
           }
           const guard = rendererRehydrationGuard

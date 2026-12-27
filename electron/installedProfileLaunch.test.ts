@@ -27,18 +27,27 @@ afterEach(async () => {
   }
 })
 
+const emptyBoards = {
+  projection: {
+    projectionVersion: 2,
+    activeIdeaId: 'idea-main',
+    ideas: [],
+    boardReplacements: {},
+    userModTemplates: [],
+    newModOrigins: {},
+  },
+} as const
+
 describe('opening the installed Profile', () => {
   it('reads the attachments once, when the window asks for the Boards', async () => {
     const { host, reads, ask } = await launch(filesFrom020())
     expect(host.startup).toMatchObject({ state: 'ready' })
+    await expect(ask('commit-gui-projection', emptyBoards)).rejects.toThrow('conflict')
     expect(reads).toEqual([])
 
     const first = await ask('hydrate', {})
     expect(notes(first.snapshot)).toEqual(NOTES_020)
-    expect(host.startup).toMatchObject({
-      profileId: first.snapshot.profileId,
-      revision: first.snapshot.revision,
-    })
+    expect(host.startup).toMatchObject({ revision: first.snapshot.revision })
     expect(reads).toEqual(['snapshot'])
     await ask('ack-hydration', first.acknowledgement)
 
@@ -64,19 +73,10 @@ describe('opening the installed Profile', () => {
   it('repairs from an earlier copy when damage shows up after the window opened', async () => {
     const root = filesFrom020()
     const { ask } = await launch(root)
-    damageProfileRecord(root)
+    changeProfile(root, "UPDATE profile_records SET payload_json = '{' WHERE kind = 'profile'")
 
     await expect(ask('hydrate', {})).rejects.toThrow('corrupt-or-recovery-required')
-    await expect(ask('commit-gui-projection', {
-      projection: {
-        projectionVersion: 2,
-        activeIdeaId: 'idea-main',
-        ideas: [],
-        boardReplacements: {},
-        userModTemplates: [],
-        newModOrigins: {},
-      },
-    })).rejects.toThrow('corrupt-or-recovery-required')
+    await expect(ask('commit-gui-projection', emptyBoards)).rejects.toThrow('corrupt-or-recovery-required')
     const copies = (await ask('inspect-recovery', {})).candidates.filter(({ verified }) => verified)
     expect(copies.length).toBeGreaterThan(0)
     await ask('restore-recovery', { candidateId: copies[0]!.id })
@@ -84,6 +84,31 @@ describe('opening the installed Profile', () => {
     expect(notes(restored.snapshot)).toEqual(NOTES_020)
     await ask('ack-hydration', restored.acknowledgement)
     await expect(ask('flush', {})).resolves.toMatchObject({ revision: restored.snapshot.revision })
+  })
+
+  it('keeps a headless Agent out until the window has closed the Profile', async () => {
+    const root = filesFrom020()
+    const { host, ask } = await launch(root)
+    const agent = () => countingUtility([]).initialize({
+      route: 'exclusive-headless-owner',
+      databasePath: path.join(root, 'profile.sqlite'),
+      transport: 'cli',
+      actor: { client: 'eido-test', sessionId: 'early' },
+    })
+    await expect(agent()).resolves.toMatchObject({ kind: 'fatal', failure: { code: 'busy' } })
+    const { snapshot, acknowledgement } = await ask('hydrate', {})
+    expect(notes(snapshot)).toEqual(NOTES_020)
+    await ask('ack-hydration', acknowledgement)
+    await host.shutdown({ nativeGeneration: 0, revision: snapshot.revision })
+    await expect(agent()).resolves.toMatchObject({ state: 'ready', revision: snapshot.revision })
+  })
+
+  it('refuses every save when another program changed the Profile before the window asked', async () => {
+    const root = filesFrom020()
+    const { ask } = await launch(root)
+    changeProfile(root, 'UPDATE profile_meta SET current_revision = current_revision + 1')
+    await expect(ask('hydrate', {})).rejects.toThrow('internal')
+    await expect(ask('commit-gui-projection', emptyBoards)).rejects.toThrow('internal')
   })
 
   it('refuses every request when the Profile service stops before the window asks', async () => {
@@ -121,7 +146,7 @@ async function launch(root: string, onTerminalLoss?: () => void) {
   const utility = countingUtility(reads)
   const transport = Object.assign(new EventEmitter(), {
     postMessage(message: { kind: string; payload: ProfileUtilityInitializePayload }) {
-      if (message.kind === 'close-acknowledgement') return
+      if (message.kind === 'close-acknowledgement') return void transport.emit('exit', 0)
       void (message.kind === 'initialize' ? utility.initialize(message.payload) : utility.handle(message))
         .then((answer) => transport.emit('message', answer))
     },
@@ -166,9 +191,9 @@ async function launch(root: string, onTerminalLoss?: () => void) {
   return { host, reads, transport, ask }
 }
 
-function damageProfileRecord(root: string): void {
+function changeProfile(root: string, change: string): void {
   const database = new DatabaseSync(path.join(root, 'profile.sqlite'))
-  database.exec("UPDATE profile_records SET payload_json = '{' WHERE kind = 'profile'")
+  database.exec(change)
   database.close()
 }
 

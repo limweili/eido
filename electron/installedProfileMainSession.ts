@@ -16,7 +16,6 @@ import {
 
 export type InstalledProfileMainSession = Readonly<{
   startup: InstalledProfileHostStartup
-  awaitingRenderer(): boolean
   route(
     event: ProfileBridgeEvent,
     args: readonly unknown[],
@@ -41,7 +40,6 @@ export function createInstalledProfileMainSession({
 
   const session: InstalledProfileMainSession = Object.freeze({
     startup: host.startup,
-    awaitingRenderer: () => !checkpointRequired && !recoveryOnly,
     async route(event, args) {
       const request = assertTrustedProfileBridgeRequest(event, target, args)
       const response = await host.route(request)
@@ -100,7 +98,6 @@ function hydrationNeedsRecovery(
 ): boolean {
   return request.operation === 'hydrate'
     && !response.ok
-    && response.requestId === request.requestId
     && response.error.code === 'corrupt-or-recovery-required'
 }
 

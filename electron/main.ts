@@ -299,7 +299,7 @@ const startApplication = Effect.fnUntraced(function* (
     allowExportOverwrite: true,
     onTerminalLoss(loss) {
       pendingTerminalLoss = loss.error
-      if (installedHost && !installedSession?.awaitingRenderer()) void failClosed(loss.error)
+      if (installedHost) void failClosed(loss.error)
     },
   })
   installedHostStartup = hostStartup

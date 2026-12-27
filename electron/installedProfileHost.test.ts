@@ -178,7 +178,6 @@ function emitReady(transport: FakeProfileUtilityTransport): void {
     kind: 'ready',
     route: 'active-owner',
     state: 'ready',
-    profileId: 'profile-default',
     revision: 0,
   })
 }
