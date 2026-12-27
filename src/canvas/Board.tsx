@@ -159,6 +159,7 @@ import {
 import { createLookAheadImageRenditionPrewarmCoordinator } from './imageRenditionPrewarm'
 import { residencyViewportMoving } from './cardResidency'
 import { memoCardNode } from './memoCardNode'
+import { useLatestHandler } from './useLatestHandler'
 
 const nodeTypes = {
   note: memoCardNode(orUnreadableCard(NoteCard)),
@@ -185,6 +186,7 @@ const defaultEdgeOptions = {
 }
 
 const BOARD_FIT_MAX_ZOOM = 1.5
+const BOARD_FIT_VIEW_OPTIONS = { maxZoom: BOARD_FIT_MAX_ZOOM }
 const CONNECTION_ZOOM_THRESHOLD = 0.01
 const CONNECTION_SNAP_SCREEN_PX = 20
 const DETAIL_APERTURE_SETTLE_MS = 140
@@ -2855,7 +2857,7 @@ export function Board({
     })
   }
 
-  const onNodesChange = (changes: NodeChange[]) => {
+  const onNodesChange = useLatestHandler((changes: NodeChange[]) => {
     if (readOnly) return
     if (import.meta.env.DEV && resizeRfDiagnosticUnsubscribeRef.current) {
       const dimensionChanges = changes.filter((change) => change.type === 'dimensions').length
@@ -2987,7 +2989,7 @@ export function Board({
       dragStartCardsRef.current = null
       lowLodSelectionDragStartRef.current = null
     }
-  }
+  })
 
   const marqueeInProgress = () => {
     if (marqueeSelectionState.isActive()) return true
@@ -2998,7 +3000,7 @@ export function Board({
     return false
   }
 
-  const onEdgesChange = (changes: EdgeChange[]) => {
+  const onEdgesChange = useLatestHandler((changes: EdgeChange[]) => {
     if (readOnly) return
     const selectChanges = changes.filter(
       (ch): ch is Extract<EdgeChange, { type: 'select' }> => ch.type === 'select',
@@ -3016,14 +3018,14 @@ export function Board({
         return sameIds(prev, next) ? prev : next
       })
     }
-  }
+  })
 
-  const onConnect = (c: RFConnection) => {
+  const onConnect = useLatestHandler((c: RFConnection) => {
     if (readOnly) return
     if (c.source && c.target) {
       addConnection(c.source, c.target)
     }
-  }
+  })
 
   const onConnectStart = useCallback<OnConnectStart>((_event, params) => {
     const element = wrapRef.current
@@ -3527,6 +3529,12 @@ export function Board({
     void restoreSnapshot(snapshot)
   }
 
+  const fitViewPending =
+    !readOnly &&
+    !resumeViewport &&
+    fittedIdeaIdRef.current !== currentIdeaId &&
+    readingCardOpacity > 0
+
   return (
     <div
       ref={wrapRef}
@@ -3746,13 +3754,8 @@ export function Board({
         elementsSelectable={!readOnly && activeTool === 'select'}
         nodesFocusable={!readOnly && activeTool !== 'pan'}
         edgesFocusable={!readOnly && activeTool === 'select'}
-        fitView={
-          !readOnly &&
-          !resumeViewport &&
-          fittedIdeaIdRef.current !== currentIdeaId &&
-          readingCardOpacity > 0
-        }
-        fitViewOptions={{ maxZoom: BOARD_FIT_MAX_ZOOM }}
+        fitView={fitViewPending}
+        fitViewOptions={fitViewPending ? BOARD_FIT_VIEW_OPTIONS : undefined}
         defaultViewport={!readOnly && resumeViewport ? resumeViewport : undefined}
         proOptions={{ hideAttribution: true }}
         minZoom={minZoom}
