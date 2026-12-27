@@ -39,10 +39,16 @@ const measureInputs = (
   options: AutoGrowOptions,
 ) => [
   el, value, focused, fixedHeight, options.growWithinFixedHeight, options.skipWhileFocused,
-  el.placeholder, el.style.fontSize,
+  el.placeholder,
 ] as const
 
-const measuredSize = (el: HTMLTextAreaElement) => [el.clientWidth, el.scrollHeight] as const
+const measuredSize = (el: HTMLTextAreaElement) => {
+  const style = getComputedStyle(el)
+  return [
+    el.clientWidth, el.scrollHeight,
+    style.paddingTop, style.paddingBottom, style.minHeight, style.lineHeight, style.fontSize, style.fontFamily,
+  ] as const
+}
 
 const sameItems = (left: readonly unknown[], right: readonly unknown[]) =>
   left.every((item, index) => item === right[index])

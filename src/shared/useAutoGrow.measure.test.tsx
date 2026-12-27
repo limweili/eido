@@ -11,7 +11,11 @@ let resized: (() => void) | undefined
 
 function contentHeight(el: HTMLTextAreaElement): number {
   const text = el.value || el.placeholder
-  return Math.max(1, Math.ceil(text.length * layout.glyph / layout.width)) * LINE
+  const style = getComputedStyle(el)
+  const line = Number.parseFloat(style.lineHeight) || LINE
+  const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
+  return Math.max(Number.parseFloat(style.minHeight) || 0,
+    Math.max(1, Math.ceil(text.length * layout.glyph / layout.width)) * line + padding)
 }
 
 function Box({ value, fixed = false, skipWhileFocused = false, placeholder = '', fontSize, tick = 0, boxKey = 'a' }: {
@@ -124,6 +128,29 @@ describe('useAutoGrow measuring', () => {
     layout.glyph = 10
     view.rerender(<Box value="" placeholder="Ask" boxKey="b" fontSize="10px" />)
     expect(box().style.height).toBe('20px')
+  })
+
+  it.each([
+    ['padding', 'padding-top: 10px; padding-bottom: 4px', '54px'],
+    ['minimum height', 'min-height: 70px', '70px'],
+    ['line height', 'line-height: 30px', '60px'],
+  ])('shrinks when a style rule for a short Card takes away its %s', (_name, rule, before) => {
+    const sheet = document.head.appendChild(document.createElement('style'))
+    sheet.textContent = `textarea { ${rule} }`
+    const view = render(<Box value={'x'.repeat(40)} />)
+    expect(box().style.height).toBe(before)
+    sheet.remove()
+    view.rerender(<Box value={'x'.repeat(40)} tick={1} />)
+    expect(box().style.height).toBe('40px')
+  })
+
+  it('measures again when a style rule changes the font family', () => {
+    const view = render(<Box value="question" />)
+    const sheet = document.head.appendChild(document.createElement('style'))
+    sheet.textContent = 'textarea { font-family: Wide }'
+    view.rerender(<Box value="question" tick={1} />)
+    sheet.remove()
+    expect(layout.resets).toBe(2)
   })
 
   it('follows a web font that makes the text taller or shorter', () => {
