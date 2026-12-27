@@ -39,10 +39,12 @@ function board(cards: Card[]): SavedBoard {
 
 type Projection = Parameters<InstalledProfileBridge['commitGuiProjection']>[0]
 let submitted: Projection[]
+let cancelExport: (() => void) | undefined
 
 beforeEach(async () => {
   resetGraphPersistenceForTests()
   submitted = []
+  cancelExport = undefined
   const snapshot: ProfileSnapshot = {
     ...createCompleteProfileFixture().snapshot,
     activeIdeaId: first.id,
@@ -70,6 +72,9 @@ beforeEach(async () => {
       return { ok: true, value: { ...receipt(), durable: true, dirty: false } }
     },
     flush: async () => ({ ok: true, value: receipt() }),
+    exportIdeaClosure: () => new Promise((resolve) => {
+      cancelExport = () => resolve({ ok: true, value: { cancelled: true } })
+    }),
   } as unknown as InstalledProfileBridge
   configureGraphPersistence({
     kind: 'packaged-profile',
@@ -97,49 +102,92 @@ const savedMeta = (projection: Projection | undefined) => {
   return (replaced ?? changed ?? []).map((card) => card.meta)
 }
 
+const allSaved = () => vi.waitFor(() => expect(useGraph.getState().saveState).toBe('saved'))
+
 describe('the image panels of a Board that opens', () => {
-  it('are saved together, once for the whole Board', async () => {
+  it('are saved together in one ordinary save that starts at once', async () => {
     showPanels()
+    await Promise.resolve()
+
+    expect(submitted).toHaveLength(1)
+    expect(savedMeta(submitted[0])).toEqual(cardIds.map(() => grown))
+    expect(vi.getTimerCount()).toBe(0)
+
+    await allSaved()
+    showPanels()
+    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_QUIET_MS * 2)
+    expect(submitted).toHaveLength(1)
+  })
+
+  it('never hold back typed text that waits for its save', async () => {
+    useGraph.getState().setCardText(cardIds[0]!, 'Typed just now')
+    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_QUIET_MS - 50)
     expect(submitted).toHaveLength(0)
 
-    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_QUIET_MS * 2)
-
-    expect(submitted).toHaveLength(1)
-    expect(savedMeta(submitted[0])).toEqual(cardIds.map(() => grown))
-
     showPanels()
-    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_QUIET_MS * 2)
+    await Promise.resolve()
+
     expect(submitted).toHaveLength(1)
+    expect(JSON.stringify(submitted[0])).toContain('Typed just now')
   })
 
-  it('are saved when Eido quits before the wait ends', async () => {
+  it('never make a cancelled export look like a failed save', async () => {
+    const exported = useGraph.getState().exportIdea(first.id)
+    await vi.waitFor(() => expect(cancelExport).toBeDefined())
     showPanels()
+    await Promise.resolve()
+    cancelExport!()
+    await exported
+
+    expect(useGraph.getState().saveState).not.toBe('failed')
+    await allSaved()
+  })
+
+  it('are saved when Eido quits right after they show', async () => {
+    showPanels()
+    await Promise.resolve()
     await profileRendererCheckpointPersistence().flush()
 
-    expect(submitted).toHaveLength(1)
+    expect(savedMeta(submitted[submitted.length - 1])).toEqual(cardIds.map(() => grown))
+  })
+
+  it('are saved when another Board opens right after they show', async () => {
+    showPanels()
+    await Promise.resolve()
+    await useGraph.getState().loadIdea(second.id)
+
+    expect(useGraph.getState().currentIdeaId).toBe(second.id)
     expect(savedMeta(submitted[0])).toEqual(cardIds.map(() => grown))
   })
 
-  it('are saved when another Board opens before the wait ends', async () => {
+  it('mark no Card of a Board that took their place in the same moment', async () => {
     showPanels()
-    const opened = useGraph.getState().loadIdea(second.id)
-    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_QUIET_MS * 2)
-    await opened
+    const sameIds = cardIds.map(picture)
+    useGraph.setState({ currentIdeaId: second.id, cards: sameIds })
+    await Promise.resolve()
 
-    expect(useGraph.getState().currentIdeaId).toBe(second.id)
-    expect(savedMeta(submitted.find((projection) => savedMeta(projection).length > 0)))
-      .toEqual(cardIds.map(() => grown))
+    expect(useGraph.getState().cards).toBe(sameIds)
+    expect(submitted).toHaveLength(0)
   })
 
   it('stay marked when an edit made in the same moment is undone', async () => {
     useGraph.getState().moveCard(cardIds[0]!, { x: 500, y: 0 })
     showPanels()
     useGraph.getState().undo()
-    await profileRendererCheckpointPersistence().flush()
+    await Promise.resolve()
 
     const card = useGraph.getState().cards.find(({ id }) => id === cardIds[0])
     expect(card).toMatchObject({ position: { x: 0, y: 0 }, meta: grown })
     expect(useGraph.getState().undoStack).toHaveLength(0)
+  })
+
+  it('count before a preview that arrives in the same moment, so the Card grows for the preview only', () => {
+    useGraph.getState().growCardForAttachmentPanels(cardIds[0]!, ['images'], 'already-there')
+    useGraph.getState().growCardForAttachmentPanels(cardIds[0]!, ['images', 'previews'], 'arrived')
+
+    expect(submitted).toHaveLength(1)
+    expect(useGraph.getState().cards[0]!.size)
+      .toEqual({ width: size.width, height: size.height + ATTACHMENT_PANEL_HEIGHT_MIN })
   })
 
   it('save at once when an image arrives and the Card grows', () => {

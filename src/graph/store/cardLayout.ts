@@ -25,6 +25,13 @@ export type CardLayoutActions = {
   sendCardsToBack: (ids: string[]) => void
 }
 
+type PanelReport = Readonly<{
+  boardId: string | null
+  id: string
+  present: readonly AttachmentPanelKind[]
+  how: 'arrived' | 'already-there'
+}>
+
 export function createCardLayoutActions(
   get: GetGraph,
   {
@@ -35,6 +42,27 @@ export function createCardLayoutActions(
     commit,
   }: ProfileAuthority & BoardCommits,
 ): CardLayoutActions {
+  const panelReports: PanelReport[] = []
+
+  const writePanelReports = () => {
+    const boardId = get().currentIdeaId
+    const reports = panelReports.splice(0).filter((report) => report.boardId === boardId)
+    if (!reports.length) return
+    writeBoardState((draft) => {
+      const cards = readDraftArray(draft.cards)
+      for (const { id, present, how } of reports) {
+        const index = cards.findIndex((candidate) => candidate.id === id)
+        const card = draft.cards[index]
+        if (!card || card.kind !== 'note') continue
+        const growth = attachmentPanelGrowth(card, present, how)
+        if (!growth) continue
+        const next = withCardEnvelope(card, growth.meta)
+        if (growth.size) next.size = growth.size
+        draft.cards[index] = next
+      }
+    })
+  }
+
   return {
     moveCard: (id, position, options) => {
       const beforeCards = get().cards
@@ -138,16 +166,9 @@ export function createCardLayoutActions(
 
     growCardForAttachmentPanels: (id, present, how = 'arrived') => {
       if (!present.length) return
-      writeBoardState((draft) => {
-        const index = readDraftArray(draft.cards).findIndex((candidate) => candidate.id === id)
-        const card = draft.cards[index]
-        if (!card || card.kind !== 'note') return
-        const growth = attachmentPanelGrowth(card, present, how)
-        if (!growth) return
-        const next = withCardEnvelope(card, growth.meta)
-        if (growth.size) next.size = growth.size
-        draft.cards[index] = next
-      }, { deferPackagedCapture: how === 'already-there' })
+      panelReports.push({ boardId: get().currentIdeaId, id, present, how })
+      if (how === 'arrived') writePanelReports()
+      else if (panelReports.length === 1) queueMicrotask(writePanelReports)
     },
 
     adoptRenderedCardSizes: (sizes) => {
