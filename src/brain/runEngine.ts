@@ -803,7 +803,7 @@ async function runCardWithAccess(
         initialIdeaId,
         {
           ...(planChanged ? { cleanupEmptyResult: createdResultCard } : {}),
-          keptText: interruptedText(err, streamedFinalText),
+          keptText: interruptedText(err),
           ...(recordedToolSteps.length > 0 ? { appendToolSteps: recordedToolSteps } : {}),
           ...(vendorDeclaredFailed && settledJobId
             ? { clearResearchJob: { cardId: askAiCardId, expectedJobId: settledJobId } }
@@ -1388,7 +1388,7 @@ async function createGroupDigestVersion(
     }
     try {
       await useGraph.getState().failRun(begun.runId, plainError(err), opts.ideaId, {
-        keptText: interruptedText(err, streamedFinalText),
+        keptText: interruptedText(err),
       })
     } catch {
     }

@@ -15,7 +15,7 @@ import * as aiAccess from '../brain/aiAccess'
 import { CARD_COMPACTION_SYSTEM_PROMPT } from '../brain/cardContextCompaction'
 import { forgetCardNotesForTests, runFollowUp } from '../brain/followUpRunner'
 import { recordModelWindow, resetModelWindowsForTests } from '../brain/modelWindows'
-import { AiError } from '../brain/openRouter'
+import { AiError, InterruptedAnswerError } from '../brain/openRouter'
 import { researchJobOf } from '../brain/researchJobMeta'
 import { restartHold } from '../shared/unsentWork'
 import { projectBoardAt } from './timeline'
@@ -12188,7 +12188,7 @@ describe('installed Profile store wiring', () => {
       options.onChunk('Half an ')
       await new Promise<void>((resolve) => { breakOff = resolve; started() })
       options.onChunk('answer')
-      throw new AiError(reason)
+      throw keepsText ? new InterruptedAnswerError('answer-cut-off', 'Half an answer') : new AiError(reason)
     } })
     await streaming
     await useGraph.getState().loadIdea(away.id)

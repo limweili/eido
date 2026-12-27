@@ -661,7 +661,6 @@ async function executeRoom(
     const editMessage = (edit: (m: RoomMessage) => RoomMessage) => update((v) => ({
       ...v, messages: inOrder(v.messages.map((m) => m.id === msgId ? edit(m) : m)),
     }))
-    let arrived = ''
     const patch = (changes: Partial<Omit<RoomMessage, 'role'>>) => editMessage((m) => ({ ...m, ...changes }))
     try {
       valid()
@@ -869,14 +868,8 @@ async function executeRoom(
           : turnState.settings.systemPrompt || (group
           ? 'You are participating in a focused multi-perspective debate. Be direct, concrete, and concise.'
           : 'Be concise, clear, and practical.'),
-        onAnswerRestart: () => {
-          arrived = ''
-          if (!signal.aborted) patch({ text: '' })
-        },
-        onChunk: (chunk) => {
-          arrived += chunk
-          if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk }))
-        },
+        onAnswerRestart: () => { if (!signal.aborted) patch({ text: '' }) },
+        onChunk: (chunk) => { if (!native && !addressed && !signal.aborted) editMessage((m) => ({ ...m, text: m.text + chunk })) },
       })
       if (!isOriginIdeaActive(origin)) return 'plan-changed'
       const sourceContext = createSourceContextSnapshot(board, [
@@ -941,7 +934,7 @@ async function executeRoom(
         options.onSetup?.(provider, key)
       }
       const message = error instanceof InlineContextError ? error.message : words[key as keyof typeof words] ?? key
-      const text = interruptedText(error, arrived)
+      const text = interruptedText(error)
       patch({ streaming: false, ...(text ? { text, error: `${words.incompleteText} ${message}` } : { error: message }) })
       return 'failed'
     } finally {

@@ -55,11 +55,10 @@ export function shownFailureText(
 
 export function incompleteFailureText(
   key: string | undefined,
-  { withheld = false, newestFailure }: Readonly<{ withheld?: boolean; newestFailure?: { key?: string } }> = {},
+  newestFailure?: { key?: string },
 ): string {
   return [
     words.incompleteText,
-    withheld && words.incompleteTextWithheld,
     newestFailure && words.newestRunFailedToo,
     runFailureText(newestFailure ? newestFailure.key : key),
   ].filter(Boolean).join(' ')

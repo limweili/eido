@@ -396,22 +396,14 @@ describe('Plain Result composition', () => {
       const expected = `${words.incompleteText} ${words.errAnswerCutOff}`
       expect(show([wholeVersion, cutOffVersion], cutOffVersion.id)).toBe(expected)
       cleanup()
-      expect(show([cutOffVersion], cutOffVersion.id))
-        .toBe(`${words.incompleteText} ${words.incompleteTextWithheld} ${words.errAnswerCutOff}`)
-    })
-
-    it('stops saying that connected cards do not get it once the user keeps it', () => {
-      show([cutOffVersion], cutOffVersion.id)
-      fireEvent.click(screen.getByRole('button', { name: words.keepThis }))
-      expect(useGraph.getState().outputs[0]!.versions[0]!.accepted).toBe(true)
-      expect(document.querySelector('.e-callout')).toHaveTextContent(`${words.incompleteText} ${words.errAnswerCutOff}`)
+      expect(show([cutOffVersion], cutOffVersion.id)).toBe(expected)
     })
 
     it.each(['errKeyRefused', 'errOutOfCredit', 'errRateLimited', 'errNoConnection'] as const)(
       'gives the reason of the newest run, %s, under an older cut-off version', (errorMessage) => {
         const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: 'gone', errorMessage }
         const text = show([cutOffVersion], cutOffVersion.id, [cutOffRun, newest])
-        expect(text).toBe(`${words.incompleteText} ${words.incompleteTextWithheld} ${words.newestRunFailedToo} ${words[errorMessage]}`)
+        expect(text).toBe(`${words.incompleteText} ${words.newestRunFailedToo} ${words[errorMessage]}`)
         expect(text).not.toContain(words.errAnswerCutOff)
       },
     )

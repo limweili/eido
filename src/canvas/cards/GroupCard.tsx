@@ -530,10 +530,9 @@ export function GroupCard({ id, selected, data }: NodeProps) {
   const failedVersion = versions.find((version) => version.fromRunId === latestRun?.id)
   const refused = launch.kind === 'refused' && launch.baselineRunId === (latestRun?.id ?? null)
   const failureText = view.kind !== 'failed' ? ''
-    : isCutOffVersion(chosen) ? incompleteFailureText(chosenRun?.errorMessage, {
-      ...(refused || (latestRun?.status === 'failed' && latestRun.id !== chosen?.fromRunId)
-        ? { newestFailure: { key: view.errorMessage } } : {}),
-    })
+    : isCutOffVersion(chosen) ? incompleteFailureText(chosenRun?.errorMessage,
+      refused || (latestRun?.status === 'failed' && latestRun.id !== chosen?.fromRunId)
+        ? { key: view.errorMessage } : undefined)
       : shownFailureText(view.errorMessage, hasChosenText ? 'earlier' : 'nothing', failedVersion)
   const runningCompression = view.kind === 'running'
   const showPreviewStage = view.kind !== 'none' && view.kind !== 'empty'

@@ -1,6 +1,6 @@
 import { useGraph } from '../graph/store'
 import { ensureCompactionSummaries } from './contextCompaction'
-import { AiError, ContextOverflowError, isInterruption } from './openRouter'
+import { AiError, ContextOverflowError, InterruptedAnswerError } from './openRouter'
 import type { CompletionStream } from './runEngine'
 import type { BoardAiSettings } from '../graph/types'
 
@@ -86,8 +86,8 @@ export function plainError(err: unknown): string {
   return (err instanceof AiError && (ERROR_WORDS[err.message] || httpErrorWord(err.message))) || 'errGeneric'
 }
 
-export function interruptedText(error: unknown, text: string): string | undefined {
-  return isInterruption(error) && text.trim() ? text : undefined
+export function interruptedText(error: unknown): string | undefined {
+  return error instanceof InterruptedAnswerError && error.text.trim() ? error.text : undefined
 }
 
 export async function compileUnderBudget<T>(

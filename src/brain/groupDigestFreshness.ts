@@ -2,7 +2,7 @@ import { cardAiSettingsForBoard } from './cardAiSettings'
 import {
   boardAiSettingsOf,
 } from '../graph/boardAiSettings'
-import { cardLabel, cardText, chosenVersion, isCutOffVersion, isWithheldVersion, membersOf } from '../graph/graphHelpers'
+import { cardLabel, cardText, chosenVersion, isCutOffVersion, membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
 import { unreadableCard } from '../graph/unreadable'
 import type { Mod, ModKind } from '../mods/model'
@@ -12,7 +12,7 @@ import { stableContentHash } from '../shared/stableHash'
 import { isSingleAnswer, readAskV3State } from './askMode'
 import { askInlineOutputText, chosenInlineAnswer, isSettledInlineAnswer, resolvedAskAnswerInfo } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
-import { incompleteOutputLine, leftOutLine, sendableAssets } from './leftOut'
+import { leftOutLine, sendableAssets } from './leftOut'
 
 export const DEFAULT_COMPRESSION_PROMPT =
   'Compact these cards into a short, useful version. Keep the useful distinctions, preserve constraints, and do not add new ideas.'
@@ -97,17 +97,17 @@ function memberCompressionText(board: SavedBoard, member: Card, treatmentWording
       parts.push('Type: Result')
       if (title) parts.push(`Title: ${title}`)
       const output = board.outputs.find((candidate) => candidate.resultCardId === member.id)
-      const versions = output?.versions.filter((version) => !isWithheldVersion(output, version))
-      if (versions?.length) {
+      if (output?.versions.length) {
         const chosen = chosenVersion(output)
         parts.push(
           'Output versions:\n' +
-            versions
+            output.versions
+              .filter((version) => version === chosen || version.accepted || !isCutOffVersion(version))
               .map((version) => versionText(version, version.id === chosen?.id))
               .join('\n\n'),
         )
       } else {
-        parts.push(`Text:\n${text || incompleteOutputLine(output) || '(no output yet)'}`)
+        parts.push(`Text:\n${text || '(no output yet)'}`)
       }
       break
     }

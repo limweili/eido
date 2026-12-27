@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useGraph } from '../graph/store'
-import { versionChosenBeforeRun } from '../graph/store/sharedState'
+import { versionChosenBeforeRun } from '../graph/store/runSettlement'
 import type { Card, Connection, RunRecord } from '../graph/types'
 import { words } from '../shared/words'
 import type { EidoExecutedTool } from './agenticRun'
@@ -15,7 +15,8 @@ import { runFollowUp } from './followUpRunner'
 import { groupMemberCompressionText, isGroupDigestCurrent } from './groupDigestFreshness'
 import { recordModelWindow, resetModelWindowsForTests } from './modelWindows'
 import {
-  AiError, bindCompletionAccess, ContextOverflowError, SILENCE_LIMIT_MS, streamCompletionWithAccess, type StreamOptions,
+  AiError, bindCompletionAccess, ContextOverflowError, InterruptedAnswerError, SILENCE_LIMIT_MS,
+  streamCompletionWithAccess, type StreamOptions,
 } from './openRouter'
 import { runCard, runGroupCompression, type CompletionStream } from './runEngine'
 import { plainError } from './runLifecycle'
@@ -409,7 +410,8 @@ describe('the chosen version after a run fails', () => {
   }
   const breaks = (reason: string, text = ''): CompletionStream => async (_instruction, options) => {
     if (text) options.onChunk(text)
-    throw new AiError(reason)
+    throw reason === 'answer-cut-off' || reason === 'connection-lost'
+      ? new InterruptedAnswerError(reason, text) : new AiError(reason)
   }
   const output = () => useGraph.getState().outputs[0]
   const chosenText = () => output().versions.find((version) => version.id === output().chosenVersionId)?.text
@@ -484,7 +486,7 @@ describe('the chosen version after a run fails', () => {
       useGraph.setState((state) => ({
         outputs: state.outputs.map((entry) => ({ ...entry, versions: entry.versions.slice(1) })),
       }))
-      throw new AiError('answer-cut-off')
+      throw new InterruptedAnswerError('answer-cut-off', 'Half')
     } })
     expect(chosenText()).toBe('Third')
   })
@@ -500,7 +502,7 @@ describe('the chosen version after a run fails', () => {
       const run = runCard('ask', { stream: async (_instruction, options) => {
         options.onChunk('Half')
         await new Promise<void>((resolve) => { fail = resolve; begin() })
-        throw new AiError('answer-cut-off')
+        throw new InterruptedAnswerError('answer-cut-off', 'Half')
       } })
       return { started, end: async () => { fail(); await run } }
     }
@@ -691,7 +693,7 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(groupMemberCompressionText(board, result)).not.toContain('Half an')
   })
 
-  it('says that a partial Result is left out, and sends it once the user keeps it', async () => {
+  it('sends a first partial Result with a mark, also inside a Group and after compaction', async () => {
     useGraph.setState({ cards: [card('ask')] })
     serve(response)
     await runCard('ask')
@@ -699,20 +701,10 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     useGraph.setState((state) => ({
       cards: [...state.cards, answerCard('next')], connections: [...state.connections, feed(output.resultCardId, 'next')],
     }))
-    const askNext = async () => {
-      const fetchMock = serve(() => reply([say('Fine', 'stop'), DONE]))
-      expect(await runInlineAnswer('next', 'Summarise it', model)).toBe('done')
-      return String((fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1].body)
-    }
-    const without = await askNext()
-    expect(without).toContain('(Left out: the AI stopped before it finished the text of this card')
-    expect(without).not.toContain('Half an')
-
-    useGraph.getState().setVersionAccepted(output.id, output.versions[0].id)
-    const kept = await askNext()
-    expect(kept).toContain('Half an')
-    expect(kept).toContain('(The text of this card is incomplete: the AI stopped before it finished.)')
-    expect(kept).not.toContain('(Left out')
+    const fetchMock = serve(() => reply([say('Fine', 'stop'), DONE]))
+    expect(await runInlineAnswer('next', 'Summarise it', model)).toBe('done')
+    const sent = String((fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1].body)
+    expect(sent).toContain('Half an\\n(The text of this card is incomplete: the AI stopped before it finished.)')
 
     const board = useGraph.getState().snapshot()
     const incomplete = '(The text of this card is incomplete: the AI stopped before it finished.)'
@@ -759,7 +751,7 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(after.hash).not.toBe(after.bare)
   })
 
-  it('shows a first partial Result, but no other card builds on it', async () => {
+  it('shows a first partial Result until a run finishes', async () => {
     useGraph.setState({ cards: [card('ask')] })
     serve(response, () => reply([say('Whole answer', 'stop'), DONE]))
     expect(await runCard('ask')).toMatchObject({ ok: false, reason: 'failed', message: word })
@@ -768,11 +760,8 @@ describe.each(cutOffs)('every kind of answer after %s', (_name, response) => {
     expect(output.chosenVersionId).toBe(output.versions[0].id)
     const board = useGraph.getState().snapshot()
     const result = board.cards.find((entry) => entry.id === output.resultCardId)!
-    expect(contextText(board, result)).toMatch(/^\(Left out: .*\)$/)
-    const seen = (outputs: typeof board.outputs) =>
-      createSourceContextSnapshot({ ...board, outputs }, [{ cardId: result.id }])?.sources[0].hash
-    expect(seen(board.outputs)).toBe(seen([]))
-    expect(groupMemberCompressionText(board, result)).not.toContain('Half an')
+    expect(contextText(board, result)).toBe('Half an\n(The text of this card is incomplete: the AI stopped before it finished.)')
+    expect(groupMemberCompressionText(board, result)).toContain('v1 (chosen, incomplete):\nHalf an')
 
     expect(await runCard('ask')).toMatchObject({ ok: true, status: 'done' })
     const later = useGraph.getState().snapshot()

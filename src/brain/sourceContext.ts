@@ -1,4 +1,4 @@
-import { cardById, cardLabel, isWithheldVersion, membersOf } from '../graph/graphHelpers'
+import { cardById, cardLabel, membersOf } from '../graph/graphHelpers'
 import type {
   Card,
   CardAsset,
@@ -226,7 +226,7 @@ function chosenResultPayload(board: SavedBoard, resultCardId: string): unknown {
   if (!output) return null
   const chosenId = output.chosenVersionId ?? output.versions[output.versions.length - 1]?.id
   const chosen = output.versions.find((version) => version.id === chosenId)
-  if (!chosen || isWithheldVersion(output, chosen)) return null
+  if (!chosen) return null
   const payload: Record<string, unknown> = {
     versionId: chosen.id,
     text: chosen.text,

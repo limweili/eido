@@ -4,7 +4,7 @@ import { useGraph } from '../graph/store'
 import { createAgentRunExecutionAdapter } from '../desktop/agentRunExecutionAdapter'
 import { planAgentRunAdmission, type AgentRunExecutionRequest } from './agentRunSession'
 import { createAgentRunExecutor, type AgentRunExecutor } from './agentRunExecutor'
-import { AiError } from './openRouter'
+import { AiError, InterruptedAnswerError } from './openRouter'
 import type { ConversationStream } from './conversationRunner'
 import { runCard, type CompletionStream } from './runEngine'
 const actor = Object.freeze({
@@ -119,11 +119,11 @@ describe('an answer that is cut off during an Agent Run', () => {
     options.onChunk('Whole')
     return 'Whole'
   }
-  const cutOff = (reason: string): CompletionStream => async (_instruction, options) => {
+  const cutOff = (reason: 'answer-cut-off' | 'connection-lost' | 'answer-silent'): CompletionStream => async (_instruction, options) => {
     options.onChunk('Half an ')
-    throw new AiError(reason)
+    throw new InterruptedAnswerError(reason, 'Half an ')
   }
-  const reasons = ['answer-cut-off', 'connection-lost', 'answer-silent']
+  const reasons = ['answer-cut-off', 'connection-lost', 'answer-silent'] as const
 
   it.each(reasons)('reports %s as a failed run, not as a changed Board, after earlier versions', async (reason) => {
     useGraph.setState({ cards: [card('target', 'askAi', 'Answer simply.')] })

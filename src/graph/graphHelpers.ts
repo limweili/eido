@@ -168,17 +168,10 @@ export function isCutOffVersion(version: OutputVersion | undefined): boolean {
   return Boolean(version?.provisional && version.provisionalReason === 'failed' && !version.transcript)
 }
 
-export function isWithheldVersion(output: Output | undefined, version: OutputVersion | undefined): boolean {
-  if (!output || !version || !isCutOffVersion(version) || version.accepted) return false
-  const chosenByUser = version.id === chosenVersion(output)?.id && !output.versions.every(isCutOffVersion)
-  return !chosenByUser
-}
-
-export function versionAfterFailure(output: Output, chosenBeforeId: string | undefined): OutputVersion | undefined {
-  const { versions } = output
+export function versionAfterFailure({ versions }: Output, chosenBeforeId: string | undefined): OutputVersion | undefined {
   const before = versions.find((version) => version.id === chosenBeforeId)
-  if (before && !isWithheldVersion({ ...output, chosenVersionId: before.id }, before)) return before
   const whole = versions.filter((version) => !isCutOffVersion(version))
+  if (before && (before.accepted || whole.length)) return before
   return whole[whole.length - 1] ?? versions[versions.length - 1]
 }
 

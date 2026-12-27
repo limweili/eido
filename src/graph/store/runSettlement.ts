@@ -19,7 +19,7 @@ import {
   type BoardCommitState,
 } from '../commitFunnel'
 import type { SettleRunOptions, RunTerminalStatus, SetGraph, GetGraph } from './types'
-import { pendingBackgroundVersionChunks, versionChosenBeforeRun } from './sharedState'
+import { pendingBackgroundVersionChunks } from './sharedState'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -29,10 +29,7 @@ import type { ProfileAuthority } from './profileAuthority'
 import { packagedProfilePersistence, requirePackagedIntentActorId } from './profileSession'
 import { BOARD_REPLACEMENT_DEFERRED_ERROR } from './profileTransitions'
 
-
-
-
-
+export const versionChosenBeforeRun = new Map<string, string>()
 
 export function createRunSettlement(
   set: SetGraph,

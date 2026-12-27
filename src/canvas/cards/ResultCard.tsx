@@ -15,7 +15,7 @@ import {
   runFollowUp,
   subscribeFollowUpActivity,
 } from '../../brain/followUpRunner'
-import { chosenVersion, isCutOffVersion, isWithheldVersion, textHasContent } from '../../graph/graphHelpers'
+import { chosenVersion, isCutOffVersion, textHasContent } from '../../graph/graphHelpers'
 import type { FollowUpInput, FollowUpMessage } from '../../graph/types'
 import { modelLabel } from '../../brain/models'
 import { followCardTextLink } from '../cardLinks'
@@ -246,16 +246,14 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     latestAskRun?.errorMessage, hasText ? 'earlier' : 'nothing', latestRunVersion,
   )
   const provisionalLabel = showsCutOffVersion && renderedRun?.errorMessage
-    ? incompleteFailureText(renderedRun.errorMessage, {
-      withheld: isWithheldVersion(output, renderedVersion),
-      ...(latestAskRun?.status === 'failed' && latestAskRun.id !== renderedVersion?.fromRunId
-        ? { newestFailure: { key: latestAskRun.errorMessage } } : {}),
-    })
+    ? incompleteFailureText(renderedRun.errorMessage,
+      latestAskRun?.status === 'failed' && latestAskRun.id !== renderedVersion?.fromRunId
+        ? { key: latestAskRun.errorMessage } : undefined)
     : provisionalReasonLabel(renderedVersion?.provisionalReason)
   const showProvisionalCallout = Boolean(
     renderedVersion?.provisional && !showFailedRunCallout && (showsCutOffVersion || versions.length <= 1),
   )
-  const showKeepAction = Boolean(renderedVersion && (versions.length > 1 || showsCutOffVersion))
+  const showKeepAction = Boolean(versions.length > 1 && renderedVersion)
   const showCancelAction = Boolean(resultRunning && askAiCardId)
   const showContextAction = Boolean(renderedRun)
   const footActionCount = 4 + Number(showKeepAction) + Number(showCancelAction) + Number(showContextAction)

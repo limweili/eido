@@ -75,7 +75,6 @@ import {
   sessionModOrigins,
   stagedModOrigins,
   shared,
-  versionChosenBeforeRun,
 } from './store/sharedState'
 import {
   loadSettings,
@@ -132,7 +131,7 @@ import {
   currentPersistenceKind,
 } from './store/profileSession'
 import { cloneAiAccessPhases, createRunActions, type RunActions } from './store/runs'
-import { createRunSettlement } from './store/runSettlement'
+import { createRunSettlement, versionChosenBeforeRun } from './store/runSettlement'
 import { createSaveRecoveryActions, type SaveRecoveryActions } from './store/saveRecovery'
 import { createSelectionActions, type SelectionActions } from './store/selection'
 import { createSettingsActions, type SettingsActions } from './store/settings'

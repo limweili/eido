@@ -117,10 +117,12 @@ export type AccessControlledStreamOptions = StreamOptions & Readonly<{
 
 export class AiError extends Error {}
 
-const INTERRUPTIONS: ReadonlySet<string> = new Set(['answer-cut-off', 'connection-lost', 'answer-silent'])
-
-export function isInterruption(error: unknown): boolean {
-  return error instanceof AiError && INTERRUPTIONS.has(error.message)
+export class InterruptedAnswerError extends AiError {
+  readonly text: string
+  constructor(reason: 'answer-cut-off' | 'connection-lost' | 'answer-silent', text: string) {
+    super(reason)
+    this.text = text
+  }
 }
 
 export function streamCompletionWithAccess(
@@ -332,14 +334,14 @@ function httpFailure(status: number, detail: string): AiError {
 
 type StreamEvent = { choices?: Array<Record<string, unknown>>; usage?: unknown; error?: unknown }
 
-function streamFailure(event: StreamEvent, started: boolean): AiError | null {
+function streamFailure(event: StreamEvent, text: string): AiError | null {
   const choice = event.choices?.[0]
   const error = event.error ?? choice?.error
   if (!error && choice?.finish_reason !== 'error') return null
   const code = Number((error as { code?: unknown } | undefined)?.code)
-  return !started && code >= 400
+  return !text && code >= 400
     ? httpFailure(code, JSON.stringify({ error }).slice(0, 2_000))
-    : new AiError('answer-cut-off')
+    : new InterruptedAnswerError('answer-cut-off', text)
 }
 
 type StreamedTurn = {
@@ -417,7 +419,8 @@ async function readOneRequest(
   } catch {
     const reason = silence.isSilent() ? 'answer-silent' : 'unreachable'
     wireRecordFailure(ENDPOINT, 0, reason)
-    throw new AiError(options.signal?.aborted ? 'canceled' : reason)
+    if (options.signal?.aborted) throw new AiError('canceled')
+    throw reason === 'unreachable' ? new AiError(reason) : new InterruptedAnswerError(reason, '')
   }
 
   if (!res.ok || !res.body) {
@@ -483,7 +486,7 @@ async function readOneRequest(
     }
     try {
       const json = JSON.parse(data) as StreamEvent
-      const broken = streamFailure(json, full !== '')
+      const broken = streamFailure(json, full)
       if (broken) {
         if (!ended || open) failure = broken
         return
@@ -537,7 +540,7 @@ async function readOneRequest(
     } catch (error) {
       if (options.signal?.aborted) throw error
       if (ended && !open) break
-      return stopFor(new AiError(silence.isSilent() ? 'answer-silent' : 'connection-lost'))
+      return stopFor(new InterruptedAnswerError(silence.isSilent() ? 'answer-silent' : 'connection-lost', full))
     }
     buffer += part.done ? decoder.decode() : decoder.decode(part.value, { stream: true })
     const lines = buffer.split('\n')
@@ -551,7 +554,7 @@ async function readOneRequest(
 
   if (!ended && !full && bareBody) readEvent(bareBody, true)
   if (failure) return stopFor(failure)
-  if (!ended) return stopFor(new AiError('answer-cut-off'))
+  if (!ended) return stopFor(new InterruptedAnswerError('answer-cut-off', full))
 
   serverToolReader?.flush()
   return {
@@ -719,7 +722,7 @@ async function streamCompletion(
       summary = written.text.trim()
     } catch (err) {
       if (options.signal?.aborted) throw err
-      summaryInterrupted = isInterruption(err)
+      summaryInterrupted = err instanceof InterruptedAnswerError
       return 'failed'
     }
     if (!summary) return 'failed'
