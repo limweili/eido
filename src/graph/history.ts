@@ -133,7 +133,7 @@ function structural(card: Card): CardStructuralState {
   }
 }
 
-function sameStructural(a: CardStructuralState, b: CardStructuralState) {
+export function sameStructural(a: CardStructuralState, b: CardStructuralState) {
   return samePosition(a.position, b.position) && sameSize(a.size, b.size) && a.groupId === b.groupId
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyRingPatches, captureCommitPatches, type BoardCommitState, type PatchUndoEntry } from '../commitFunnel'
+import { groupMembersReorderedAction, type HistoryEntry } from '../history'
 import type { Card, Connection, Output } from '../types'
 import { rebaseUndoStackForAuthoritativeUpdate } from './undoRebase'
 
@@ -139,6 +140,27 @@ describe('moving undo steps onto a Board that an agent changed', () => {
 
     expect(rebaseUndoStackForAuthoritativeUpdate([entry], 'undo', next, agent)).toHaveLength(1)
     expect(rebaseUndoStackForAuthoritativeUpdate([entry, broken], 'undo', next, agent)).toEqual([])
+  })
+
+  it('keeps a new order of Group members only while that order can still be undone', () => {
+    const member = (id: string): Card => ({ ...cardOf(id), groupId: 'group' })
+    const groupOf = (...ids: string[]) => boardOf({
+      cards: [{ ...cardOf('group'), kind: 'group' }, ...ids.map(member)],
+    })
+    const entry: HistoryEntry = {
+      id: 'reorder',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      scope: 'structural',
+      action: groupMembersReorderedAction('group', ['a', 'b'], ['b', 'a'])!,
+    }
+    const reordered = groupOf('b', 'x', 'a')
+    const rebasedOnto = (board: BoardCommitState) => (
+      rebaseUndoStackForAuthoritativeUpdate([entry], 'undo', reordered, board, reordered, reordered)
+    )
+
+    expect(rebasedOnto(groupOf('b', 'c', 'a'))).toEqual([entry])
+    expect(rebasedOnto(groupOf('a', 'b'))).toEqual([])
+    expect(rebasedOnto(groupOf('b'))).toEqual([])
   })
 
   it('does not copy every Card for a step that replaces the whole list', () => {

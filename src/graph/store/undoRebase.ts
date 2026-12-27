@@ -6,7 +6,7 @@ import {
   type BoardCommitState,
   type UndoEntry,
 } from '../commitFunnel'
-import { applyHistoryAction, type CardStructuralPatch, type HistoryEntry } from '../history'
+import { applyHistoryAction, sameStructural, type CardStructuralPatch, type HistoryEntry } from '../history'
 
 const PATCH_IDENTITY_COLLECTIONS = new Set([
   'cards',
@@ -105,8 +105,7 @@ function rebasePatch(
   if (!located || !sameContent(value, located.value)) return null
   const inAuthorityBefore = locatePath(path, before, authority.before)
   const inAuthorityAfter = locatePath(path, before, authority.after)
-  if (Boolean(inAuthorityBefore) !== Boolean(inAuthorityAfter)
-    || !sameContent(inAuthorityBefore?.value, inAuthorityAfter?.value)) return null
+  if (!sameContent(inAuthorityBefore?.value, inAuthorityAfter?.value)) return null
   return { ...patch, path: [...located.path] }
 }
 
@@ -204,6 +203,12 @@ function cardClosureChangedByAuthority(
     || stableStringify(outputs(before)) !== stableStringify(outputs(after))
 }
 
+function groupMemberIds(board: BoardCommitState, groupId: string): string[] {
+  return board.cards
+    .filter((card) => card.groupId === groupId && card.kind !== 'group')
+    .map((card) => card.id)
+}
+
 function semanticHistoryOverlapsAuthority(
   entry: HistoryEntry,
   before: BoardCommitState,
@@ -239,17 +244,31 @@ function semanticHistoryOverlapsAuthority(
     })
     return stableStringify(meaning(beforeConnection)) !== stableStringify(meaning(afterConnection))
   }
-  const memberOrder = (state: BoardCommitState) => state.cards
-    .filter((card) => card.groupId === action.groupId && card.kind !== 'group')
-    .map((card) => card.id)
-  return stableStringify(memberOrder(before)) !== stableStringify(memberOrder(after))
+  return stableStringify(groupMemberIds(before, action.groupId))
+    !== stableStringify(groupMemberIds(after, action.groupId))
     || Boolean(recordById(before.cards, action.groupId)) !== Boolean(recordById(after.cards, action.groupId))
 }
 
-function movesMissingCard({ action }: HistoryEntry, board: BoardCommitState): boolean {
+function stepLayoutChanged(
+  { action }: HistoryEntry,
+  from: BoardCommitState,
+  to: BoardCommitState,
+): boolean {
+  if (action.type === 'groupMembersReordered') {
+    const fromMembers = groupMemberIds(from, action.groupId)
+    const toMembers = groupMemberIds(to, action.groupId)
+    const shared = fromMembers.filter((id) => toMembers.includes(id))
+    return shared.length < 2
+      || shared.join() !== toMembers.filter((id) => fromMembers.includes(id)).join()
+  }
   if (action.type !== 'cardsUpdated') return false
-  const cardIds = new Set(board.cards.map((card) => card.id))
-  return action.patches.some((patch) => !cardIds.has(patch.id))
+  const fromCards = new Map(from.cards.map((card) => [card.id, card]))
+  const toCards = new Map(to.cards.map((card) => [card.id, card]))
+  return action.patches.some(({ id }) => {
+    const fromCard = fromCards.get(id)
+    const toCard = toCards.get(id)
+    return !fromCard || !toCard || !sameStructural(fromCard, toCard)
+  })
 }
 
 export function rebaseUndoStackForAuthoritativeUpdate(
@@ -277,7 +296,7 @@ export function rebaseUndoStackForAuthoritativeUpdate(
   ): { entry: UndoEntry; next: BoardCommitState } | null => {
     if (!isPatchUndoEntry(entry)) {
       if (semanticHistoryOverlapsAuthority(entry, authority.before, authority.after)
-        || movesMissingCard(entry, to)) return null
+        || stepLayoutChanged(entry, from, to)) return null
       const next = replayEntry(entry, direction, to)
       return next && { entry, next }
     }
