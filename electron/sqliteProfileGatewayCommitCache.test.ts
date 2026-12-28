@@ -124,6 +124,26 @@ describe('Gateway edits on one open Profile', () => {
   })
 
   it.each([
+    ['damaged', '"', 'corrupt-or-recovery-required'],
+    ['good', undefined, 'invalid'],
+  ])('reads a %s file again before it blames a command whose plan fails', async (_name, damage, code) => {
+    const { open, databasePath } = profile()
+    const { store, database } = open()
+    expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
+    if (damage) writeOutsideSqlite(database(), databasePath, damage)
+    const plan = planner.planProfileAgentCommandBatch
+    const second = create(8, 'second')
+    vi.spyOn(planner, 'planProfileAgentCommandBatch').mockImplementation((document, request, ...rest) => {
+      if ((request as ProfileAgentCommandRequest).idempotencyKey === second.idempotencyKey) throw new Error('Synthetic plan failure')
+      return plan(document, request, ...rest)
+    })
+
+    expect(await store.applyAgentCommandBatch(second, 'cli')).toMatchObject({ ok: false, code })
+    expect(database().prepare('SELECT current_revision FROM profile_meta').get())
+      .toEqual({ current_revision: 8 })
+  })
+
+  it.each([
     ['another Card', create(8, 'second')],
     ['the changed Card', deleteCard(8, 'card-note')],
   ])('accepts an edit of %s at once when valid text changed outside SQLite', async (name, request) => {
