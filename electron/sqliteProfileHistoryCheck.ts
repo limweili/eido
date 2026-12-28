@@ -468,7 +468,14 @@ ORDER BY revision
   const claimedIdempotencyKeys = new Set<string>()
   const agentModStampProvenanceClaims: AgentModStampProvenanceClaim[] = []
   const opaqueTransitionRevisionsByRecordId = new Map<string, number[]>()
+  const unprovenReinsertionRevisions = new Map<string, number>()
+  const proveReinsertion = (recordId: string, revision: number): void => {
+    if (unprovenReinsertionRevisions.get(recordId) === revision) {
+      unprovenReinsertionRevisions.delete(recordId)
+    }
+  }
   const rememberOpaqueTransition = (recordId: string, revision: number): void => {
+    proveReinsertion(recordId, revision)
     const revisions = opaqueTransitionRevisionsByRecordId.get(recordId) ?? []
     revisions.push(revision)
     opaqueTransitionRevisionsByRecordId.set(recordId, revisions)
@@ -565,6 +572,11 @@ ORDER BY revision
           if (!recordWasDeletedAfter(recordId, revision)) {
             throw new ProfileRevisionCorruptionError('SQLite Profile lifecycle record evidence is invalid')
           }
+          insertionHasMissingRecords = true
+          continue
+        }
+        if (record.createdRevision > revision && recordWasDeletedAfter(recordId, revision)) {
+          unprovenReinsertionRevisions.set(recordId, record.createdRevision)
           insertionHasMissingRecords = true
           continue
         }
@@ -687,6 +699,7 @@ ORDER BY revision
           ].sort()) !== changedJson)) {
         throw new ProfileRevisionCorruptionError('SQLite Profile GUI changed-record evidence is invalid')
       }
+      for (const recordId of durableInsertedRecordIds) proveReinsertion(recordId, revision)
       for (const eventId of appendedIds) {
         const event = recordsById.get(eventId)
         if (claimedIntentEventIds.has(eventId)
@@ -951,6 +964,9 @@ ORDER BY revision
       claimedIntentEventIds.add(eventId)
     }
     previousRevision = revision
+  }
+  if (unprovenReinsertionRevisions.size > 0) {
+    throw new ProfileRevisionCorruptionError('SQLite Profile lifecycle record evidence is invalid')
   }
   validateAgentModStampProvenanceClaims({
     claims: agentModStampProvenanceClaims,
