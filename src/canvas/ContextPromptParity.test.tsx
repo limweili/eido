@@ -975,7 +975,8 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
         }
       }
       for (const name of PRIVATE_ASSET_NAMES) {
-        expect(call.assetNames, `${owner} receiving ${name}`).not.toContain(name)
+        expect(call.assetNames.filter((asset) => asset === name), `${owner} receiving ${name}`)
+          .toHaveLength(owner === 'seat-a' ? 1 : 0)
       }
       for (const marker of forbiddenEverywhere) {
         expect(call.instruction, `${owner} reading ${marker}`).not.toContain(marker)

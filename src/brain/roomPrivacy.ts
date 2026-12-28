@@ -1,6 +1,7 @@
 import { gatherContext } from '../graph/contextQuery'
 import { membersOf, resultCardFor } from '../graph/graphHelpers'
 import type { Card, Connection, SavedBoard } from '../graph/types'
+import { unreadableCard } from '../graph/unreadable'
 import type { DebateParticipant } from './askMode'
 import { resolvedAskAnswerInfo } from './askOutput'
 import { buildGroupDigestInstruction } from './groupDigestFreshness'
@@ -186,10 +187,12 @@ export function debateHeldBackCards(
   const heldBack = new Map<string, Card[]>()
   if (!note) return heldBack
   for (const holder of [note, ...privateNotes]) {
-    const members = holder.kind === 'group' ? membersOf(board, holder.id) : []
-    const ids = new Set(members.map((member) => member.id))
-    for (const source of [holder, ...members.filter((member) => !hiddenIds.has(member.id))]) {
+    const grouped = holder.kind === 'group'
+    const ids = new Set(grouped ? membersOf(board, holder.id).map((member) => member.id) : [])
+    const inside = grouped ? board.cards.filter((card) => card.groupId === holder.id && !hiddenIds.has(card.id)) : []
+    for (const source of [holder, ...inside]) {
       if (source.kind === 'askAi') {
+        if (source !== holder && unreadableCard(source)) continue
         const reply = resolvedAskAnswerInfo(board, source)?.source === 'result' && resultCardFor(board, source.id)
         if (reply) ids.add(reply.id)
       } else if (source.kind !== 'result' && (source === holder || holder === note)) {

@@ -94,6 +94,30 @@ describe('debateHeldBackCards', () => {
     expect(held(left, [feed('left'), feed('pack', 'left')])).toEqual([])
   })
 
+  it('names what feeds a Group or title inside the AI\'s own Group', () => {
+    const crew = { ...left, id: 'wire:w-pack-ask', noteId: 'pack' }
+    for (const kind of ['group', 'title'] as const) {
+      const board = {
+        cards: [card('ask', { kind: 'askAi' }), card('right'), pack, inPack('inner', { kind })],
+        connections: [feed('pack'), feed('right'), feed('right', 'inner')],
+        outputs,
+      }
+      expect(debateHeldBackCards(crew, board, [crew, right]).get('pack')?.map((item) => item.id)).toEqual(['right'])
+    }
+  })
+
+  it('does not name the answer of a damaged question inside a Group, which would never be sent there', () => {
+    const crew = { ...left, id: 'wire:w-pack-ask', noteId: 'pack' }
+    const theirs = { ...left, id: 'wire:w-answer-ask', noteId: 'answer' }
+    const held = (meta: Card['meta']) => debateHeldBackCards(crew, {
+      cards: [card('ask', { kind: 'askAi' }), pack, inPack('question', { kind: 'askAi', meta }), card('answer', { kind: 'result' })],
+      connections: [feed('pack'), feed('answer'), feed('question', 'answer')],
+      outputs,
+    }, [crew, theirs]).get('pack')?.map((item) => item.id)
+    expect(held(undefined)).toEqual(['answer'])
+    expect(held({ unreadable: { reason: 'damaged', records: [] } })).toBeUndefined()
+  })
+
   it('does not look at what feeds a Card this AI does not get, or a Result Card', () => {
     const crew = { ...left, id: 'wire:w-pack-ask', noteId: 'pack' }
     const third = { ...left, id: 'wire:w-third-ask', noteId: 'third' }

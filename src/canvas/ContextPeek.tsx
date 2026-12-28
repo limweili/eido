@@ -35,7 +35,7 @@ import {
   debateSpeakerSeat,
 } from '../brain/askV3Prompt'
 import { useOpenRouterCatalog } from '../brain/openRouterCatalog'
-import { cardLabel, membersOf } from '../graph/graphHelpers'
+import { cardLabel } from '../graph/graphHelpers'
 import { useGraph } from '../graph/store'
 import type {
   Card,
@@ -626,7 +626,7 @@ function buildPrivateNoteTree(
     else incomingByTarget.set(conn.to.cardId, [conn])
   }
   const visited = new Set<string>([seat.id])
-  const entrances = [seat, ...(seat.kind === 'group' ? membersOf({ cards }, seat.id) : [])]
+  const entrances = [seat, ...(seat.kind === 'group' ? cards.filter((card) => card.groupId === seat.id) : [])]
   const out: ContextChildItem[] = []
   const stack: Array<{ conns: readonly Connection[]; index: number; target: ContextChildItem[] }> = [
     { conns: entrances.flatMap((card) => incomingByTarget.get(card.id) ?? []), index: 0, target: out },
