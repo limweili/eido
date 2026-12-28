@@ -266,6 +266,9 @@ it('undoes a move on the same Card after an agent deleted an earlier Card', asyn
   await agentDeletes('note')
 
   store().undo()
+  expect(cardIds()).toEqual(['ask', 'note', 'other-ask', 'other-note'])
+  expect(cardById('other-note')?.position).toEqual({ x: 3300, y: 500 })
+  store().undo()
 
   expect(cardById('other-note')?.position).toEqual({ x: 2700, y: 0 })
   await expectBoardToReachDisk()
@@ -338,12 +341,19 @@ it('removes the same Connection on a second Undo after an agent changed the list
     connections: [...connections.slice(1), link('agent-last', 'other-note', 'ask')],
   }))
 
+  const steps = [[mine, 'agent-last'], ['agent-first', mine], ['agent-first'], []]
+  expect(connectionIds()).toEqual(steps[0])
+  for (const ids of steps.slice(1)) {
+    store().undo()
+    expect(connectionIds()).toEqual(ids)
+  }
+  for (const ids of steps.slice(0, -1).reverse()) {
+    store().redo()
+    expect(connectionIds()).toEqual(ids)
+  }
   store().undo()
-  expect(connectionIds()).toEqual(['agent-last'])
-  store().redo()
-  expect(connectionIds()).toEqual([mine, 'agent-last'])
   store().undo()
-  expect(connectionIds()).toEqual(['agent-last'])
+  expect(connectionIds()).toEqual(['agent-first'])
   await expectBoardToReachDisk()
 })
 
@@ -354,9 +364,14 @@ it('undoes and redoes a drag after an agent changed another Card', async () => {
   }))
 
   store().undo()
+  expect(cardById('note')?.position).toEqual({ x: 900, y: 3000 })
+  expect(cardById('other-note')?.position).toEqual({ x: 2700, y: 0 })
+  store().undo()
   expect(cardById('note')?.position).toEqual({ x: 900, y: 0 })
   store().redo()
   expect(cardById('note')?.position).toEqual({ x: 900, y: 3000 })
+  store().redo()
+  expect(cardById('other-note')?.position).toEqual({ x: 8000, y: 0 })
   await expectBoardToReachDisk()
 })
 
@@ -366,6 +381,7 @@ it('keeps a dragged Card in the Group the user added it to after an agent moved 
   store().addCardToGroup('note', 'group')
   const grouped = layoutOf('note')
   expect(grouped).toMatchObject({ position: { x: 900, y: 3000 }, groupId: 'group' })
+  const groupLayout = layoutOf('group')
   await agentEdits(({ cards }) => ({
     cards: cards.map((card) => card.id === 'group'
       ? { ...card, position: { x: 4000, y: 2500 }, size: { width: 6000, height: 6000 } }
@@ -374,15 +390,16 @@ it('keeps a dragged Card in the Group the user added it to after an agent moved 
 
   store().undo()
   expect(layoutOf('note')).toEqual(grouped)
+  expect(layoutOf('group')).toEqual(groupLayout)
   store().redo()
   expect(layoutOf('note')).toEqual(grouped)
   await expectBoardToReachDisk()
 })
 
 it.each<[string, Partial<Card>]>([
-  ['put it in a Group', { groupId: 'group' }],
-  ['resized it', { size: { width: 700, height: 500 } }],
-])('keeps the layout an agent gave a dragged Card when the agent %s', async (_change, layout) => {
+  ['put the Card in a Group', { groupId: 'group' }],
+  ['resized the Card', { size: { width: 700, height: 500 } }],
+])('undoes a drag after the agent step that %s', async (_change, layout) => {
   drag({ id: 'note', position: { x: 900, y: 3000 } })
   await agentEdits(({ cards }) => ({
     cards: [...cards.map((card) => card.id === 'note' ? { ...card, ...layout } : card), group],
@@ -391,13 +408,16 @@ it.each<[string, Partial<Card>]>([
   expect(fromAgent).toMatchObject({ position: { x: 900, y: 3000 }, ...layout })
 
   store().undo()
-  expect(layoutOf('note')).toEqual(fromAgent)
+  expect(layoutOf('note')).toEqual({ position: { x: 900, y: 3000 }, size: undefined, groupId: undefined })
+  store().undo()
+  expect(layoutOf('note')).toEqual({ position: { x: 900, y: 0 }, size: undefined, groupId: undefined })
+  store().redo()
   store().redo()
   expect(layoutOf('note')).toEqual(fromAgent)
   await expectBoardToReachDisk()
 })
 
-it('does not jump over a later move that can no longer be undone', async () => {
+it('undoes the agent step before a later move of the user', async () => {
   drag({ id: 'note', position: { x: 900, y: 3000 } })
   store().moveCards([
     { id: 'note', position: { x: 910, y: 3000 } },
@@ -408,8 +428,12 @@ it('does not jump over a later move that can no longer be undone', async () => {
   }))
 
   store().undo()
-
   expect(cardById('note')?.position).toEqual({ x: 910, y: 3000 })
+  expect(cardById('other-note')?.position).toEqual({ x: 2710, y: 0 })
+  store().undo()
+
+  expect(cardById('note')?.position).toEqual({ x: 900, y: 3000 })
+  expect(cardById('other-note')?.position).toEqual({ x: 2700, y: 0 })
   await expectBoardToReachDisk()
 })
 

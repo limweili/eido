@@ -258,6 +258,24 @@ it('undoes a delete as usual when there is room', () => {
   expect(assetIds('picture')).toEqual(['mine'])
 })
 
+it.each([[800_000, 'full'], [0, undefined]] as const)('checks the room before an undo of an agent delete, with %i bytes elsewhere', (size, notice) => {
+  openProfile({ open: board([card('picture', file('mine', 200_000))]), other: board([card('far', file('old', size))]) })
+  const state = (saved: SavedBoard) => ({
+    intentActorId: 'actor-1', idea: open, board: saved, ideas: [open, other], userModTemplates: [], modOrigins: {},
+  })
+  const transition = { previous: state(store().snapshot()), next: state({ ...store().snapshot(), cards: [] }) }
+  expect(store().applyAuthoritativeProfileUpdate({
+    previousRevision: 1, revision: 2, ...transition, authoritativeTransition: transition,
+  })).toEqual({ status: 'applied', revision: 2 })
+  expect(store().cards).toEqual([])
+
+  store().undo()
+
+  expect(assetIds('picture')).toEqual(notice ? [] : ['mine'])
+  expect(store().profileRoomNotice?.kind).toBe(notice)
+  expect([store().undoStack.length, store().redoStack.length]).toEqual(notice ? [1, 0] : [0, 1])
+})
+
 const answeredBoard = (picture: Card): SavedBoard => ({
   ...board([{ ...card('ask'), kind: 'askAi' }, { ...card('result'), kind: 'result' }, picture]),
   connections: [{ id: 'c1', from: { cardId: picture.id }, to: { cardId: 'ask' }, role: 'feeds', strength: 'strong', polarity: 'helps' }],

@@ -16,7 +16,9 @@ import type { Card, Highlight, IntentLogEventDraft } from '../types'
 import {
   UNDO_RING_LIMIT,
   applyRingPatches,
+  isAgentUndoEntry,
   isPatchUndoEntry,
+  type AgentUndoEntry,
   type BoardCommitState,
   type PatchUndoEntry,
 } from '../commitFunnel'
@@ -34,7 +36,9 @@ import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import type { ProfileRoomChecks } from './profileRoom'
 import { stageKnownOriginsIntroducedBetween } from './profileSession'
+import { replayAgentEntry } from './agentSteps'
 import { replayStepOnLiveBoard, withoutMissingGroups } from './stepReplay'
+import { olderStepsAfterReplay } from './undoRebase'
 
 export type UndoActions = {
   undo: () => void
@@ -200,11 +204,40 @@ export function createUndoActions(
     persist()
   }
 
+  const replayAgentStep = (recorded: AgentUndoEntry, direction: 'undo' | 'redo') => {
+    const base = boardCommitState()
+    const { next, expected, entry } = replayAgentEntry(base, recorded, direction)
+    if (!admitUndo(boardFilesRoomUsed(next) - boardFilesRoomUsed(base))) return
+    const [from, to] = direction === 'undo'
+      ? ['undoStack', 'redoStack'] as const
+      : ['redoStack', 'undoStack'] as const
+    const older = olderStepsAfterReplay(get()[from].slice(0, -1), direction, expected, next)
+    if (!entry) {
+      set({ [from]: older })
+      return
+    }
+    stageKnownOriginsIntroducedBetween(base.cards, next.cards)
+    const emission = boardChangeFor(direction, base, next, [], { label: entry.label })
+    set((s) => ({
+      ...next,
+      ...boardChangePatch(s, emission),
+      [from]: older,
+      [to]: [...s[to], entry].slice(-UNDO_RING_LIMIT),
+      ...selectionAfterReplay(s, next),
+      connectionEditorId: null,
+    }))
+    persist()
+  }
+
   return {
     undo: () => {
       if (!profileMutationAdmitted()) return
       const entry = get().undoStack[get().undoStack.length - 1]
       if (!entry) return
+      if (isAgentUndoEntry(entry)) {
+        replayAgentStep(entry, 'undo')
+        return
+      }
       if (isPatchUndoEntry(entry)) {
         replayRingEntry(entry, 'undo', [])
         return
@@ -239,6 +272,10 @@ export function createUndoActions(
       if (!profileMutationAdmitted()) return
       const entry = get().redoStack[get().redoStack.length - 1]
       if (!entry) return
+      if (isAgentUndoEntry(entry)) {
+        replayAgentStep(entry, 'redo')
+        return
+      }
       if (isPatchUndoEntry(entry)) {
         replayRingEntry(entry, 'redo', [])
         return

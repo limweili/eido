@@ -18,7 +18,7 @@
 - **Link Preview:** The title, summary text, and preview image fetched for a public URL on a note.
 - **Playback:** A timeline replay showing how a Board changed over time.
 - **Checkpoint:** A saved snapshot of Board state that makes Playback fast.
-- **Undo:** A short in-memory history of recent local edits in the current session.
+- **Undo:** A short in-memory history of recent changes to the open Board in the current session, made by you or an agent. One agent edit call is one step.
 
 ## AI and automation
 

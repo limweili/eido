@@ -13,8 +13,10 @@ import {
 } from '../../src/graph/store/profileCapture'
 import { waitForActiveProfileTransition } from '../../src/graph/store/profileTransitions'
 import type { Card, SavedBoard } from '../../src/graph/types'
+import type { ProfileAgentCommand } from '../../src/persistence/profileAgentCommandPlan'
 import type { ProfileGatewayResponse } from '../../src/persistence/profileAgentGateway'
 import type { ProfileSnapshot } from '../../src/persistence/profileServiceContract'
+import { createBoardRunMemory, createBoardRunService } from '../boardRunService'
 import { runEidoCli } from '../eidoCli'
 import { createInstalledProfileHost, type InstalledProfileHost } from '../installedProfileHost'
 import {
@@ -272,6 +274,39 @@ export async function agentEditsWhile(edit: () => void, ...argv: string[]) {
 }
 
 export const agentEditEnds = () => persistence.waitForProfileOperation()
+
+type CommandOf<Name extends ProfileAgentCommand['name']> = Extract<ProfileAgentCommand, { name: Name }>
+type WithoutBoard<Payload> = Payload extends unknown ? Omit<Payload, 'ideaId'> : never
+type AgentCall = {
+  [Name in ProfileAgentCommand['name']]: readonly [name: Name, payload: WithoutBoard<CommandOf<Name>['payload']>]
+}[ProfileAgentCommand['name']]
+
+export async function agentInCard(...calls: readonly AgentCall[]): Promise<readonly string[]> {
+  const ideaId = store().currentIdeaId!
+  const tools = createBoardRunService(openAgentService().value, {
+    ideaId, memory: createBoardRunMemory(), ask: async () => true,
+  })
+  const send = async () => {
+    const status = await tools.status()
+    if (!status.ok) throw new Error(status.message)
+    return tools.applyAgentCommandBatch!({
+      version: 1,
+      schemaVersion: 1,
+      expectedRevision: status.value.revision,
+      idempotencyKey: randomUUID(),
+      dryRun: false,
+      commands: calls.map(([name, payload], index) => (
+        { version: 1, id: `call-${index}`, name, payload: { ideaId, ...payload } } as unknown as ProfileAgentCommand
+      )),
+    })
+  }
+  let applied = await send()
+  for (let retry = 0; retry < 5 && !applied.ok && applied.code === 'conflict'; retry += 1) applied = await send()
+  if (!applied.ok) throw new Error(`${calls.map(([name]) => name).join(', ')}: ${applied.code}`)
+  return applied.value.commandResults.flatMap((result) => (
+    'cardId' in result ? [result.cardId] : 'connectionId' in result ? [result.connectionId] : []
+  ))
+}
 
 export const agentAddsNote = (ideaId: string) => agentEdits(
   'card', 'create', '--idea', ideaId, '--kind', 'note', '--x', '4000', '--y', '0', '--body', 'Synthetic agent Note',

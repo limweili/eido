@@ -620,11 +620,11 @@ export const words = {
   localHarnessCommandLabel: 'Command',
   localHarnessCommandHint: 'The command name used to start the harness.',
   localHarnessAccessClaudeCode:
-    'Claude Code can search the web, change the Board its Card is on and save new files for that Board. Undo does not reverse its Board changes. Add a folder to let it edit your own files. It asks in the Card before it deletes a Card or Connection, or goes further. On a Board with a read-only folder, it still asks before a delete, and Eido refuses to let it go further.',
+    'Claude Code can search the web, change the Board its Card is on and save new files for that Board. Undo reverses its Board changes. Add a folder to let it edit your own files. It asks in the Card before it deletes a Card or Connection, or goes further. On a Board with a read-only folder, it still asks before a delete, and Eido refuses to let it go further.',
   localHarnessAccessCodex:
-    'Codex can search the web, change the Board its Card is on and save new files for that Board. Undo does not reverse its Board changes. Add a folder to let it edit your own files. It runs commands in its own sandbox, without network access, and does not ask first. It asks in the Card before it deletes a Card or Connection, or goes further. On a Board with a read-only folder, it still asks before a delete, and Eido refuses to let it go further.',
+    'Codex can search the web, change the Board its Card is on and save new files for that Board. Undo reverses its Board changes. Add a folder to let it edit your own files. It runs commands in its own sandbox, without network access, and does not ask first. It asks in the Card before it deletes a Card or Connection, or goes further. On a Board with a read-only folder, it still asks before a delete, and Eido refuses to let it go further.',
   localHarnessAccessAntigravity:
-    'Antigravity can search the web, change the Board its Card is on and save new files for that Board. Undo does not reverse its Board changes. Add a folder to let it edit your own files. It can also write to the temporary folder of your computer without asking. It asks in the Card before it deletes a Card or Connection, or goes further. On a Board with a read-only folder, it cannot change the Board, and Eido refuses to let it go further.',
+    'Antigravity can search the web, change the Board its Card is on and save new files for that Board. Undo reverses its Board changes. Add a folder to let it edit your own files. It can also write to the temporary folder of your computer without asking. It asks in the Card before it deletes a Card or Connection, or goes further. On a Board with a read-only folder, it cannot change the Board, and Eido refuses to let it go further.',
   settingsSaveAndClose: 'Done',
   settingsSaveFailed: 'Eido could not save your key on this computer. Press Done to try again, or close Settings to leave it unsaved.',
   settingsChainTitle: 'Running cards',

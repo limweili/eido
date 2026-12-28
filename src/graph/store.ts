@@ -141,6 +141,7 @@ import { createUndoActions, type UndoActions } from './store/undo'
 import {
   authorityChangedAnyBoardCollection,
   rebaseUndoStackForAuthoritativeUpdate,
+  undoStackAfterAgentChange,
 } from './store/undoRebase'
 
 export type {
@@ -530,9 +531,8 @@ export const useGraph = create<GraphState>((set, get) => {
     }
     const undoStack = switchingIdea
       ? []
-      : rebaseUndoStackForAuthoritativeUpdate(
+      : undoStackAfterAgentChange(
           get().undoStack,
-          'undo',
           base,
           next,
           authoritativeBefore,

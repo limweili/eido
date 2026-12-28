@@ -205,7 +205,7 @@ describe('authoritative Profile updates in the graph store', () => {
     })
   })
 
-  it('applies agent graph and Intent changes without entering or disturbing user undo', () => {
+  it('applies agent graph and Intent changes as one Undo step after the steps of the user', () => {
     useGraph.getState().moveCard('selected-note', { x: 40, y: 20 })
     useGraph.getState().select({ kind: 'card', id: 'selected-note' })
     useGraph.getState().setSelectedCardIds(['selected-note'])
@@ -256,7 +256,7 @@ describe('authoritative Profile updates in the graph store', () => {
     ])
     expect(applied.cards[0].blocks[0].text).toBe('Agent revised this text')
     expect(applied.intentLog).toEqual([agentEvent])
-    expect(applied.undoStack).toHaveLength(undoStack.length)
+    expect(applied.undoStack).toHaveLength(undoStack.length + 1)
     expect(applied.selection).toEqual({ kind: 'card', id: 'selected-note' })
     expect(applied.selectedCardIds).toEqual(['selected-note'])
     expect(applied.lastBoardChange).toMatchObject({
@@ -271,13 +271,11 @@ describe('authoritative Profile updates in the graph store', () => {
     })
 
     useGraph.getState().undo()
-    const undone = useGraph.getState()
-    expect(undone.cards.find((candidate) => candidate.id === 'selected-note')).toMatchObject({
-      position: { x: 0, y: 0 },
-      blocks: [{ text: 'Agent revised this text' }],
-      lastModifiedBy: agentActor,
-    })
-    expect(undone.cards.some((candidate) => candidate.id === 'agent-created')).toBe(true)
+    expect(useGraph.getState().cards).toEqual(previous.cards)
+    expect(useGraph.getState().selectedCardIds).toEqual(['selected-note'])
+    useGraph.getState().undo()
+    expect(useGraph.getState().cards.find((candidate) => candidate.id === 'selected-note')?.position)
+      .toEqual({ x: 0, y: 0 })
   })
 
   it('keeps follow-ups active when an authoritative update preserves their exact destinations', () => {
@@ -359,7 +357,7 @@ describe('authoritative Profile updates in the graph store', () => {
     }
   })
 
-  it('retires only a user drag that overlaps a newer authoritative move', () => {
+  it('undoes an agent move before older drags of the user', () => {
     const unrelatedBefore = useGraph.getState().cards
     useGraph.getState().moveCard(
       'agent-deletes-this',
@@ -393,15 +391,16 @@ describe('authoritative Profile updates in the graph store', () => {
     expect(useGraph.getState().applyAuthoritativeProfileUpdate(
       authoritativeUpdate(previous, next),
     )).toEqual({ status: 'applied', revision: 8 })
-    expect(useGraph.getState().undoStack).toHaveLength(1)
+    expect(useGraph.getState().undoStack).toHaveLength(3)
 
+    const positionOf = (id: string) => useGraph.getState().cards.find((candidate) => candidate.id === id)?.position
     useGraph.getState().undo()
-    expect(useGraph.getState().cards.find(
-      (candidate) => candidate.id === 'selected-note',
-    )?.position).toEqual({ x: 200, y: 0 })
-    expect(useGraph.getState().cards.find(
-      (candidate) => candidate.id === 'agent-deletes-this',
-    )?.position).toEqual({ x: 300, y: 0 })
+    expect(positionOf('selected-note')).toEqual({ x: 10, y: 0 })
+    useGraph.getState().undo()
+    expect(positionOf('selected-note')).toEqual({ x: 0, y: 0 })
+    expect(positionOf('agent-deletes-this')).toEqual({ x: 310, y: 0 })
+    useGraph.getState().undo()
+    expect(positionOf('agent-deletes-this')).toEqual({ x: 300, y: 0 })
   })
 
   it('retires a held drag when the merged visible value hides the authoritative overlap', () => {
@@ -450,7 +449,7 @@ describe('authoritative Profile updates in the graph store', () => {
     )?.position).toEqual({ x: 300, y: 0 })
   })
 
-  it('retires a user Card addition before undo can replace an Agent-extended Card collection', () => {
+  it('undoes a user Card addition after the agent Card that followed it', () => {
     const userCardId = useGraph.getState().addCard('note', { x: 120, y: 40 })
     const previous = useGraph.getState().snapshot()
     const agentCard = card('agent-created-after-user-add', 'note', { x: 620, y: 40 })
@@ -459,18 +458,22 @@ describe('authoritative Profile updates in the graph store', () => {
     expect(useGraph.getState().applyAuthoritativeProfileUpdate(
       authoritativeUpdate(previous, next),
     )).toEqual({ status: 'applied', revision: 8 })
-    expect(useGraph.getState().undoStack).toHaveLength(0)
+    expect(useGraph.getState().undoStack).toHaveLength(2)
 
     useGraph.getState().undo()
     expect(useGraph.getState().cards.map((candidate) => candidate.id)).toEqual([
       'agent-deletes-this',
       'selected-note',
       userCardId,
-      agentCard.id,
+    ])
+    useGraph.getState().undo()
+    expect(useGraph.getState().cards.map((candidate) => candidate.id)).toEqual([
+      'agent-deletes-this',
+      'selected-note',
     ])
   })
 
-  it('retires a root Card replacement when Agent authority extends its Connection closure', () => {
+  it('undoes an agent Connection before the user Card that it is on', () => {
     const userCardId = useGraph.getState().addCard('note', { x: 120, y: 40 })
     const previous = useGraph.getState().snapshot()
     const agentConnection = connection(
@@ -483,14 +486,16 @@ describe('authoritative Profile updates in the graph store', () => {
     expect(useGraph.getState().applyAuthoritativeProfileUpdate(
       authoritativeUpdate(previous, next),
     )).toEqual({ status: 'applied', revision: 8 })
-    expect(useGraph.getState().undoStack).toHaveLength(0)
+    expect(useGraph.getState().undoStack).toHaveLength(2)
 
     useGraph.getState().undo()
     expect(useGraph.getState().cards.some((candidate) => candidate.id === userCardId)).toBe(true)
-    expect(useGraph.getState().connections).toEqual([agentConnection])
+    expect(useGraph.getState().connections).toEqual([])
+    useGraph.getState().undo()
+    expect(useGraph.getState().cards.some((candidate) => candidate.id === userCardId)).toBe(false)
   })
 
-  it('retires a user Card deletion before undo can replace an Agent-extended Card collection', () => {
+  it('undoes a user Card deletion after the agent Card that followed it', () => {
     useGraph.getState().deleteCard('selected-note')
     const previous = useGraph.getState().snapshot()
     const agentCard = card('agent-created-after-user-delete', 'note', { x: 620, y: 40 })
@@ -499,12 +504,14 @@ describe('authoritative Profile updates in the graph store', () => {
     expect(useGraph.getState().applyAuthoritativeProfileUpdate(
       authoritativeUpdate(previous, next),
     )).toEqual({ status: 'applied', revision: 8 })
-    expect(useGraph.getState().undoStack).toHaveLength(0)
+    expect(useGraph.getState().undoStack).toHaveLength(2)
 
+    useGraph.getState().undo()
+    expect(useGraph.getState().cards.map((candidate) => candidate.id)).toEqual(['agent-deletes-this'])
     useGraph.getState().undo()
     expect(useGraph.getState().cards.map((candidate) => candidate.id)).toEqual([
       'agent-deletes-this',
-      agentCard.id,
+      'selected-note',
     ])
   })
 
@@ -1362,10 +1369,12 @@ describe('intent log instrumentation in the graph store', () => {
     expect(useGraph.getState().applyAuthoritativeProfileUpdate(
       authoritativeUpdate(previous, next),
     )).toEqual({ status: 'applied', revision: 8 })
-    expect(useGraph.getState().undoStack).toHaveLength(1)
+    expect(useGraph.getState().undoStack).toHaveLength(2)
 
     useGraph.getState().undo()
-    expect(useGraph.getState().cards.some((c) => c.id === 'agent-unrelated')).toBe(true)
+    expect(useGraph.getState().cards.some((c) => c.id === 'agent-unrelated')).toBe(false)
+    expect(useGraph.getState().connections).toEqual(previous.connections)
+    useGraph.getState().undo()
     expect(useGraph.getState().connections.map((conn) => [conn.id, conn.meta?.contextOrder]))
       .toEqual([['a', 0], ['b', 1]])
   })
@@ -1373,7 +1382,7 @@ describe('intent log instrumentation in the graph store', () => {
   it.each([
     ['fractional slots', [5.5, 2] as const],
     ['duplicate slots', [0, 0] as const],
-  ])('safely retires normalization undo on authoritative update for %s', (_label, [slotA, slotB]) => {
+  ])('undoes the agent update and then the normalized Connection for %s', (_label, [slotA, slotB]) => {
     const ask = card('ask', 'askAi', { x: 260, y: 0 })
     const noteA = card('a', 'note', { x: 0, y: 0 })
     const noteB = card('b', 'note', { x: 0, y: 200 })
@@ -1414,12 +1423,14 @@ describe('intent log instrumentation in the graph store', () => {
     expect(useGraph.getState().applyAuthoritativeProfileUpdate(
       authoritativeUpdate(previous, next),
     )).toEqual({ status: 'applied', revision: 8 })
-    expect(useGraph.getState().undoStack).toHaveLength(0)
+    expect(useGraph.getState().undoStack).toHaveLength(2)
 
-    const expectedConnections = useGraph.getState().connections
     useGraph.getState().undo()
-    expect(useGraph.getState().cards.some((c) => c.id === 'agent-unrelated')).toBe(true)
-    expect(useGraph.getState().connections).toEqual(expectedConnections)
+    expect(useGraph.getState().cards.some((c) => c.id === 'agent-unrelated')).toBe(false)
+    expect(useGraph.getState().connections).toEqual(previous.connections)
+    useGraph.getState().undo()
+    expect(useGraph.getState().connections.map((conn) => [conn.id, conn.meta?.contextOrder]))
+      .toEqual([['a', slotA], ['b', slotB]])
   })
 
   it('leaves implicit slots and history untouched for a same-order subset', () => {
