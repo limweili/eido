@@ -103,6 +103,20 @@ describe('explicit follow-up context snapshots', () => {
       expect(suggested(withMod(before, changed, wires('pushesAgainst', 'helps')))).toEqual(['tone'])
       expect(suggested(withMod(before, changed, wires('helps', 'pushesAgainst')))).toEqual(['tone'])
       expect(suggested(withMod(before, changed, wires('pushesAgainst', 'pushesAgainst')))).toEqual([])
+      expect(suggested(withMod(before, changed, [...wires('pushesAgainst', 'pushesAgainst'), link('unrelated', 'helps')]))).toEqual([])
+    })
+
+    it('is still suggested when the Ask AI Card or the Result wants it', () => {
+      expect(suggested(withMod(frozenBoard(), mod, [link('ask', 'helps'), link('result')]))).toEqual(['tone'])
+      expect(suggested(withMod(frozenBoard(), mod, [link('ask'), link('result', 'helps')]))).toEqual(['tone'])
+    })
+
+    it('is not suggested when the Card that it works on is linked with Avoid now', () => {
+      const before = frozenBoard([card('one', 'One'), mod], [connection('one'), link('one', 'helps')])
+      expect(before.runs[0].modIds).toEqual(['tone'])
+      expect(suggested(withMod(before, changed, [connection('one'), link('one', 'helps')]))).toContain('tone')
+      const avoided = withMod(before, changed, [connection('one', 'ask', { polarity: 'pushesAgainst' }), link('one', 'helps')])
+      expect(suggested(avoided)).not.toContain('tone')
     })
 
     it('follows its own Connection before that of its Group', () => {
@@ -151,6 +165,67 @@ describe('explicit follow-up context snapshots', () => {
       expect(suggested(swap(frozenBoard([group, member, tone], [connection('group')]), other))).toContain('tone')
       const before = frozenBoard([group, member, tone], [avoid])
       expect(suggested(swap(before, other))).not.toContain('tone')
+      const used = swap(frozenBoard([group, member, tone], [connection('group')]), other)
+      expect(suggested({ ...used, connections: [avoid] })).not.toContain('tone')
+    })
+
+    it('suggest a changed Mod of an Avoid Group that also works on a used Card', () => {
+      const note = card('note', 'Note')
+      const wires = [avoid, connection('note'), connection('tone', 'note', { role: 'modifies' })]
+      const before = frozenBoard([group, member, tone, note], wires)
+      expect(before.runs[0].modIds).toEqual(['tone'])
+      expect(suggested(swap(before, { ...tone, modV2: createSeedMod('slider') }))).toContain('tone')
+    })
+
+    it('do not suggest a Mod that works only inside an Avoid Group', () => {
+      const wires = [avoid, connection('tone', 'member', { role: 'modifies' })]
+      expect(suggested(frozenBoard([group, member, tone], wires))).toEqual([])
+    })
+
+    it('do not suggest a Mod whose used Connection inside a Compact Group is Avoid now', () => {
+      const compact = connection('group', 'ask', { meta: { groupMode: 'compress' } })
+      const outside = { ...tone, groupId: undefined }
+      const inside = (polarity: Connection['polarity']) => connection('tone', 'member', { role: 'modifies', polarity })
+      const cards = [group, member, outside]
+      const start = withDigest(frozenBoard(cards, [compact, inside('helps')]), 'Digest')
+      const board = { ...start, runs: start.runs.map((run) => ({ ...run, modIds: ['tone'], usedConnectionIds: ['group-ask', 'tone-member'] })),
+        outputs: start.outputs.map((output) => ({ ...output, versions: output.versions.map(({ sourceContext: _sources, ...version }) => version) })) }
+      const live = swap(board, { ...outside, modV2: createSeedMod('slider') })
+      expect(suggested(live)).toContain('tone')
+      expect(suggested({ ...live, connections: [compact, inside('pushesAgainst')] })).not.toContain('tone')
+    })
+
+    describe('when the Group cannot be suggested', () => {
+      const huge = card('huge', 'x'.repeat(FOLLOW_UP_INPUT_LIMITS.maxTextLength), { groupId: 'group' })
+      const other = card('other', 'Other fact', { groupId: 'group' })
+      const edited = { ...member, blocks: [{ id: 'new', text: 'New fact' }] }
+      it.each<[string, Card[], (board: SavedBoard) => SavedBoard]>([
+        ['holds the Result', [group, member, other], (board) => swap(board, { ...board.cards.find(({ id }) => id === 'result')!, groupId: 'group' })],
+        ['needs a new summary', [group, member, other], (board) => ({ ...board, connections: [connection('group', 'ask', { meta: { groupMode: 'compress' } })] })],
+        ['is too large', [group, member, other, huge], (board) => board],
+      ])('suggest only the changed Card if the Group %s', (_name, cards, change) => {
+        const before = change(frozenBoard(cards, [connection('group')]))
+        expect(suggested(before)).toEqual([])
+        expect(suggested(swap(before, edited))).toEqual(['member'])
+      })
+    })
+
+    it('are not changed when only the Connection of the Group is gone', () => {
+      const board = { ...frozenBoard([group, member, tone], [connection('group')]), connections: [] }
+      expect(state(board, 'member')?.state).toBe('already-included')
+      const avoided = { ...frozenBoard([group, member, tone], [avoid]), connections: [] }
+      expect(suggested(avoided)).not.toContain('member')
+      expect(suggested(avoided)).not.toContain('tone')
+    })
+
+    it('are suggested next to the Group when they have their own Connection', () => {
+      const before = frozenBoard([group, member], [connection('group'), connection('member')])
+      expect(suggested(swap(before, { ...member, blocks: [{ id: 'new', text: 'New fact' }] })).sort()).toEqual(['group', 'member'])
+    })
+
+    it('take the strength of their Group when a person adds one', () => {
+      const board = frozenBoard([group, member], [connection('group', 'ask', { strength: 'weak' })])
+      expect(state(board, 'member')?.role).toBe('light')
     })
 
     it('keep the meaning of an Avoid Group when a person adds one of them', () => {

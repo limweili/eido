@@ -7,7 +7,7 @@ import { FOLLOW_UP_INPUT_LIMITS } from '../shared/followUpInputLimits'
 import { noteLinkPreviews } from '../shared/linkPreview'
 import { stableContentHash } from '../shared/stableHash'
 import { snapshotModValues } from '../mods/snapshot'
-import { renderCard } from './cardBlock'
+import { cardBody, renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
 import { groupContentMembers, groupMemberCompressionText, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
 import { membersOf } from '../graph/graphHelpers'
@@ -46,6 +46,7 @@ type InputContext = {
   resultId: string
   connections: Map<string, Connection>
   previous: Map<string, FollowUpInput>
+  coveringGroups: Map<string, boolean>
 }
 type Inspection = { candidate: FollowUpInputCandidate; input: FollowUpInput }
 
@@ -129,20 +130,40 @@ function inputContext(board: SavedBoard, versionId: string, pending: readonly Fo
     for (const input of message.inputs ?? []) previous.set(input.sourceId, input)
   }
   for (const input of pending) previous.set(input.sourceId, input)
-  return { board, graph, version: located.version, run, resultId: located.output.resultCardId, connections, previous }
+  return { board, graph, version: located.version, run, resultId: located.output.resultCardId, connections, previous,
+    coveringGroups: new Map() }
 }
 
 const isAvoid = (connection: Connection | undefined) => connection?.polarity === 'pushesAgainst'
 
+function connectionFor({ connections }: InputContext, card: Card | undefined): Connection | undefined {
+  return card && (connections.get(card.id) ?? (card.groupId ? connections.get(card.groupId) : undefined))
+}
+
 function isAvoidedMod(context: InputContext, card: Card): boolean {
   if (card.kind !== 'mod') return false
-  const connections = context.graph.outgoingConnections(card.id)
-  const direct = connections.filter(({ to }) => to.cardId === context.run.askAiCardId || to.cardId === context.resultId)
+  const { graph, run, resultId } = context
+  const outgoing = graph.outgoingConnections(card.id)
+  const direct = outgoing.filter(({ to }) => to.cardId === run.askAiCardId || to.cardId === resultId)
   if (direct.length) return direct.every(isAvoid)
+  const routes = outgoing
+    .filter(({ id, to }) => run.usedConnectionIds.includes(id) || run.usedCardIds.includes(to.cardId))
+    .map((connection) => isAvoid(connection) || isAvoid(connectionFor(context, graph.cardById(connection.to.cardId))))
   const groupConnection = card.groupId ? context.connections.get(card.groupId) : undefined
-  if (groupConnection) return isAvoid(groupConnection)
-  const used = connections.filter(({ to }) => context.run.usedCardIds.includes(to.cardId))
-  return used.length > 0 && used.every(isAvoid)
+  if (groupConnection) routes.push(isAvoid(groupConnection))
+  return routes.length > 0 && routes.every(Boolean)
+}
+
+function isCoveredByGroup(context: InputContext, card: Card): boolean {
+  const group = card.groupId && card.kind !== 'mod' && context.connections.has(card.groupId)
+    ? context.graph.cardById(card.groupId) : undefined
+  if (!group) return false
+  const known = context.coveringGroups.get(group.id)
+  if (known !== undefined) return known
+  const state = inspect(context, group)?.candidate.state
+  const covers = state !== undefined && state !== 'needs-summary' && state !== 'too-large'
+  context.coveringGroups.set(group.id, covers)
+  return covers
 }
 
 function selfReference(context: InputContext, card: Card): boolean {
@@ -152,18 +173,16 @@ function selfReference(context: InputContext, card: Card): boolean {
 
 function inspect(context: InputContext, card: Card): Inspection | undefined {
   if (selfReference(context, card) || contractFor(card.kind).contributes === 'nothing') return undefined
-  const groupConnection = card.groupId ? context.connections.get(card.groupId) : undefined
-  const connection = context.connections.get(card.id) ?? (isAvoid(groupConnection) ? groupConnection : undefined)
+  const connection = connectionFor(context, card)
   const role = card.kind === 'mod' ? 'mod' : isAvoid(connection) ? 'avoid'
     : connection?.strength === 'weak' ? 'light' : 'direct'
-  const sentInGroup = role !== 'mod' && groupConnection !== undefined
   const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
   const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
   const { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge } =
     projectCard(context, card, connection, groupMode, role)
   const prior = context.previous.get(card.id)
   const originallySelected = context.run.askAiCardId === card.id
-    || context.run.usedCardIds.includes(card.id) || context.run.modIds.includes(card.id)
+    || context.run.modIds.includes(card.id) || (role !== 'mod' && context.run.usedCardIds.includes(card.id))
   const originallyDropped = context.run.contextBudget?.droppedCardIds.includes(card.id) === true
   const originallySummarized = context.run.contextBudget?.compactedCardIds.includes(card.id) === true
   const sawOriginal = originallySelected && !originallyDropped
@@ -178,11 +197,13 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
       : prior ? prior.fingerprint === fingerprint ? 'already-included' : 'changed'
         : originalFull ? 'already-included' : sawOriginal && originallySummarized ? 'summarized'
           : sawOriginal ? 'changed' : 'available'
+  const suggested = Boolean(prior) || (!isAvoidedMod(context, card)
+    && (context.connections.has(card.id) || (sawOriginal && !isCoveredByGroup(context, card))))
   const replaces = prior?.fingerprint ?? (sawOriginal ? original?.hash : undefined)
   return {
     candidate: {
       sourceId: card.id, title, kind: card.kind, preview: [body, ...links, groupMods].filter(Boolean).join('\n\n').slice(0, 220),
-      state, suggested: Boolean(prior) || (!isAvoidedMod(context, card) && (context.connections.has(card.id) || (sawOriginal && !sentInGroup))),
+      state, suggested,
       role, ...(sourceVersion ? { versionNumber: sourceVersion.number } : {}), assetCount: assets.length,
     },
     input: { sourceId: card.id, title, text, fingerprint,
@@ -266,6 +287,8 @@ function originalContains({ run, board, graph }: InputContext, card: Card, entry
   const strength = role === 'direct' ? 'strong' : role
   const legacy = legacySection(sent, role)
   if (sent.includes(renderCard(entry, strength)) || legacy.includes(legacyBullet(entry, role))) return true
+  const inGroupText = card.groupId ? cardBody(groupMemberCompressionText(board, card)) : ''
+  if (inGroupText && sent.includes(inGroupText)) return true
   const members = entry.groupMode === 'full' ? graph.membersOf(card.id) : []
   const content = groupContentMembers(members)
   return content.length > 0 && content.length < members.length && legacy !== ''
