@@ -61,7 +61,7 @@ export type InstalledProfileHostOptions = Readonly<{
   initialize: ProfileUtilityActiveInitializePayload
   trustedActorId: string
   createRequestId: () => string
-  createIdentity: () => ProfileGuiSaveIdentity
+  createIdentity: (notBefore?: string) => ProfileGuiSaveIdentity
   createHydrationEpoch: () => string
   acquireRendererAgentMutationBarrier?: () => Promise<InstalledProfileAgentMutationBarrier>
   onRendererAgentMutationBarrierFailure?: (error: Error) => void
