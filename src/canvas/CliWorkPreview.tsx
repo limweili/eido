@@ -10,7 +10,7 @@ import { Button, IconButton, Tooltip } from '../ui/primitives'
 import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
 import { cleanCliPage } from './cleanCliPage'
-import { CliPreviewText, showTextPlace, textPlace, type TextPlace } from './CliPreviewText'
+import { CliPreviewText, drawSelectedText, showTextPlace, textPlace, type TextPlace } from './CliPreviewText'
 import {
   cliPreviewState,
   cliWorkFileName,
@@ -42,6 +42,7 @@ type ReadingPosition = {
   previewTop: number
   sourceTop: number
   text?: TextPlace
+  content?: string
   left: number
 }
 
@@ -235,6 +236,8 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   }, [fileId, place, positions, showSource])
 
   useLayoutEffect(() => {
+    if (place.text && place.content !== content) place.text = { ...place.text, end: false }
+    place.content = content
     const node = body.current
     const text = node?.querySelector('.cli-preview__text--long')
     if (!node || !text) return
@@ -243,7 +246,12 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
       place.text = textPlace(node)
     })
     drawn.observe(text)
-    return () => drawn.disconnect()
+    const drawSelected = () => drawSelectedText(node)
+    document.addEventListener('selectionchange', drawSelected)
+    return () => {
+      drawn.disconnect()
+      document.removeEventListener('selectionchange', drawSelected)
+    }
   }, [content, place, showSource])
 
   useLayoutEffect(() => {

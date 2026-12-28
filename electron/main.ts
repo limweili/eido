@@ -118,6 +118,7 @@ import {
 import { createProfileAgentRunLiveService } from './profileAgentRunLiveService'
 import { createInstalledProfileSaveIdentity } from './profileSaveIdentity'
 import { createEidoProtocolHandler, EIDO_CONNECT_SRC, isEidoProviderRequest } from './protocol'
+import { drawAllTextForScreenReaders } from './screenReaderText'
 import { createWindowSecurityPolicy, isTrustedAppUrl } from './security'
 import { createSecureWebPreferences, EIDO_APP_URL, forbidPageNameLookups, registerEidoScheme } from './shellPolicy'
 import {
@@ -329,6 +330,7 @@ const startApplication = Effect.fnUntraced(function* (
     ),
   })
   mainWindow = window
+  drawAllTextForScreenReaders(app, window.webContents)
   installedAgentRunBroker = createProfileAgentRunRendererBroker({
     ipc: ipcMain,
     target: window.webContents,

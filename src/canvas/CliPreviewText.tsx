@@ -40,6 +40,12 @@ export function textPlace(body: HTMLElement): TextPlace | undefined {
   return { piece, offset: distance(body, pieces[piece]), end: body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 2 }
 }
 
+export function drawSelectedText(body: HTMLElement): void {
+  const selection = document.getSelection()
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined
+  for (const piece of longPieces(body)) piece.style.contentVisibility = range?.intersectsNode(piece) ? 'visible' : ''
+}
+
 export function showTextPlace(body: HTMLElement, { piece, offset }: TextPlace): void {
   const target = longPieces(body)[piece]
   if (!target) return

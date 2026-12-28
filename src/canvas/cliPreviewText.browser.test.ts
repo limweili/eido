@@ -134,6 +134,21 @@ async function openPanel(page: Page) {
       const text = range.startContainer.textContent!
       return text.slice(text.lastIndexOf('\n', range.startOffset) + 1).split('\n')[0]
     }),
+    toPiece: async (index: number, top: number) => {
+      for (let i = 0; i < 3; i++) {
+        await body.evaluate((node, [index, top]) => {
+          node.scrollTop += node.querySelectorAll('pre > span')[index].getBoundingClientRect().top - node.getBoundingClientRect().top - top
+        }, [index, top])
+        await page.waitForTimeout(100)
+      }
+    },
+    selected: () => page.evaluate(() => getSelection()!.getRangeAt(0).toString().trim()),
+    selectedPieces: () => body.evaluate(node => [...node.querySelectorAll('pre > span')].filter(piece => getSelection()!.getRangeAt(0).intersectsNode(piece)).length),
+    copied: async () => {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      await page.keyboard.press('Control+c')
+      return page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r/g, '').trim())
+    },
     fromEnd: () => body.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop),
   }
 }
@@ -170,3 +185,84 @@ for (const width of [420, 1280]) {
     expect(await fromEnd()).toBeGreaterThan(100)
   })
 }
+
+test('one drag that slips back over a piece copies all that is selected', async ({ page }) => {
+  const { body, settle, toPiece, selected, selectedPieces, copied } = await openPanel(page)
+  await settle()
+  await toPiece(9, 200)
+  const { x, y, height } = (await body.boundingBox())!
+  await page.mouse.move(x + 90, y + 230)
+  await page.mouse.down()
+  await page.mouse.move(x + 90, y + 150, { steps: 4 })
+  await page.waitForTimeout(60)
+  expect(await selectedPieces()).toBe(2)
+  await page.mouse.move(x + 90, y + 300, { steps: 4 })
+  await page.mouse.move(x + 100, y + height + 15, { steps: 4 })
+  await page.waitForTimeout(1500)
+  await page.mouse.move(x + 100, y + height - 40)
+  await page.mouse.up()
+  const text = await selected()
+  expect(text.length).toBeGreaterThan(3_000)
+  expect(await copied()).toBe(text)
+})
+
+test('text selected with clicks is copied and dragged out in full', async ({ page }) => {
+  const { body, settle, toPiece, selected, copied } = await openPanel(page)
+  await settle()
+  const { x, y } = (await body.boundingBox())!
+  for (const piece of [15, 2, 8]) {
+    await toPiece(piece, 60)
+    if (piece !== 15) await page.keyboard.down('Shift')
+    await page.mouse.click(x + 90, y + 200)
+    await page.keyboard.up('Shift')
+  }
+  await toPiece(15, 60)
+  const text = await selected()
+  expect(text.length).toBeGreaterThan(10_000)
+  const dragged = page.evaluate(() => new Promise<string>(resolve => {
+    document.addEventListener('dragstart', event => resolve(event.dataTransfer!.getData('text/plain').replace(/\r/g, '').trim()), { once: true })
+  }))
+  await page.mouse.move(x + 90, y + 100)
+  await page.mouse.down()
+  await page.mouse.move(x + 110, y + 104, { steps: 4 })
+  expect(await dragged).toBe(text)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  expect(await copied()).toBe(text)
+})
+
+test('an open file that grows keeps the lines that were read at its end', async ({ page }) => {
+  await page.evaluate(async () => {
+    const load = (path: string) => import(/* @vite-ignore */ path)
+    const [{ CliWorkPreview }, { OverlayProvider }, { createElement }, { createRoot }] = await Promise.all([
+      load('/src/canvas/CliWorkPreview.tsx'), load('/src/ui/overlays/index.ts'), load('/@id/react').then(module => module.default), load('/@id/react-dom/client').then(module => module.default),
+    ])
+    const panel = createRoot(document.body.appendChild(document.createElement('div')))
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i} 语言\n`).join('')
+    const show = (count: number) => panel.render(createElement(OverlayProvider, null, createElement(CliWorkPreview, {
+      name: 'notes.txt', document: { kind: 'text', name: 'notes.txt', content: lines(count) }, loading: false, onClose() {}, onRetry() {},
+    })))
+    show(2000)
+    document.addEventListener('grow', () => show(3000))
+  })
+  const body = page.getByLabel('File contents')
+  const place = () => body.evaluate(node => {
+    const { left, top } = node.getBoundingClientRect()
+    const range = document.caretRangeFromPoint(left + 40, top + 40)!
+    const text = range.startContainer.textContent!
+    return { line: text.slice(text.lastIndexOf('\n', range.startOffset - 1) + 1).split('\n')[0], fromEnd: node.scrollHeight - node.clientHeight - node.scrollTop }
+  })
+  await body.press('End')
+  await page.waitForTimeout(400)
+  const read = await place()
+  expect(read.line).toContain('line 19')
+  expect(read.fromEnd).toBeLessThanOrEqual(2)
+  await page.evaluate(() => document.dispatchEvent(new Event('grow')))
+  await page.waitForTimeout(400)
+  const after = await place()
+  expect(after.line).toBe(read.line)
+  expect(after.fromEnd).toBeGreaterThan(1_000)
+  await body.press('End')
+  await page.waitForTimeout(400)
+  expect((await place()).line).toContain('line 29')
+})
