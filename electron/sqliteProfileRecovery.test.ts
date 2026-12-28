@@ -512,16 +512,16 @@ LIMIT 1
     expect(await copyIds(coordinator)).not.toContain(safety)
   }, 30_000)
 
-  it('also keeps a copy that already held the current Boards when a restore began', async () => {
+  it('also keeps a copy that already held the current Boards when the first of many restores began', async () => {
     const { coordinator, save } = datedCopies()
     const first = await save('2026-03-10T12:00:00.000Z')
     const current = await save('2026-03-10T12:10:00.000Z')
-    expect(await coordinator.recover({
-      mode: 'restore', candidateId: first, expectedRevision: coordinator.recoveryHighWaterRevision(),
-    })).toMatchObject({ ok: true })
-    for (const minute of ['30', '40', '50', '55']) {
-      await save(`2026-03-10T12:${minute}:00.000Z`, undefined, true, coordinator.recoveryHighWaterRevision())
+    for (let restore = 0; restore < 5; restore += 1) {
+      expect(await coordinator.recover({
+        mode: 'restore', candidateId: first, expectedRevision: coordinator.recoveryHighWaterRevision(),
+      })).toMatchObject({ ok: true })
     }
+    await save('2026-03-10T12:30:00.000Z', undefined, true, coordinator.recoveryHighWaterRevision())
     expect(await copyIds(coordinator)).toContain(current)
   })
 
