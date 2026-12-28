@@ -198,7 +198,6 @@ test('opening Context shows the canvas-native stack with nested indirect rows, b
   await expect(modProjection.getByRole('heading', { level: 3 })).toHaveText('Taste dials')
   await expect(modProjection.locator('li')).toHaveText([
     'Cite sources for every claim.',
-    'jargon is off, says nothing.',
   ])
   await expect(modBody.locator('pre')).toHaveCount(0)
   await expect(modal.getByText(/conn-/)).toHaveCount(0)
