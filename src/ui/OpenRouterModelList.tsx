@@ -64,7 +64,7 @@ export type OpenRouterModelListProps = Readonly<{
   searchInputRef?: RefObject<HTMLInputElement | null>
   disabled?: boolean
   resetKey?: number
-  beforeFooter?: ReactNode
+  afterFooter?: ReactNode
 }>
 
 export function OpenRouterModelList({
@@ -81,7 +81,7 @@ export function OpenRouterModelList({
   searchInputRef,
   disabled = false,
   resetKey = 0,
-  beforeFooter,
+  afterFooter,
 }: OpenRouterModelListProps) {
   const catalog = useOpenRouterCatalog()
   const internalSearchRef = useRef<HTMLInputElement>(null)
@@ -775,8 +775,6 @@ export function OpenRouterModelList({
         )}
       </div>
 
-      {beforeFooter}
-
       {(!isPopover || catalog.status === 'loading' || (catalog.status === 'offline' && !catalog.models.length) || catalog.lastRefreshFailed) &&
       <div className={isPopover ? 'e-model-picker__foot' : 'e-model-browser__foot'}>
         {catalog.status === 'loading' ? (
@@ -814,6 +812,8 @@ export function OpenRouterModelList({
           </>
         )}
       </div>}
+
+      {afterFooter}
     </div>
   )
 }

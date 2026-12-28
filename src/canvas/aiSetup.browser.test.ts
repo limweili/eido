@@ -149,7 +149,7 @@ test('connecting another AI opens AI settings without changing the Ask or sendin
   await ask.getByRole('button', { name: 'Choose AI' }).click()
   await dialog.getByRole('button', { name: 'Use Codex' }).click()
   await ask.getByRole('button', { name: 'Add files or AI', exact: true }).click()
-  await page.getByText('More models', { exact: true }).click()
+  await page.getByText('Browse all models', { exact: true }).click()
   await page.getByRole('radio', { name: 'Claude Code' }).click()
   await page.getByRole('button', { name: 'Connect Claude Code' }).click()
   const settings = page.getByRole('dialog', { name: 'Settings' })

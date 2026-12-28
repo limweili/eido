@@ -220,6 +220,19 @@ describe('Ask AI composer regressions', () => {
     expect(screen.queryByRole('dialog', { name: words.openRouterWebSearchTitle })).toBeNull()
   })
 
+  it('groups the add menu into files, AIs, and connected Cards', () => {
+    reset([askCard('room'), askCard('source', { title: 'Onboarding' })], [feed('wire', 'source', 'room')])
+    renderCard('room')
+    fireEvent.click(screen.getByRole('button', { name: 'Add files or AI' }))
+    const models = screen.getByRole('group', { name: 'Add AI model' })
+    const cards = screen.getByRole('group', { name: 'Add connected Card' })
+    const attach = screen.getByRole('menuitem', { name: 'Attach images or PDFs' })
+    expect(within(models).getByRole('menuitem', { name: 'Browse all models' })).toBeVisible()
+    expect(within(cards).getAllByRole('menuitem')).toHaveLength(1)
+    expect(models).not.toContainElement(attach)
+    expect(cards).not.toContainElement(attach)
+  })
+
   it('Add AI is unavailable in a full room', () => {
     const seats = Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, model: `m/${i}` }))
     reset([askCard('full', { meta: { [ASK_V3_META_KEY]: { versions: [], standaloneParticipants: seats } } })])
@@ -227,6 +240,6 @@ describe('Ask AI composer regressions', () => {
     expect(screen.queryByRole('button', { name: 'Add files or AI' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Attach images or PDFs' }))
     expect(screen.getByRole('menuitem', { name: 'Attach images or PDFs' })).toBeVisible()
-    expect(screen.queryByText('More models')).toBeNull()
+    expect(screen.queryByText('Browse all models')).toBeNull()
   })
 })

@@ -5,6 +5,7 @@ import {
   CornerUpLeft,
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Eye,
   FilePlus2,
@@ -46,6 +47,7 @@ import { parseCliSkill } from '../../brain/cliSkill'
 import { hasAiSetup, needsAiSetup } from '../aiConnectionStatus'
 import { AiSetupDialog } from '../AiConnections'
 import { AddModButton } from './AddModButton'
+import { AiRoleIcon } from '../AiIdentity'
 import { AskAvatar } from './AskAvatar'
 import { BoardReadingPane } from '../CliWorkPreview'
 import { MessageList, MentionText, ReplyLine, ThreadBody } from './AskReplies'
@@ -514,23 +516,34 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
         }
       >
         <Menu ariaLabel={addLabel} className="ask-add-menu">
-          <MenuItem onClick={() => {
-            dispatch({ type: 'close', overlay: 'addMenu' })
-            filePicker.open()
-          }}><Paperclip size={14} aria-hidden />Attach images or PDFs</MenuItem>
-          {roomFull && <div className="t-hint">{words.askRoomFull}</div>}
-          {!roomFull && <>
-            <div className="t-micro">Add an AI</div>
+          <div className="ask-add-menu__group">
+            <MenuItem onClick={() => {
+              dispatch({ type: 'close', overlay: 'addMenu' })
+              filePicker.open()
+            }}>
+              <span className="ask-add-menu__icon" aria-hidden="true"><Paperclip size={14} /></span>
+              <span className="ask-add-menu__label">Attach images or PDFs</span>
+            </MenuItem>
+            {roomFull && <div className="t-hint">{words.askRoomFull}</div>}
+          </div>
+          {!roomFull && <div className="ask-add-menu__group" role="group" aria-label="Add AI model">
+            <div className="t-micro" aria-hidden="true">Add AI model</div>
             {(provider === 'openrouter' ? pinnedModels : modelChoices).map((model) => (
               <MenuItem key={model} disabled={profileReview} onClick={() => addStandalone(model)}>
-                {displayModelName(model)}
+                <span className="ask-add-menu__icon" aria-hidden="true"><AiRoleIcon provider={provider} size={14} /></span>
+                <span className="ask-add-menu__label">{displayModelName(model)}</span>
               </MenuItem>
             ))}
-            <MenuItem disabled={profileReview} onClick={() => {
+            <MenuItem className="ask-add-menu__browse" disabled={profileReview} onClick={() => {
               dispatch({ type: 'open', overlay: { kind: 'addModelPicker' } })
-            }}>More models</MenuItem>
-            {!running && available.length > 0 && <div className="t-micro">Add a Card with its own AI</div>}
-            {!running && available.map(({ wire, source }) => (
+            }}>
+              <span className="ask-add-menu__label">Browse all models</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </MenuItem>
+          </div>}
+          {!roomFull && !running && available.length > 0 && <div className="ask-add-menu__group" role="group" aria-label="Add connected Card">
+            <div className="t-micro" aria-hidden="true">Add connected Card</div>
+            {available.map(({ wire, source }) => (
               <MenuItem key={wire.id} onClick={() => {
                 dispatch({ type: 'close', overlay: 'addMenu' })
                 if (roomFull) return
@@ -543,11 +556,13 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
                 })
                 state.setConnectionAsAi(wire.id, nextModel, provider, reasoningEffort)
               }}>
-                <span className="ask-roster-dots__dot" style={{ background: cardIdentityColor(source) }} />
+                <span className="ask-add-menu__icon" aria-hidden="true">
+                  <span className="ask-roster-dots__dot" style={{ background: cardIdentityColor(source) }} />
+                </span>
                 <span className="ask-add-menu__label">{aiCardDisplayName(source, sources) ?? cardLabel(source)}</span>
               </MenuItem>
             ))}
-          </>}
+          </div>}
         </Menu>
       </Popover>
       <RoomModelPicker cardId={id} adding ariaLabel="Models" onSelect={addStandalone}
