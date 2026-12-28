@@ -19,6 +19,7 @@ import {
   createDirectProfileModInstance,
   createUserProfileModTemplate,
   decodeProfileModRecord,
+  PROFILE_MOD_RECORD_VERSION,
   stampProfileModTemplate,
   updateProfileModTemplate,
 } from '../src/persistence/profileModRecords'
@@ -319,21 +320,31 @@ function materializeNewModInstance(input: GuiNewModMaterialization) {
     if (!result.ok) throw new ProfileGuiProjectionError('invalid', result.message)
     return result.value
   }
-  if (!input.sourceTemplate) {
-    throw new ProfileGuiProjectionError('invalid', 'Stamped GUI Mod source template is missing')
+  const { origin, sourceTemplate } = input
+  if (sourceTemplate) {
+    const stamped = stampProfileModTemplate(sourceTemplate, {
+      boardRecordId: input.boardRecordId,
+      cardId: input.cardId,
+      instanceId: origin.instanceId,
+      controlIds: origin.sourceToInstanceIdMap.controls.map((pair) => pair.instanceId),
+      stampedAt: input.committedAt,
+    })
+    if (!stamped.ok) throw new ProfileGuiProjectionError('invalid', stamped.message)
   }
-  const stamped = stampProfileModTemplate(input.sourceTemplate, {
-    boardRecordId: input.boardRecordId,
-    cardId: input.cardId,
-    instanceId: input.origin.sourceToInstanceIdMap.mod.instanceId,
-    controlIds: input.origin.sourceToInstanceIdMap.controls.map((pair) => pair.instanceId),
-    stampedAt: input.committedAt,
-  })
-  if (!stamped.ok) throw new ProfileGuiProjectionError('invalid', stamped.message)
   const retainedEnvelope = decodeProfileModRecord({
-    ...stamped.value,
+    kind: 'mod-instance',
+    recordId: origin.instanceId,
+    ownerId: input.boardRecordId,
+    parentId: input.cardId,
+    recordVersion: PROFILE_MOD_RECORD_VERSION,
     payload: {
-      ...stamped.value.payload,
+      source: {
+        kind: 'template',
+        templateId: origin.sourceTemplateId,
+        templateVersion: origin.sourceTemplateVersion,
+      },
+      idMap: origin.sourceToInstanceIdMap,
+      stampedAt: input.committedAt,
       mod: input.mod,
     },
   })

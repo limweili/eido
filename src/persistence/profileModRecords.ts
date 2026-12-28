@@ -280,6 +280,24 @@ export function stampProfileModTemplate(
   }) as ProfileModResult<ProfileModTemplateInstanceRecord>
 }
 
+export function stampedControlsMatchTemplate(
+  controls: readonly ProfileModIdentityPair[],
+  mod: ProfileModDocument,
+  template: ProfileModTemplateRecord,
+): boolean {
+  const sourceParts = listModPartIdentities(template.payload.mod)
+  if (sourceParts.length !== controls.length) return false
+  const currentPartsById = new Map(
+    listModPartIdentities(mod).map((identity) => [identity.sourceId, identity] as const),
+  )
+  return controls.every((pair, index) => {
+    const sourcePart = sourceParts[index]
+    if (!sourcePart || pair.sourceId !== sourcePart.sourceId) return false
+    const currentPart = currentPartsById.get(pair.instanceId)
+    return currentPart === undefined || currentPart.role === sourcePart.role
+  })
+}
+
 export function decodeProfileModRecord(value: unknown): ProfileModResult<ProfileModRecord> {
   const jsonError = jsonValidationError(value, '$', new WeakSet<object>())
   if (jsonError) return invalid(jsonError)

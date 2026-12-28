@@ -517,6 +517,35 @@ describe('GUI-owned Profile projection', () => {
       'invalid',
       /cannot verify its stamped template origin/,
     )
+
+    const futureVersion: GuiNewModOrigin = {
+      ...stamped.origin,
+      sourceTemplateVersion: sourceTemplate.payload.templateVersion + 1,
+    }
+    expectProjectionError(
+      () => mergeGuiProfileSnapshot(base, projectionRequest(base, {
+        boardReplacements: { 'idea-main': board },
+        newModOrigins: { 'card-new-stamped-mod': futureVersion },
+      }), projectionDependencies(fixture)),
+      'invalid',
+      /cannot verify its stamped template origin/,
+    )
+
+    const wrongInstance: GuiNewModOrigin = {
+      ...stamped.origin,
+      sourceToInstanceIdMap: {
+        ...stamped.origin.sourceToInstanceIdMap,
+        mod: { ...stamped.origin.sourceToInstanceIdMap.mod, instanceId: 'mod-someone-else' },
+      },
+    }
+    expectProjectionError(
+      () => mergeGuiProfileSnapshot(base, projectionRequest(base, {
+        boardReplacements: { 'idea-main': board },
+        newModOrigins: { 'card-new-stamped-mod': wrongInstance },
+      }), projectionDependencies(fixture)),
+      'invalid',
+      /cannot verify its stamped template origin/,
+    )
   })
 
   it('preserves exact trusted Intent attribution across sequential GUI commits', () => {

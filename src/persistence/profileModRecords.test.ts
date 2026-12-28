@@ -15,6 +15,7 @@ import {
   decodeProfileModRecord,
   deleteProfileModTemplate,
   stampProfileModTemplate,
+  stampedControlsMatchTemplate,
   updateProfileModTemplate,
 } from './profileModRecords'
 
@@ -56,6 +57,45 @@ describe('Profile Mod v2 records', () => {
     expect('id' in mod).toBe(false)
     if (!created.ok) return
     expect(decodeProfileModRecord(created.value)).toEqual(created)
+  })
+
+  it('accepts swapped Pad axes, and refuses missing items or items that moved to another role', () => {
+    const stampOf = (kind: 'pad' | 'matrix') => {
+      const template = createUserProfileModTemplate({
+        profileId: 'profile-synthetic',
+        templateId: `mod-template-${kind}`,
+        createdAt: CREATED_AT,
+        mod: seed(kind),
+      })
+      if (!template.ok) throw new Error(template.message)
+      const parts = listModPartIdentities(template.value.payload.mod)
+      const stamped = stampProfileModTemplate(template.value, {
+        boardRecordId: 'board:synthetic',
+        cardId: 'card-synthetic',
+        instanceId: 'mod-synthetic',
+        controlIds: parts.map(({ role, ordinal }) => `stamped-${role}-${ordinal}`),
+        stampedAt: CREATED_AT,
+      })
+      if (!stamped.ok) throw new Error(stamped.message)
+      const { idMap, mod } = stamped.value.payload
+      return { template: template.value, controls: idMap.controls, mod: structuredClone(mod) as Mod }
+    }
+
+    const pad = stampOf('pad')
+    expect(stampedControlsMatchTemplate(pad.controls, pad.mod, pad.template)).toBe(true)
+    if (pad.mod.kind !== 'pad') throw new Error('Expected a Pad')
+    const { x, y } = pad.mod.state.axes
+    pad.mod.state.axes = { x: y, y: x }
+    expect(stampedControlsMatchTemplate(pad.controls, pad.mod, pad.template)).toBe(true)
+    expect(stampedControlsMatchTemplate(pad.controls.slice(0, 1), pad.mod, pad.template)).toBe(false)
+
+    const matrix = stampOf('matrix')
+    expect(stampedControlsMatchTemplate(matrix.controls, matrix.mod, matrix.template)).toBe(true)
+    if (matrix.mod.kind !== 'matrix') throw new Error('Expected a Matrix')
+    const row = matrix.mod.state.rows[0]!
+    const column = matrix.mod.state.cols[0]!
+    ;[row.id, column.id] = [column.id, row.id]
+    expect(stampedControlsMatchTemplate(matrix.controls, matrix.mod, matrix.template)).toBe(false)
   })
 
   it('rejects legacy/root-ID Mod documents, repaired documents, axis 1, and future axes explicitly', () => {
