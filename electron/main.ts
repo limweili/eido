@@ -109,7 +109,7 @@ import {
 } from './profileMcpLiveBridge'
 import { runProfileMcpStdio } from './profileMcpStdio'
 import { waitForProfileProofDriver } from './profileProofDriver'
-import { requestRendererProfileCheckpoint } from './profileRendererCheckpoint'
+import { RendererFailureShownError, requestRendererProfileCheckpoint } from './profileRendererCheckpoint'
 import { requestRendererProfileAgentBarrier } from './profileRendererAgentBarrier'
 import {
   createProfileAgentRunRendererBroker,
@@ -1024,7 +1024,7 @@ function requestJoinedShutdown(): Promise<void> {
     onFailure: ({ cause }) => shellCall(() => (
       failClosed(
         cause instanceof Error ? cause : new Error('Installed Profile shutdown failed'),
-        boardsWereOpened ? 'quit' : 'silent',
+        boardsWereOpened && !(cause instanceof RendererFailureShownError) ? 'quit' : 'silent',
       )
     )),
     onSuccess: () => Effect.sync(() => {

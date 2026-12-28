@@ -7,13 +7,14 @@ const TITLE = 'Eido had to close'
 const OPEN_AGAIN = 'Open Eido again'
 const CLOSE = 'Close'
 const LAST_CHANGES = 'Your Boards are kept up to the last save, but your last changes may be missing.'
+const START_AGAIN = 'Open Eido again. If it still does not start, keep your Eido files and ask for help at github.com/limweili/eido/issues.'
 const TRY_AGAIN = 'Open Eido again to go on. If this happens again, restart your computer.'
 
 const DETAILS: Readonly<Record<ClosedReason, string>> = {
   saving: `Eido could not save safely, so it stopped. ${LAST_CHANGES}\n\n${TRY_AGAIN}`,
   window: `The Eido window stopped working. ${LAST_CHANGES}\n\n${TRY_AGAIN}`,
   quit: `Eido could not close normally. ${LAST_CHANGES}\n\n${TRY_AGAIN}`,
-  start: `Eido could not start. Your Boards are still on this computer.\n\n${TRY_AGAIN}`,
+  start: `Eido could not start. Your Boards are still on this computer.\n\n${START_AGAIN}`,
   newer: 'Your Boards were saved by a newer Eido. Download the newest Eido from eido.so to open them.',
   busy: 'Another copy of Eido or an AI tool is using your Boards. Close it, then open Eido again.',
 }

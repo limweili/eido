@@ -11,6 +11,10 @@ import {
 
 export const DEFAULT_RENDERER_CHECKPOINT_TIMEOUT_MS = 10_000
 
+export class RendererFailureShownError extends Error {
+  override readonly name = 'RendererFailureShownError'
+}
+
 export type ProfileCheckpointIpc = Readonly<{
   on(
     channel: typeof PROFILE_BRIDGE_CHANNEL,
@@ -67,7 +71,11 @@ export function requestRendererProfileCheckpoint({
       }
       if (acknowledgement.token !== token) return
       if (!acknowledgement.ok) {
-        finish({ error: new Error('Renderer Profile checkpoint failed') })
+        finish({
+          error: acknowledgement.failureShown
+            ? new RendererFailureShownError('Renderer Profile checkpoint failed after its failure screen')
+            : new Error('Renderer Profile checkpoint failed'),
+        })
         return
       }
       finish({ ack: acknowledgement })

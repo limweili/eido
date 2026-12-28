@@ -213,6 +213,7 @@ export type ProfileRendererPersistenceOptions = Readonly<{
 
 export type ProfileRendererCheckpointHandlerOptions = Readonly<{
   prepareForCheckpoint?: () => Promise<void>
+  failureIsShown?: () => boolean
 }>
 
 export type ProfileRendererPortableExportRequest = Readonly<
@@ -328,7 +329,11 @@ export function registerProfileRendererCheckpointHandler(
         }))
       })
       .catch(() => {
-        dispatchAck(Object.freeze({ token: detail.token, ok: false }))
+        dispatchAck(Object.freeze({
+          token: detail.token,
+          ok: false,
+          failureShown: options.failureIsShown?.() ?? false,
+        }))
       })
       .finally(() => {
         inFlightToken = undefined

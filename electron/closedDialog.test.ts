@@ -23,6 +23,8 @@ const eido = vi.hoisted(() => ({
   failToStart: undefined as undefined | (() => unknown),
   failToStop: false,
   failToStopTools: false,
+  failureShown: undefined as boolean | undefined,
+  ipc: undefined as unknown as EventEmitter,
   host: undefined as unknown as OpenOptions,
   session: undefined as unknown as Parameters<typeof createInstalledProfileMainSession>[0],
   updater: undefined as unknown as Parameters<typeof startInstalledUpdater>[0],
@@ -37,7 +39,13 @@ vi.mock('electron', async () => {
       mainFrame: { url: 'eido://app/', processId: 1, routingId: 1 },
       session: { enableNetworkEmulation: nothing },
       isDestroyed: () => this.gone,
-      send: nothing,
+      send: (channel: string, { version, kind, token }: Record<string, unknown>) => {
+        if (kind !== 'checkpoint-request') return
+        const { webContents } = this
+        eido.ipc.emit(channel, { sender: webContents, senderFrame: webContents.mainFrame }, {
+          version, kind: 'checkpoint-ack', token, ok: false, failureShown: eido.failureShown,
+        })
+      },
       setWindowOpenHandler: nothing,
       getURL: () => 'eido://app/',
     })
@@ -70,6 +78,7 @@ vi.mock('electron', async () => {
     quit: () => { eido.steps.push('quit') },
   })
   Object.defineProperty(eido.app, 'isPackaged', { get: () => eido.packaged })
+  eido.ipc = Object.assign(new EventEmitter(), { handle: nothing, removeHandler: nothing })
   const electron: Record<string | symbol, unknown> = {
     app: eido.app,
     BrowserWindow: Window,
@@ -82,7 +91,7 @@ vi.mock('electron', async () => {
         return { response: options.buttons!.indexOf(eido.press), checkboxChecked: false }
       },
     },
-    ipcMain: Object.assign(new EventEmitter(), { handle: nothing, removeHandler: nothing }),
+    ipcMain: eido.ipc,
     Menu: { buildFromTemplate: nothing, setApplicationMenu: nothing },
     protocol: { registerSchemesAsPrivileged: nothing, handle: nothing },
     session: {
@@ -125,7 +134,15 @@ vi.mock('./installedProfileMainSession', async (original) => {
     ...real,
     createInstalledProfileMainSession(options: typeof eido.session) {
       eido.session = options
-      return real.createInstalledProfileMainSession(options)
+      const session = real.createInstalledProfileMainSession(options)
+      if (eido.failureShown === undefined) return session
+      return {
+        ...session,
+        async shutdown() {
+          await options.requestCheckpoint()
+          throw new Error('Synthetic save success')
+        },
+      }
     },
   }
 })
@@ -159,6 +176,7 @@ beforeEach(() => {
     failToStart: undefined,
     failToStop: false,
     failToStopTools: false,
+    failureShown: undefined,
     updater: undefined,
   })
   Object.assign(process, { resourcesPath: eido.root })
@@ -254,6 +272,22 @@ describe('when Eido has to close', () => {
     expect(eido.shown!.detail).toContain('The Eido window stopped working.')
   })
 
+  it('says that the window stopped working when it closed by itself', async () => {
+    await startAndOpenBoards()
+    eido.window.emit('closed')
+    await ended()
+
+    expect(eido.shown!.detail).toContain('The Eido window stopped working.')
+  })
+
+  it('says that it could not save safely when an agent edit cannot be undone', async () => {
+    await startAndOpenBoards()
+    eido.host.onRendererAgentMutationBarrierFailure!(new Error('Synthetic barrier failure'))
+    await ended()
+
+    expect(eido.shown!.detail).toContain('Eido could not save safely')
+  })
+
   it('lets the computer shut down while the message is open', async () => {
     const preventDefault = vi.fn()
     eido.whileShown = () => { eido.app.emit('before-quit', { preventDefault }) }
@@ -265,7 +299,8 @@ describe('when Eido has to close', () => {
     expect(preventDefault).not.toHaveBeenCalled()
   })
 
-  it('says when it could not save as the user closed it', async () => {
+  it.each([undefined, false])('says when it could not save as the user closed it, failure screen %s', async (failureShown) => {
+    eido.failureShown = failureShown
     await startAndOpenBoards()
     eido.window.close()
     await ended()
@@ -278,7 +313,7 @@ describe('when Eido cannot start', () => {
   it.each([
     ['unsupported-future-version', 'Download the newest Eido from eido.so', ['Close']],
     ['busy', 'Close it, then open Eido again.', ['Open Eido again', 'Close']],
-    ['internal', 'Eido could not start. Your Boards are still on this computer.', ['Open Eido again', 'Close']],
+    ['internal', 'ask for help at github.com/limweili/eido/issues', ['Open Eido again', 'Close']],
   ] as const)('says what to do after %s', async (code, advice, buttons) => {
     eido.failToStart = async () => {
       const { ProfileUtilityClientError } = await import('./profileUtilityClient')
@@ -313,6 +348,14 @@ describe('Eido closes without a message', () => {
     await start()
     eido.window.close()
     await expectNoMessage()
+  })
+
+  it('when the user closes it because its failure screen said so', async () => {
+    eido.failureShown = true
+    await startAndOpenBoards()
+    eido.window.close()
+    await expectNoMessage()
+    expect(eido.steps).toContain('Profile closed')
   })
 
   it('when the update restarts it', async () => {

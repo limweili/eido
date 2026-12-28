@@ -190,7 +190,7 @@ describe('Profile renderer persistence clean-up', () => {
     await expect(persistence.restoreRecovery('candidate')).rejects.toThrow('Profile recovery restore failed')
   })
 
-  it('answers a failed checkpoint and takes the next one', async () => {
+  it.each([true, false])('answers a failed checkpoint with failure screen %s and takes the next one', async (failureShown) => {
     const target = new EventTarget()
     const answers: unknown[] = []
     target.addEventListener(PROFILE_RENDERER_CHECKPOINT_ACK_EVENT, (event) => {
@@ -200,13 +200,13 @@ describe('Profile renderer persistence clean-up', () => {
     const unregister = registerProfileRendererCheckpointHandler(target, {
       schedule: () => 1,
       flush: async () => ({ generation: 1, nativeGeneration: 1, revision: 8 }),
-    }, capture)
+    }, capture, { failureIsShown: () => failureShown })
     const request = (token: string) => target.dispatchEvent(
       new CustomEvent(PROFILE_RENDERER_CHECKPOINT_REQUEST_EVENT, { detail: { token } }),
     )
 
     request('first')
-    await vi.waitFor(() => expect(answers).toEqual([{ token: 'first', ok: false }]))
+    await vi.waitFor(() => expect(answers).toEqual([{ token: 'first', ok: false, failureShown }]))
     request('second')
     await vi.waitFor(() => expect(answers).toHaveLength(2))
     expect(answers[1]).toMatchObject({ token: 'second', ok: true, revision: 8 })

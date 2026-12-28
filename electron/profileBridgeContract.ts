@@ -62,7 +62,7 @@ export type ProfileRendererCheckpointAck =
       nativeGeneration: number
       revision: number
     }>
-  | Readonly<{ token: string; ok: false }>
+  | Readonly<{ token: string; ok: false; failureShown: boolean }>
 
 export type ProfileCheckpointWireRequest = Readonly<{
   version: typeof PROFILE_BRIDGE_VERSION
@@ -566,7 +566,8 @@ export function assertProfileCheckpointWireAck(candidate: unknown): ProfileCheck
     throw new Error('Profile checkpoint acknowledgement was denied')
   }
   if (!candidate.ok) {
-    if (!hasExactKeys(candidate, ['kind', 'ok', 'token', 'version'])) {
+    if (!hasExactKeys(candidate, ['failureShown', 'kind', 'ok', 'token', 'version'])
+      || typeof candidate.failureShown !== 'boolean') {
       throw new Error('Profile checkpoint acknowledgement was denied')
     }
     return Object.freeze(candidate) as ProfileCheckpointWireAck
