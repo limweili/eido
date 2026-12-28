@@ -155,7 +155,7 @@ describe('OpenRouter completion boundary', () => {
 
   it.each([
     [401, 'Invalid API key', 'bad-key'],
-    [403, 'Access denied', 'bad-key'],
+    [403, 'Access denied', 'key-blocked'],
     [402, 'Insufficient credits', 'http-402: Insufficient credits'],
     [429, 'Rate limited', 'http-429: Rate limited'],
     [500, 'Provider error', 'http-500: Provider error'],

@@ -15,7 +15,7 @@ import * as aiAccess from '../brain/aiAccess'
 import { CARD_COMPACTION_SYSTEM_PROMPT } from '../brain/cardContextCompaction'
 import { forgetCardNotesForTests, runFollowUp } from '../brain/followUpRunner'
 import { recordModelWindow, resetModelWindowsForTests } from '../brain/modelWindows'
-import { AiError } from '../brain/openRouter'
+import { AiError, InterruptedAnswerError } from '../brain/openRouter'
 import { researchJobOf } from '../brain/researchJobMeta'
 import { restartHold } from '../shared/unsentWork'
 import { projectBoardAt } from './timeline'
@@ -12180,6 +12180,70 @@ describe('installed Profile store wiring', () => {
     const bgProjected = projectBoardAt(savedBgBoard, Date.now() + 60_000)
     const bgProjectedNonGhost = bgProjected.cards.filter((c) => !bgProjected.ghostCardIds.has(c.id))
     expect(bgProjectedNonGhost.some((c) => c.kind === 'result')).toBe(false)
+  })
+
+  it.each([
+    ['answer-cut-off', 'errAnswerCutOff', true], ['http-429', 'errRateLimited', false],
+  ])('keeps the chosen version of a Result that fails with %s after the user opened another Board', async (reason, message, keepsText) => {
+    const base = structuredClone(createCompleteProfileFixture().snapshot)
+    const away: IdeaSummary = { ...IDEA, id: 'idea-away', name: 'Away' }
+    const ask: Card = { id: 'ask-cut', kind: 'askAi', position: { x: 0, y: 0 }, blocks: [{ id: 'ask-cut-text', text: 'Question' }] }
+    let saved: typeof base = {
+      ...base, activeIdeaId: IDEA.id, ideas: [IDEA, away], modInstances: [],
+      boards: { [IDEA.id]: board([ask]), [away.id]: board() },
+    }
+    let generation = 0
+    const bridge = {
+      hydrate: async () => ({ ok: true, value: {
+        intentActorId: 'actor-synthetic', snapshot: saved,
+        acknowledgement: { epoch: `epoch-${saved.revision}`, revision: saved.revision },
+      } }),
+      ackHydration: async (epoch: string, revision: number) => ({ ok: true, value: { acknowledged: true, epoch, revision } }),
+      commitGuiProjection: async (projection: Parameters<InstalledProfileBridge['commitGuiProjection']>[0]) => {
+        generation += 1
+        saved = {
+          ...saved, revision: saved.revision + 1, activeIdeaId: projection.activeIdeaId, ideas: [...structuredClone(projection.ideas)],
+          boards: Object.fromEntries(projection.ideas.map((idea) => [
+            idea.id, projection.boardReplacements[idea.id] ?? saved.boards[idea.id]!,
+          ])),
+        }
+        return { ok: true, value: { generation, revision: saved.revision, durable: true, dirty: false } }
+      },
+      flush: async () => ({ ok: true, value: { generation, revision: saved.revision } }),
+    } as unknown as InstalledProfileBridge
+    configureGraphPersistence({ kind: 'packaged-profile', persistence: createProfileRendererPersistence(bridge) })
+    useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
+    await useGraph.getState().hydrate()
+    useGraph.setState((state) => ({ settings: { ...state.settings, apiKey: 'sk-synthetic', model: 'synthetic/model' } }))
+
+    for (const text of ['Whole answer', 'Newer answer']) {
+      await runCard(ask.id, { stream: async (_prompt, options) => { options.onChunk(text); return text } })
+    }
+    const before = useGraph.getState().outputs[0]!
+    useGraph.getState().chooseVersion(before.id, before.versions[0]!.id)
+    let breakOff!: () => void
+    let started!: () => void
+    const streaming = new Promise<void>((resolve) => { started = resolve })
+    const pending = runCard(ask.id, { stream: async (_prompt, options) => {
+      options.onChunk('Half an ')
+      await new Promise<void>((resolve) => { breakOff = resolve; started() })
+      options.onChunk('answer')
+      throw keepsText ? new InterruptedAnswerError('answer-cut-off', 'Half an answer') : new AiError(reason)
+    } })
+    await streaming
+    await useGraph.getState().loadIdea(away.id)
+    breakOff()
+    expect(await pending).toMatchObject({ ok: false, reason: 'failed', message })
+    await useGraph.getState().flushBackgroundIdeaWrites(IDEA.id)
+
+    const output = saved.boards[IDEA.id]!.outputs[0]!
+    expect(output.versions).toMatchObject([
+      { text: 'Whole answer' },
+      { text: 'Newer answer' },
+      ...(keepsText ? [{ text: 'Half an answer', provisional: true, provisionalReason: 'failed' }] : []),
+    ])
+    expect(output.chosenVersionId).toBe(output.versions[0]!.id)
+    expect(saved.boards[IDEA.id]!.runs.map((run) => run.status)).toEqual(['done', 'done', 'failed'])
   })
 
   it('preserves exact append-only Intent prefix under real mergeGuiProfileProjection across concurrent edits, checkpoints, and competing follow-up turns', async () => {

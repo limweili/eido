@@ -33,7 +33,7 @@ import { SourceChangedBadge } from './SourceChangedBadge'
 import { useConversationStart, useReturnedConversationMessage } from './useConversationStart'
 import { useCardHighlights } from './useCardHighlights'
 import { VersionSwitcher } from './VersionSwitcher'
-import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
+import { incompleteFailureText, makeBudgetLabel, provisionalReasonLabel, shownFailureText } from './cardChrome'
 
 export const ConversationResultCard = memo(function ConversationResultCard({ id, selected, data }: NodeProps) {
   const cardPresent = useGraph((s) => Boolean(s.graph().cardById(id)))
@@ -137,7 +137,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
 
   const provisionalLabel = provisionalReasonLabel(chosen?.provisionalReason)
   const showFailedProvisional = Boolean(
-    chosen?.provisional && chosen.provisionalReason === 'failed' && versions.length <= 1,
+    chosen?.provisional && chosen.provisionalReason === 'failed',
   )
   const showProvisionalCallout = Boolean(
     !showFailedProvisional && chosen?.provisional && versions.length <= 1,
@@ -232,7 +232,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
 
         {showFailedProvisional ? (
           <Callout tone="avoid" className="result-provisional-callout">
-            {words.resultFailureNextStep}
+            {hasText && chosen?.provisionalMessage ? incompleteFailureText(chosen.provisionalMessage) : shownFailureText(chosen?.provisionalMessage, 'nothing')}
           </Callout>
         ) : showProvisionalCallout ? (
           <Callout

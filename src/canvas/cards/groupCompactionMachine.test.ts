@@ -104,6 +104,11 @@ describe('deriveCompactionView', () => {
       .toEqual({ kind: 'failed' })
   })
 
+  it('a failed version reads as failed beside other versions too', () => {
+    expect(view({ versions: 2, chosen: { provisional: true, provisionalReason: 'failed' } }))
+      .toEqual({ kind: 'failed' })
+  })
+
   it('running wins over an older failure', () => {
     expect(view({
       launch: { kind: 'starting', baselineRunId: 'r' },

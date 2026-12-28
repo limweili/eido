@@ -35,7 +35,7 @@ import {
 import { runGroupCompression, type CompletionStream } from './runEngine'
 import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
-import { participantTurnCount, startParticipantMessage, userMessage } from './transcript'
+import { INCOMPLETE_TURN_NOTE, participantTurnCount, startParticipantMessage, userMessage } from './transcript'
 import {
   aiAccessFailure,
   resolveEngineAiAccess,
@@ -972,6 +972,9 @@ async function runConversationVariation(
           cancelRun()
           await executionBatch.release('cancelled')
           return { ok: true, versionId, status: 'canceled', artifacts }
+        }
+        if (currentTranscript(versionId).find((entry) => entry.id === message.id)?.text.trim()) {
+          useGraph.getState().appendTranscriptChunk(versionId, message.id, INCOMPLETE_TURN_NOTE)
         }
         useGraph.getState().failConversationRun(runId, plainError(err))
         await executionBatch.release('failed')

@@ -22,6 +22,7 @@ import {
   type ConversationStream,
 } from './conversationRunner'
 import { useGraph } from '../graph/store'
+import { chosenVersion, isCutOffVersion } from '../graph/graphHelpers'
 import type { SavedBoard } from '../graph/types'
 
 export type AgentRunExecutorFailure =
@@ -474,8 +475,14 @@ function projectOwnedAdmissionChanges(
   }
 
   for (const [outputId, latestOwnedVersionId] of latestOwnedVersionIdByOutputId) {
-    if (board.outputs.find((output) => output.id === outputId)?.chosenVersionId
-      !== latestOwnedVersionId) return undefined
+    const output = board.outputs.find((candidate) => candidate.id === outputId)
+    const chosenId = output?.chosenVersionId
+    if (chosenId === latestOwnedVersionId) continue
+    const wentBack = chosenId !== undefined
+      && isCutOffVersion(output!.versions.find((version) => version.id === latestOwnedVersionId))
+      && (ownedVersionIdsByOutputId.get(outputId)!.has(chosenId)
+        || chosenId === chosenVersion(baselineOutputs.get(outputId))?.id)
+    if (!wentBack) return undefined
   }
 
   const outputs: SavedBoard['outputs'] = []

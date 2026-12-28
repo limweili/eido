@@ -898,6 +898,28 @@ describe('Group Details version stage', () => {
     expect(memberBody(dialog, 'bare').querySelector('.group-member-version')).toBeNull()
   })
 
+  it('marks only the cut-off version of a Result member as incomplete', async () => {
+    const user = userEvent.setup()
+    reset({
+      cards: [{
+        id: 'pricing', kind: 'result', title: 'Pricing result', blocks: [], position: { x: -300, y: 0 }, groupId: GROUP,
+      }, groupCard()],
+      outputs: [{
+        id: 'pricing-output', resultCardId: 'pricing', chosenVersionId: 'p2',
+        versions: [
+          version('p1', 1, 'Whole draft'),
+          version('p2', 2, 'Half a dr', { provisional: true, provisionalReason: 'failed' }),
+        ],
+      }],
+    })
+    renderGroup()
+    const dialog = await openDetails(user)
+    await user.click(memberDisclosure(dialog, 'pricing'))
+    const [whole, cutOff] = Array.from(memberBody(dialog, 'pricing').querySelectorAll<HTMLElement>('.group-member-version'))
+    expect(within(whole!).queryByText(words.groupIncompleteVersion)).toBeNull()
+    expect(within(cutOff!).getByText(words.groupIncompleteVersion)).toBeInTheDocument()
+  })
+
   it('reads a Mod member through its Mod context, not compiler labels', async () => {
     const user = userEvent.setup()
     const modV2 = createSeedMod('switch', { title: 'Tone switch' })
