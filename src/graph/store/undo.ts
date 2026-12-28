@@ -32,6 +32,7 @@ import type { Selection, SetGraph, GetGraph, GraphCore } from './types'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { stageKnownOriginsIntroducedBetween } from './profileSession'
+import { replayStepOnLiveBoard, withoutMissingGroups } from './stepReplay'
 
 export type UndoActions = {
   undo: () => void
@@ -43,17 +44,21 @@ export type UndoActions = {
   ) => void
 }
 
-function highlightsAfterReplay(base: BoardCommitState, replayed: BoardCommitState): Highlight[] {
+function highlightsAfterReplay(
+  base: BoardCommitState,
+  replayed: BoardCommitState,
+  recorded: Highlight[],
+): Highlight[] {
   const baseCardIds = new Set(base.cards.map((card) => card.id))
   const cardIds = new Set(replayed.cards.map((card) => card.id))
   const tagIds = new Set(replayed.highlightTags.map((tag) => tag.id))
   const liveById = new Map(base.highlights.map((highlight) => [highlight.id, highlight]))
-  const replayedIds = new Set(replayed.highlights.map((highlight) => highlight.id))
+  const recordedIds = new Set(recorded.map((highlight) => highlight.id))
   const next = [
-    ...replayed.highlights.flatMap((highlight) => (
+    ...recorded.flatMap((highlight) => (
       liveById.get(highlight.id) ?? (baseCardIds.has(highlight.cardId) ? [] : highlight)
     )),
-    ...base.highlights.filter((highlight) => !replayedIds.has(highlight.id)),
+    ...base.highlights.filter((highlight) => !recordedIds.has(highlight.id)),
   ].filter((highlight) => cardIds.has(highlight.cardId) && tagIds.has(highlight.tagId))
   return next.length === base.highlights.length
     && next.every((highlight, index) => highlight === base.highlights[index])
@@ -83,7 +88,7 @@ export function createUndoActions(
     nextCards: readonly Card[],
   ): Card[] => {
     let baseById: Map<string, Card> | undefined
-    return nextCards.map((card, index) => {
+    return withoutMissingGroups(nextCards).map((card, index) => {
       let live: Card | undefined = baseCards[index]
       if (!live && !baseById) return card
       if (live?.id !== card.id) {
@@ -147,15 +152,17 @@ export function createUndoActions(
   }
 
   const replayRingEntry = (
-    entry: PatchUndoEntry,
+    recorded: PatchUndoEntry,
     direction: 'undo' | 'redo',
     events: IntentLogEventDraft[],
   ) => {
     if (!profileMutationAdmitted()) return
-    const patches = direction === 'undo' ? entry.inversePatches : entry.forwardPatches
     const base = boardCommitState()
+    const { patches, entry: refreshed } = replayStepOnLiveBoard(base, recorded, direction)
+    const entry = { ...refreshed, highlightsBeforeReplay: base.highlights }
     const patched = applyRingPatches(base, patches)
-    const replayed = { ...patched, highlights: highlightsAfterReplay(base, patched) }
+    const recordedHighlights = recorded.highlightsBeforeReplay ?? patched.highlights
+    const replayed = { ...patched, highlights: highlightsAfterReplay(base, patched, recordedHighlights) }
     const next: BoardCommitState = {
       ...replayed,
       cards: preserveLiveCardSettings(base.cards, replayed.cards),

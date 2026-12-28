@@ -38,6 +38,7 @@ export type PatchUndoEntry = {
   createdAt: string
   inversePatches: Patch[]
   forwardPatches: Patch[]
+  highlightsBeforeReplay?: Highlight[]
 }
 
 export type UndoEntry = HistoryEntry | PatchUndoEntry

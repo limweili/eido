@@ -340,6 +340,73 @@ describe('Highlights when a Card comes back or goes away on undo and redo', () =
     await expectLaterSaveToReachDisk('first-note')
   })
 
+  const creations = [
+    ['a new Note', 1, async () => {
+      const cardId = store().addCard('note', { x: 0, y: 900 })
+      store().setCardText(cardId, 'Streamed text')
+      return cardId
+    }],
+    ['a finished answer', 2, async () => {
+      const run = beginRun()
+      store().appendVersionText(run.versionId, 'Streamed answer', 'first')
+      await store().finishRun(run.runId, 'first')
+      return run.resultCardId
+    }],
+  ] as const
+
+  const times = (count: number, replay: () => void) => {
+    for (let step = 0; step < count; step += 1) replay()
+  }
+
+  it.each(creations)('brings the Highlight on %s back after Undo and Redo of its %i recorded steps', async (_name, steps, create) => {
+    const before = highlightNote()
+    const cardId = await create()
+    const highlight = store().addHighlight({ cardId, text: 'Streamed', occurrence: 0 })!
+    const after = highlightNote('note')
+
+    for (let round = 0; round < 2; round += 1) {
+      times(steps, store().undo)
+      await persistence.flush()
+      expect((await savedBoard('first')).cards.map(({ id }) => id)).not.toContain(cardId)
+      expect(await highlightIds()).toEqual([before, after])
+
+      times(steps, store().redo)
+      await persistence.flush()
+      expect((await savedBoard('first')).cards.map(({ id }) => id)).toContain(cardId)
+      expect(await highlightIds()).toEqual([before, highlight, after])
+    }
+    await expectLaterSaveToReachDisk('first-note')
+  })
+
+  it.each(creations)('leaves out a Highlight on %s that was removed between two rounds of Undo and Redo of its %i recorded steps', async (_name, steps, create) => {
+    const cardId = await create()
+    const highlight = store().addHighlight({ cardId, text: 'Streamed', occurrence: 0 })!
+    times(steps, store().undo)
+    times(steps, store().redo)
+    store().removeHighlight(highlight)
+
+    times(steps, store().undo)
+    times(steps, store().redo)
+    await persistence.flush()
+
+    expect((await savedBoard('first')).cards.map(({ id }) => id)).toContain(cardId)
+    expect(await highlightIds()).toEqual([])
+  })
+
+  it.each(creations)('keeps saving when the Tag of a Highlight on %s is deleted before Redo of its %i recorded steps', async (_name, steps, create) => {
+    const cardId = await create()
+    store().addHighlight({ cardId, text: 'Streamed', occurrence: 0 })
+    times(steps, store().undo)
+    store().deleteHighlightTag('first-tag-key')
+
+    times(steps, store().redo)
+    await persistence.flush()
+
+    expect((await savedBoard('first')).cards.map(({ id }) => id)).toContain(cardId)
+    expect(await highlightIds()).toEqual([])
+    await expectLaterSaveToReachDisk('first-note')
+  })
+
   it('leaves the Highlight list untouched when undo removes no Highlight', () => {
     highlightNote()
     const highlights = store().highlights
