@@ -13,7 +13,7 @@
 - **Portable Export:** A self-contained export of Eido data that another Profile can import, without API keys.
 - **Card:** Any item on a Board, such as a note, image, Ask AI Card, result, Mod, Group, conversation, or title.
 - **Connection:** A directed link between two Cards, either **Strong** (main material for the AI) or **Light** (background the AI can borrow from). The AI receives both.
-- **Avoid Connection:** A Connection telling the AI to steer clear of the linked Card or idea.
+- **Avoid Connection:** A Connection telling the AI to steer clear of the linked Card or idea. The AI still receives the Card, so Avoid does not make it private.
 - **Card Deep Link:** An `eido://app/` URL that opens a specific Card on a specific Board.
 - **Link Preview:** The title, summary text, and preview image fetched for a public URL on a note.
 - **Playback:** A timeline replay showing how a Board changed over time.
