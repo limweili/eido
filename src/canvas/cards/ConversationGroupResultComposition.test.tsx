@@ -9,12 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as conversationRunner from '../../brain/conversationRunner'
 import { startConversation, takeReturnedConversationMessage } from '../../brain/conversationStarts'
 import * as runEngine from '../../brain/runEngine'
+import { INCOMPLETE_TURN_NOTE } from '../../brain/transcript'
 import { planAiExecution } from '../../brain/executionPlan'
 import { useGraph } from '../../graph/store'
 import type { Card, Connection, Output, OutputVersion, RunKind, RunRecord } from '../../graph/types'
 import { unsentTextOutOfView, unsentTexts } from '../../shared/unsentWork'
 import { updateWords } from '../../shared/updateWords'
-import { partialVersionKept, words } from '../../shared/words'
+import { cardChangedMeanwhile, partialVersionKept, words } from '../../shared/words'
 import { OverlayProvider } from '../../ui/overlays'
 import { ConversationCard } from './ConversationCard'
 import { ConversationResultCard } from './ConversationResultCard'
@@ -688,9 +689,42 @@ describe('Conversation Result and Group shared result chrome', () => {
     expect(screen.getByText('The final concern is addressed.')).toBeInTheDocument()
   })
 
+  it('calls a Conversation incomplete only when its last text broke off, and gives the cause once', async () => {
+    const turn = (id: string, text: string) => ({ id, speakerKind: 'participant' as const, speakerName: 'Critic', text })
+    const question = { id: 'question', speakerKind: 'user' as const, speakerName: words.you, text: 'And Monday?' }
+    const show = async (transcript: OutputVersion['transcript'], outcome: Awaited<ReturnType<typeof conversationRunner.runConversation>>) => {
+      const failed: OutputVersion = { ...conversationVersion, transcript, provisionalReason: 'failed', provisionalMessage: 'errProviderTrouble' }
+      reset([member, conversation, conversationResult], [conversationConnection], [{
+        id: 'failed-output', resultCardId: conversationResult.id, chosenVersionId: failed.id, versions: [failed],
+      }], [{ ...conversationRun, status: 'failed' }])
+      vi.spyOn(conversationRunner, 'runConversation').mockResolvedValue(outcome)
+      const view = renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+      await act(() => startConversation(conversation.id, conversationResult.id))
+      const boxes = [...view.container.querySelectorAll('.e-callout')].map((box) => box.textContent?.replace(/^!/, ''))
+      view.unmount()
+      return boxes
+    }
+    const artifacts = Object.freeze([])
+    const sameCause = { ok: false, reason: 'failed', message: 'errProviderTrouble', artifacts } as const
+    const whole = turn('whole', 'All is said.')
+    const half = turn('half', `Half a${INCOMPLETE_TURN_NOTE}`)
+    const silent = turn('silent', '')
+
+    expect(await show([whole, half], sameCause)).toEqual([`${words.incompleteText} ${words.errProviderTrouble}`])
+    expect(await show([whole, question, silent], sameCause)).toEqual([words.errProviderTrouble])
+    expect(await show([whole], sameCause)).toEqual([words.errProviderTrouble])
+    expect(await show([half, question, silent], sameCause)).toEqual([words.errProviderTrouble])
+    expect(await show([whole, half, question], sameCause)).toEqual([`${words.incompleteText} ${words.errProviderTrouble}`])
+    expect(await show([whole, half], { ...sameCause, message: 'errRateLimited' }))
+      .toEqual([`${words.incompleteText} ${words.errProviderTrouble}`, words.errRateLimited])
+    expect(await show([whole], { ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Budget', artifacts }))
+      .toEqual([words.errProviderTrouble, cardChangedMeanwhile('Budget')])
+  })
+
   it('says why a Conversation or a Group compaction was cut off', async () => {
     const cutOffVersion: OutputVersion = {
       ...conversationVersion, provisionalReason: 'failed', provisionalMessage: 'errAnswerCutOff',
+      transcript: [{ id: 'half', speakerKind: 'participant', speakerName: 'Critic', text: `Half a${INCOMPLETE_TURN_NOTE}` }],
     }
     const earlier: OutputVersion = { ...conversationVersion, id: 'earlier', number: 1, provisional: undefined, provisionalReason: undefined }
     reset([member, conversation, conversationResult], [conversationConnection], [{

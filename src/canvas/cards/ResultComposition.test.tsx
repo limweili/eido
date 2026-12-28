@@ -15,7 +15,7 @@ import {
 } from '../../graph/graphHelpers'
 import type { Card, Connection, FollowUpMessage, Output, OutputVersion, RunRecord } from '../../graph/types'
 import { renderMarkdown } from '../../shared/markdown'
-import { partialVersionKept, words } from '../../shared/words'
+import { cardChangedMeanwhile, partialVersionKept, words } from '../../shared/words'
 import { setOpenRouterWebSearchReminderDismissed } from '../../ui/openRouterWebSearchReminder'
 import { OverlayProvider } from '../../ui/overlays'
 import { DESIGN_TIMING_MS } from '../../ui/tokens'
@@ -424,6 +424,60 @@ describe('Plain Result composition', () => {
 
     it('points to no version when nothing arrived', () => {
       expect(show([wholeVersion], wholeVersion.id)).toBe(`${words.earlierVersionShown} ${words.errAnswerCutOff}`)
+    })
+
+    it('adds why a new variation stopped, unless that is the same reason', async () => {
+      const vary = async (outcome: Awaited<ReturnType<typeof runEngine.makeVariations>>) => {
+        vi.spyOn(runEngine, 'makeVariations').mockResolvedValue(outcome)
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+        return [...document.querySelectorAll('.e-callout')].map((box) => box.textContent!.replace(/^!/, ''))
+      }
+      const shown = show([wholeVersion, cutOffVersion], wholeVersion.id)
+      expect(await vary({ ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [] }))
+        .toEqual([shown, cardChangedMeanwhile('Facts')])
+      expect(await vary({ ok: false, reason: 'failed', message: 'errAnswerCutOff', artifacts: [] })).toEqual([shown])
+    })
+
+    it('drops why a variation stopped once the Ask AI Card has run again', async () => {
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({
+        ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [],
+      })
+      const boxes = () => [...document.querySelectorAll('.e-callout')].map((box) => box.textContent!.replace(/^!/, ''))
+      const shown = show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(boxes()).toEqual([shown, cardChangedMeanwhile('Facts')])
+
+      const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: 'gone', errorMessage: 'errRateLimited' }
+      act(() => useGraph.setState({ runs: [cutOffRun, newest] }))
+      expect(boxes()).toEqual([`${words.earlierVersionShown} ${words.errRateLimited}`])
+      act(() => useGraph.setState({ runs: [cutOffRun, { ...newest, producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }] }))
+      expect(boxes()).toEqual([])
+    })
+
+    it('keeps why a variation stopped when the Ask AI Card is disconnected', async () => {
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({ ok: false, reason: 'failed', message: 'errOutOfCredit', artifacts: [] })
+      show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      act(() => useGraph.setState({ connections: [] }))
+      expect(screen.getByText(words.errOutOfCredit)).toBeInTheDocument()
+    })
+
+    it('gives the reason of a variation whose own run is now the newest', async () => {
+      vi.spyOn(runEngine, 'makeVariations').mockImplementation(async () => {
+        useGraph.setState({ runs: [cutOffRun, { ...cutOffRun, id: 'own-run', producedVersionId: 'gone', errorMessage: 'errHarnessRepeating' }] })
+        return { ok: false, reason: 'failed', message: 'errHarnessRepeating', artifacts: [] }
+      })
+      show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(screen.getByText(words.errHarnessRepeating)).toBeInTheDocument()
+    })
+
+    it('does not repeat the reason of an older cut-off version', async () => {
+      const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({ ok: false, reason: 'failed', message: 'errAnswerCutOff', artifacts: [] })
+      show([cutOffVersion, wholeVersion], cutOffVersion.id, [cutOffRun, newest])
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(document.querySelectorAll('.e-callout')).toHaveLength(1)
     })
 
     it('does not talk about text on an empty card', () => {

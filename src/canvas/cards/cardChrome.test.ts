@@ -43,6 +43,10 @@ describe('shownFailureText', () => {
     expect(shownFailureText('errCouldNotReach', 'nothing')).toMatch(/key or connection/)
     expect(shownFailureText('errNoConnection', 'nothing')).not.toMatch(/key/)
   })
+
+  it('gives the same sentence for a general failure as the message of a new try', () => {
+    expect(shownFailureText('errGeneric', 'nothing')).toBe(words.errGeneric)
+  })
 })
 
 describe('provisionalReasonLabel', () => {

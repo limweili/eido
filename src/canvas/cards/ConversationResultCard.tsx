@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useGraph } from '../../graph/store'
 import { cancelConversation } from '../../brain/conversationRunner'
 import { startConversation, startConversationVariations, takeReturnedConversationMessage } from '../../brain/conversationStarts'
-import { flattenTranscript, userMessage } from '../../brain/transcript'
+import { flattenTranscript, lastTurnBrokeOff, userMessage } from '../../brain/transcript'
 import { modelLabel } from '../../brain/models'
 import { chosenVersion, textHasContent } from '../../graph/graphHelpers'
 import type { TranscriptMessage } from '../../graph/types'
@@ -139,6 +139,11 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
   const showFailedProvisional = Boolean(
     chosen?.provisional && chosen.provisionalReason === 'failed',
   )
+  const failedText = showFailedProvisional
+    ? lastTurnBrokeOff(transcript)
+      ? incompleteFailureText(chosen?.provisionalMessage)
+      : shownFailureText(chosen?.provisionalMessage, 'nothing')
+    : ''
   const showProvisionalCallout = Boolean(
     !showFailedProvisional && chosen?.provisional && versions.length <= 1,
   )
@@ -232,7 +237,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
 
         {showFailedProvisional ? (
           <Callout tone="avoid" className="result-provisional-callout">
-            {hasText && chosen?.provisionalMessage ? incompleteFailureText(chosen.provisionalMessage) : shownFailureText(chosen?.provisionalMessage, 'nothing')}
+            {failedText}
           </Callout>
         ) : showProvisionalCallout ? (
           <Callout
@@ -242,7 +247,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             {provisionalLabel}
           </Callout>
         ) : null}
-        {error && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
+        {error && !failedText.endsWith(error) && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
 
         <div className={`interjection ${dragBlock}`}>
           <Field
