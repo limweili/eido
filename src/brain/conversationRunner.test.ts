@@ -13,7 +13,7 @@ import {
   type ConversationStream,
 } from './conversationRunner'
 import * as aiAccess from './aiAccess'
-import { AiError, ContextOverflowError } from './openRouter'
+import { AiError, ContextOverflowError, InterruptedAnswerError } from './openRouter'
 import { cancelAiRun, runGroupCompression, type CompletionStream } from './runEngine'
 import { planConversationRun } from './executionPlan'
 import * as runLifecycle from './runLifecycle'
@@ -1100,7 +1100,21 @@ describe('runConversation with a changed Group', () => {
     changedGroup()
     const compactionStream = vi.fn<CompletionStream>(async () => { throw new AiError('unreachable') })
     expect(await runConversation('conv', { stream: fakeStream().stream, compactionStream }))
-      .toMatchObject({ ok: false, group: { label: 'Facts', cause: words.errCouldNotReach } })
+      .toMatchObject({ ok: false, group: { label: 'Facts', cause: words.errNoConnection } })
+  })
+
+  it('sends nothing and names the cause when the Group summary breaks off', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
+      options.onChunk('HALF-SUMMARY')
+      throw new InterruptedAnswerError('answer-cut-off', 'HALF-SUMMARY')
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream }))
+      .toMatchObject({ ok: false, group: { label: 'Facts', cause: words.errAnswerCutOff } })
+    expect(fake.instructions).toEqual([])
+    const facts = useGraph.getState().outputs.find(({ resultCardId }) => resultCardId === 'facts')!
+    expect(facts.versions.find(({ id }) => id === facts.chosenVersionId)?.text).not.toContain('HALF-SUMMARY')
   })
 
   it('gives a reason when the summary is stopped on the Group Card', async () => {

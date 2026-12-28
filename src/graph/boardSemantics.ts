@@ -7,7 +7,7 @@ import {
   effectiveCardCreatorKind,
   type CardCreatorFilter,
 } from './cardAuthorship'
-import { cardLabel, chosenVersion } from './graphHelpers'
+import { cardLabel, chosenVersion, isCutOffVersion } from './graphHelpers'
 import { graphIndexForBoard, type BoardGraphIndex, type GraphIndexBoard } from './graphIndex'
 import type { Card, Connection, Output, OutputVersion, RunRecord } from './types'
 import { isUnavailableAsset, unreadableCard } from './unreadable'
@@ -245,7 +245,7 @@ export function queryBoardSearchIndex(
 }
 
 function serializeVersion(version: OutputVersion, chosenVersionId: string | undefined): string[] {
-  const heading = `### Version ${version.number}${version.id === chosenVersionId ? ' · Chosen' : ''}`
+  const heading = `### Version ${version.number}${version.id === chosenVersionId ? ' · Chosen' : ''}${isCutOffVersion(version) ? ' · Incomplete' : ''}`
   const transcript = (version.transcript ?? []).flatMap((message) => [
     `${message.speakerName}:`,
     message.text,
