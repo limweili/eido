@@ -95,6 +95,8 @@ export function createSqliteProfileGuiProjectionAdapter(options: Readonly<{
     verifiedAssetCacheBytes += byteLength
   }
 
+  let latestCommittedAt = ''
+
   return Object.freeze({
     async authorizeOrdinaryIdeaCreate(ideaId) {
       if (!nonEmptyString(ideaId)) return profileServiceFailure('invalid')
@@ -102,7 +104,8 @@ export function createSqliteProfileGuiProjectionAdapter(options: Readonly<{
       let expiresAt: string
       let authorizationId: string
       try {
-        createdAt = now()
+        const wallClock = now()
+        createdAt = latestCommittedAt > wallClock ? latestCommittedAt : wallClock
         const createdMilliseconds = Date.parse(createdAt)
         authorizationId = createAuthorizationId()
         if (!canonicalTimestamp(createdAt) || !nonEmptyString(authorizationId)) {
@@ -179,6 +182,7 @@ export function createSqliteProfileGuiProjectionAdapter(options: Readonly<{
             return materializeNewModInstance(input)
           },
         })
+        if (request.committedAt > latestCommittedAt) latestCommittedAt = request.committedAt
         return store.commitGuiProjectionRevision({
           request,
           candidate: merged.logicalDocument,

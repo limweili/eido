@@ -27,7 +27,7 @@ import {
 } from '../profileBridgeContract'
 import { runProfileJsonCli } from '../profileJsonCli'
 import { requestRendererProfileAgentBarrier } from '../profileRendererAgentBarrier'
-import { createInstalledProfileSaveIdentity } from '../profileSaveIdentity'
+import { createMonotonicProfileSaveIdentityFactory } from '../profileSaveIdentity'
 import type { ProfileUtilityTransport } from '../profileUtilityClient'
 import { createProductionProfileSeed, createProfileUtilityHost, type ProfileUtilityHost } from '../profileUtilityHost'
 import { createProfileUtilityRequest, type ProfileUtilityInitializePayload } from '../profileUtilityProtocol'
@@ -125,7 +125,7 @@ async function startEido() {
     },
     trustedActorId: 'actor-owner',
     createRequestId: randomUUID,
-    createIdentity: createInstalledProfileSaveIdentity,
+    createIdentity: createMonotonicProfileSaveIdentityFactory(() => Date.now()),
     createHydrationEpoch: randomUUID,
     acquireRendererAgentMutationBarrier: () => requestRendererProfileAgentBarrier({
       ipc,
