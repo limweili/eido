@@ -205,7 +205,12 @@ export function createAgentCommandCommit(
           },
           agentCommandSurfaceVersion,
         ))
-        if (!planned.ok) return planned
+        if (!planned.ok) {
+          if (planned.code === 'internal' || planned.code === 'corrupt-or-recovery-required') {
+            throw new AgentCommandRefused({ cause: planned })
+          }
+          return planned
+        }
         if (request.dryRun) {
           return {
             ok: true,
