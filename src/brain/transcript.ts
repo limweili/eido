@@ -1,6 +1,8 @@
 import { newId } from '../shared/ids'
 import type { TranscriptMessage } from '../graph/types'
 
+export const INCOMPLETE_TURN_NOTE = '\n(This turn is incomplete: the AI stopped before it finished.)'
+
 export function startParticipantMessage(args: {
   participantCardId: string
   speakerName: string

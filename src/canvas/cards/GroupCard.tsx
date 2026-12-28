@@ -15,7 +15,7 @@ import {
 import { renderModBlockEntry } from '../../brain/modBlock'
 import { modelLabel } from '../../brain/models'
 import { cancelAiRun, runGroupCompression } from '../../brain/runEngine'
-import { cardLabel, cardText, chosenVersion, textHasContent } from '../../graph/graphHelpers'
+import { cardLabel, cardText, chosenVersion, isCutOffVersion, textHasContent } from '../../graph/graphHelpers'
 import { unreadableCardMessage } from '../../graph/boardSemantics'
 import { useGraph } from '../../graph/store'
 import { isUnavailableAsset } from '../../graph/unreadable'
@@ -53,7 +53,7 @@ import { VersionContext } from '../VersionContext'
 import { CardShell } from './CardShell'
 import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
-import { provisionalReasonLabel } from './cardChrome'
+import { incompleteFailureText, provisionalReasonLabel, shownFailureText } from './cardChrome'
 import {
   NO_LAUNCH,
   deriveCompactionView,
@@ -91,6 +91,7 @@ type GroupMemberReadingProjection = Readonly<{
     text: string
     chosen: boolean
     kept: boolean
+    incomplete?: boolean
   }>[]
   discussion: string
   assets: readonly Readonly<{ id: string; kind: string; name: string; unavailable?: boolean }>[]
@@ -127,6 +128,7 @@ export function groupMemberReadingProjection(
         text: version.text,
         chosen: version.id === chosen?.id,
         kept: Boolean(version.accepted),
+        ...(isCutOffVersion(version) ? { incomplete: true } : {}),
       })),
       discussion: chosen ? followUpDiscussionSection(chosen.followUpThread?.messages ?? []) : '',
       assets,
@@ -176,6 +178,7 @@ function GroupMemberReading({ projection }: { projection: GroupMemberReadingProj
               <span className="group-member-version__number t-micro">v{version.number}</span>
               {version.kept && <Chip tone="go">{words.kept}</Chip>}
               {version.chosen && <Chip tone="scope">{words.groupChosenVersion}</Chip>}
+              {version.incomplete && <Chip tone="avoid">{words.groupIncompleteVersion}</Chip>}
             </div>
             <MarkdownPreview
               className="context-surface__card-markdown"
@@ -529,6 +532,13 @@ export function GroupCard({ id, selected, data }: NodeProps) {
     launch,
     chosen,
   })
+  const failedVersion = versions.find((version) => version.fromRunId === latestRun?.id)
+  const refused = launch.kind === 'refused' && launch.baselineRunId === (latestRun?.id ?? null)
+  const failureText = view.kind !== 'failed' ? ''
+    : isCutOffVersion(chosen) ? incompleteFailureText(chosenRun?.errorMessage,
+      refused || (latestRun?.status === 'failed' && latestRun.id !== chosen?.fromRunId)
+        ? { key: view.errorMessage } : undefined)
+      : shownFailureText(view.errorMessage, hasChosenText ? 'earlier' : 'nothing', failedVersion)
   const runningCompression = view.kind === 'running'
   const showPreviewStage = view.kind !== 'none' && view.kind !== 'empty'
   const copied = Boolean(chosen && copiedVersionId === chosen.id)
@@ -643,7 +653,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
         <div className="group-version-feedback">
           <StateWord tone="failed">{words.couldntRun}</StateWord>
           <Callout tone="avoid" className="result-provisional-callout">
-            {words.resultFailureNextStep}
+            {failureText}
           </Callout>
         </div>
       ) : view.kind === 'provisional' ? (

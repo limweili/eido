@@ -250,6 +250,15 @@ describe('Board semantic content', () => {
     expect(serializeBoardSelection(linkBoard, ['link'])).toContain('https://example.studio/')
   })
 
+  it('says which copied version is incomplete', () => {
+    const cutOff = { id: 'v3', number: 3, text: 'Half an', createdAt: '', fromRunId: 'run-3', provisional: true, provisionalReason: 'failed' } as const
+    const serialized = serializeBoardSelection(
+      { ...board, outputs: [{ ...output, versions: [...output.versions, cutOff] }] }, [resultCard.id],
+    )
+    expect(serialized).toContain('### Version 3 · Incomplete\nHalf an')
+    expect(serialized.match(/Incomplete/g)).toHaveLength(1)
+  })
+
   it('serializes the complete selected graph content and routes that exact text to the clipboard writer', async () => {
     const selectedIds = board.cards.map((entry) => entry.id)
     const serialized = serializeBoardSelection(board, selectedIds)

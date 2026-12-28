@@ -4,6 +4,7 @@ import {
   registerFollowUpStreamStopper,
   useGraph,
 } from '../graph/store'
+import { isCutOffVersion } from '../graph/graphHelpers'
 import type { FollowUpInput, FollowUpMessage, OutputVersion, ReasoningEffort, RunRecord, RunToolStep } from '../graph/types'
 import { newId } from '../shared/ids'
 import { isValidFollowUpInputs } from '../persistence/profileLogicalProjection'
@@ -17,6 +18,8 @@ import {
 import { createAiExecutionBatch } from './aiExecutionBatch'
 import { planAiExecution } from './executionPlan'
 import { flattenFollowUpThread } from './followUpThread'
+import { INCOMPLETE_TEXT_NOTE } from './compiler'
+import { withLeftOut } from './leftOut'
 import {
   completedDiscussion, discussionForReplay, followUpContent, visibleCheckpoint, visibleHistory, type ReplayPreview,
 } from './followUpDelivery'
@@ -439,7 +442,7 @@ export async function runFollowUp(
   const buildInstruction = (messages: FollowUpMessage[]): string =>
     buildFollowUpInstruction({
       originalInstruction: run.compiledInstruction,
-      resultText: version.text,
+      resultText: isCutOffVersion(version) ? withLeftOut(version.text, INCOMPLETE_TEXT_NOTE) : version.text,
       priorMessages: messages,
       question: messageText,
     })

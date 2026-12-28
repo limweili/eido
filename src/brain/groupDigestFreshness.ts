@@ -2,7 +2,7 @@ import { cardAiSettingsForBoard } from './cardAiSettings'
 import {
   boardAiSettingsOf,
 } from '../graph/boardAiSettings'
-import { cardLabel, cardText, chosenVersion, membersOf } from '../graph/graphHelpers'
+import { cardLabel, cardText, chosenVersion, isCutOffVersion, membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
 import { unreadableCard } from '../graph/unreadable'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
@@ -83,6 +83,7 @@ export function groupMemberCompressionText(board: SavedBoard, member: Card): str
         parts.push(
           'Output versions:\n' +
             output.versions
+              .filter((version) => version === chosen || version.accepted || !isCutOffVersion(version))
               .map((version) => versionText(version, version.id === chosen?.id))
               .join('\n\n'),
         )
@@ -287,7 +288,7 @@ export function withoutUnsettledGroupDigests(board: SavedBoard): SavedBoard {
 }
 
 function versionText(version: OutputVersion, chosen: boolean): string {
-  const markers = [chosen ? 'chosen' : '', version.accepted ? 'kept' : ''].filter(Boolean).join(', ')
+  const markers = [chosen ? 'chosen' : '', version.accepted ? 'kept' : '', isCutOffVersion(version) ? 'incomplete' : ''].filter(Boolean).join(', ')
   const markerText = markers ? ` (${markers})` : ''
   const base = `v${version.number}${markerText}:\n${version.text.trim() || '(empty)'}`
   const discussion = chosen ? followUpDiscussionSection(version.followUpThread?.messages ?? []) : ''

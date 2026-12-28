@@ -274,7 +274,7 @@ export const words = {
   modelLabel: 'Model',
 
   resultEmpty: 'Run the connected Ask AI card to see a result here.',
-  resultFailureNextStep: 'Check your key or try again.',
+  resultFailureNextStep: 'Try again.',
   copy: 'Copy',
   copied: 'Copied',
   turnIntoNote: 'Create note',
@@ -321,6 +321,9 @@ export const words = {
   continueRun: 'Continue',
   provisionalCanceled: 'Stopped early, kept as a draft.',
   provisionalFailed: 'AI run failed, kept what was written.',
+  incompleteText: 'This text is incomplete.',
+  newestRunFailedToo: 'The newest run failed too.',
+  earlierVersionShown: 'The new version failed, so you see an earlier one.',
   you: 'You',
 
   ctxConversationTitle: 'Context',
@@ -351,6 +354,7 @@ export const words = {
   groupRawPrompt: 'View compaction prompt',
   groupHideRawPrompt: 'Hide compaction prompt',
   groupChosenVersion: 'Chosen',
+  groupIncompleteVersion: 'Incomplete',
   groupItemSingular: 'card',
   groupItemPlural: 'cards',
   deleteGroup: 'Delete group',
@@ -664,6 +668,16 @@ export const words = {
   errNoParticipants: 'Connect at least one Ask AI card as a participant.',
   conversationProviderChanged: 'The participants, their order, or their AI settings changed. Start a new version to continue.',
   errCouldNotReach: "Couldn't reach AI. Check your key or connection.",
+  errNoConnection: "Couldn't reach AI. Check your internet connection.",
+  errNoKey: 'Add your OpenRouter key in Settings.',
+  errKeyRefused: 'OpenRouter refused your key. Check it in Settings.',
+  errRequestBlocked: "OpenRouter blocked this request. Check your key's limits, or try another model.",
+  errOutOfCredit: 'Your OpenRouter account or key does not have enough credit for this request. Add credit, then try again.',
+  errRateLimited: 'Too many requests. Wait and try again later, or choose another model.',
+  errProviderTrouble: 'The AI service had a problem. Try again later, or choose another model.',
+  errAnswerCutOff: 'The AI service stopped before it finished. Try again.',
+  errConnectionLost: 'The connection was lost before the AI finished. Try again.',
+  errAnswerSilent: 'Nothing arrived from the AI for 10 minutes, so Eido stopped waiting. Try again.',
   errHarnessBusy: 'This conversation is already running. Wait for it to finish, or stop it and try again.',
   errHarnessAttachments: 'The CLI accepts up to 32 files, 12 MiB each and 24 MiB total after encoding. Try fewer or smaller files.',
   errUnknownSkill: 'This command is unavailable. Choose an installed skill from the slash menu.',
@@ -681,7 +695,7 @@ export const words = {
   errResearchUncertain: 'Eido could not confirm whether Research started. Check Linkup before trying again.',
   errResearchFailed: 'Research finished without a usable report. Try again or adjust your question.',
   errResearchNoLinkupKey: 'Research mode needs a Linkup key in Settings. Add a key or switch to Web mode.',
-  errGeneric: "AI couldn't run. Check your key or try again.",
+  errGeneric: "AI couldn't run. Try again, or choose another model.",
 
   playback: 'Playback',
   playbackPlay: 'Play',
@@ -907,6 +921,10 @@ export function contextGroupModeLabel(title: string): string {
 
 export function contextMovedAnnouncement(title: string, position: number, total: number): string {
   return `${title}, position ${position} of ${total}`
+}
+
+export function partialVersionKept(number: number): string {
+  return `Version ${number} has the text that arrived.`
 }
 
 export function versionSourceChanges(changed: number, deleted: number): string {

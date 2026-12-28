@@ -1776,7 +1776,7 @@ describe('per-speaker admission', () => {
     useGraph.setState(({ settings }) => ({ cards: [askCard('answer')], settings: { ...settings, apiKey: '' } }))
     const onSetup = vi.fn()
     expect(await runInlineAnswer('ask', 'Try', 'openai/gpt-5', { onSetup })).toBe('failed')
-    expect(onSetup).toHaveBeenCalledWith('openrouter', 'errCouldNotReach')
+    expect(onSetup).toHaveBeenCalledWith('openrouter', 'errNoKey')
     expect(replies()).toHaveLength(0)
   })
 

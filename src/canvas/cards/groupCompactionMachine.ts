@@ -2,7 +2,7 @@ import type { OutputVersion, RunRecord, RunStatus } from '../../graph/types'
 
 type ProvisionalReason = NonNullable<OutputVersion['provisionalReason']>
 
-export type CompactionRun = Readonly<{ id: string; status: RunStatus }>
+export type CompactionRun = Readonly<{ id: string; status: RunStatus; errorMessage?: string }>
 
 export type CompactionLaunch =
   | { kind: 'none' }
@@ -13,7 +13,7 @@ export type CompactionView =
   | { kind: 'empty' }
   | { kind: 'none' }
   | { kind: 'running' }
-  | { kind: 'failed' }
+  | { kind: 'failed'; errorMessage?: string }
   | { kind: 'provisional'; reason: ProvisionalReason | undefined }
   | { kind: 'ready' }
 
@@ -30,7 +30,7 @@ export const NO_LAUNCH: CompactionLaunch = { kind: 'none' }
 export function latestCompactionRun(runs: readonly RunRecord[]): CompactionRun | undefined {
   for (let index = runs.length - 1; index >= 0; index -= 1) {
     const run = runs[index]!
-    if (run.kind !== 'conversation') return { id: run.id, status: run.status }
+    if (run.kind !== 'conversation') return { id: run.id, status: run.status, errorMessage: run.errorMessage }
   }
   return undefined
 }
@@ -50,12 +50,10 @@ export function deriveCompactionView(input: CompactionViewInput): CompactionView
     ? launch.kind
     : 'none'
   if (intent === 'starting' || latestRun?.status === 'running') return { kind: 'running' }
-  if (intent === 'refused' || latestRun?.status === 'failed') return { kind: 'failed' }
-  if (chosen?.provisional && versions <= 1) {
-    return chosen.provisionalReason === 'failed'
-      ? { kind: 'failed' }
-      : { kind: 'provisional', reason: chosen.provisionalReason }
-  }
+  if (intent === 'refused') return { kind: 'failed' }
+  if (latestRun?.status === 'failed') return { kind: 'failed', errorMessage: latestRun.errorMessage }
+  if (chosen?.provisional && chosen.provisionalReason === 'failed') return { kind: 'failed' }
+  if (chosen?.provisional && versions <= 1) return { kind: 'provisional', reason: chosen.provisionalReason }
   if (versions > 0) return { kind: 'ready' }
   return input.members === 0 ? { kind: 'empty' } : { kind: 'none' }
 }
