@@ -94,10 +94,9 @@ function stripRetiredFieldsFromEvent(event: IntentLogEvent): IntentLogEvent | nu
   if ((event as { type: string }).type === 'intent.changed') return null
 
   if (event.type === 'card.created' || event.type === 'group.created' || event.type === 'card.deleted') {
-    return {
-      ...event,
-      data: { ...event.data, card: stripRetiredCardFields(event.data.card) },
-    } as IntentLogEvent
+    const data = { ...event.data, card: stripRetiredCardFields(event.data.card) }
+    if ('memberChanges' in data && data.memberChanges === undefined) delete data.memberChanges
+    return { ...event, data } as IntentLogEvent
   }
 
   if (
