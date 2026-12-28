@@ -5,7 +5,7 @@ import type { NormalizedProfileQuery } from '../src/persistence/profileServiceCo
 import { createBoardRunMemory, createBoardRunService } from './boardRunService'
 import { createBoardToolsServer } from './boardToolsServer'
 
-const reached = vi.fn(async () => ({ ok: true as const, value: {} }))
+const reached = vi.fn(async () => ({ ok: true as const, value: { items: [] } }))
 
 function board(ask = vi.fn(async () => true)) {
   reached.mockClear()
@@ -31,6 +31,25 @@ describe('Board limit for one run', () => {
     expect((await service.query(query({ ownerIds: ['board:other'] }))).ok).toBe(false)
     expect((await service.query(query({ recordKinds: ['idea'], recordIds: ['other'] }))).ok).toBe(false)
     expect(reached).not.toHaveBeenCalled()
+  })
+
+  it('does not let hidden records fill the pages of an open query', async () => {
+    const { service } = board()
+    await service.query(query({ ownerIds: ['board:own'] }))
+    const [asked] = reached.mock.calls[0] as unknown as [NormalizedProfileQuery]
+    expect(asked.recordKinds).toContain('card')
+    expect(asked.recordKinds).not.toContain('intent-event')
+  })
+
+  it('says that a Card is damaged without showing what was kept of it', async () => {
+    const { base } = board()
+    const item = (kind: string, payload: object) => ({ kind, recordId: kind, parentId: 'board:own', payload })
+    const damaged = { unreadable: { reason: 'damaged', records: [{ recordId: 7, payload: 'KEPT' }] } }
+    const service = createBoardRunService({ ...base, query: async () => ({ ok: true, value: { items: [item('card', { meta: damaged }), item('board', { version: 1, settings: damaged })] } }) } as unknown as ProfileGatewaySessionService,
+      { ideaId: 'own', memory: createBoardRunMemory(), ask: async () => true })
+    const page = await service.query(query({ ownerIds: ['board:own'] }))
+    expect(page).toMatchObject({ ok: true, value: { items: [{ payload: { meta: { unreadable: { reason: 'damaged' } } } }, { payload: { version: 1 } }] } })
+    expect(JSON.stringify(page)).not.toContain('KEPT')
   })
 
   it('cannot change which Board the person is looking at', async () => {

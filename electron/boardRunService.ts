@@ -8,6 +8,7 @@ import {
   type ProfileQueryableRecordKind,
   type ProfileQueryItem,
   type ProfileServiceResult,
+  PROFILE_QUERY_LIMITS,
 } from '../src/persistence/profileServiceContract'
 import { isTooLongToShow, type AskHarnessPermission } from './aiHarnessPermissions'
 
@@ -16,7 +17,20 @@ export const BOARD_RUN_OPERATIONS = [
   'agent.capabilities', 'graph.neighbors', 'graph.bounds', 'result.inspect',
 ] as const satisfies readonly ProfileGatewayOperationName[]
 
+const READABLE_KINDS: readonly ProfileQueryableRecordKind[] = [
+  'block', 'board', 'board-settings', 'card', 'connection', 'follow-up-message', 'logical-asset',
+  'mod-instance', 'output', 'output-version', 'transcript-message',
+]
+const READABLE_CARD_SETTINGS = ['aiProvider', 'cliReasoningEffort', 'contextOrder', 'linkPreviewExtras', 'noteFontSize', 'reachMode', 'researchDepth']
+const READABLE_IN_A_CHAT = [
+  'accepted', 'activeVersionId', 'answerVersions', 'attachmentNames', 'auto', 'chatMessages', 'chosenAnswerVersionId',
+  'createdAt', 'debateMessages', 'debateParticipants', 'error', 'folderId', 'id', 'messages', 'mode', 'model', 'noteId',
+  'number', 'ownAiRemoved', 'participantId', 'path', 'prompt', 'provider', 'provisional', 'range', 'reasoningEffort',
+  'replyTo', 'role', 'source', 'standaloneParticipants', 'streaming', 'text', 'versions', 'workFiles',
+]
+const HISTORY_REFUSED = `The Board tools read only what is on the Board now. Use these recordKinds: ${READABLE_KINDS.join(', ')}.`
 const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
+const PROFILE_KINDS: readonly ProfileQueryableRecordKind[] = ['idea', 'mod-template']
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
@@ -97,6 +111,37 @@ export function createBoardRunService(
     }))
   }
 
+  async function byId(kind: 'card' | 'output', ids: readonly string[]): Promise<readonly ProfileQueryItem[]> {
+    const parts = Array.from({ length: Math.ceil(ids.length / PROFILE_QUERY_LIMITS.maxFilterValues) }, (_, index) => (
+      ids.slice(index * PROFILE_QUERY_LIMITS.maxFilterValues, (index + 1) * PROFILE_QUERY_LIMITS.maxFilterValues)
+    ))
+    return (await Promise.all(parts.map(recordIds => records([kind], { recordIds }, ['kind', 'resultCardId'])))).flatMap(({ items }) => items)
+  }
+
+  async function resultOutputs(items: readonly ProfileQueryItem[]): Promise<ReadonlySet<string>> {
+    const outputIds = [...new Set(items.flatMap(({ kind, parentId }) => kind === 'output-version' && parentId ? [parentId] : []))].sort()
+    const outputs = await byId('output', outputIds)
+    const cards = await byId('card', [...new Set(outputs.flatMap(({ payload }) => field(payload, 'resultCardId') ?? []))].sort())
+    const results = new Set(cards.filter(({ payload }) => field(payload, 'kind') === 'result').map(({ recordId }) => recordId))
+    return new Set(outputs.filter(({ payload }) => results.has(field(payload, 'resultCardId') ?? '')).map(({ recordId }) => recordId))
+  }
+
+  async function currentItems(items: readonly ProfileQueryItem[]): Promise<readonly ProfileQueryItem[]> {
+    const results = await resultOutputs(items)
+    return items.filter(({ kind }) => READABLE_KINDS.includes(kind) || PROFILE_KINDS.includes(kind)).map((item) => {
+      if (item.kind === 'card') return { ...item, payload: currentCard(item.payload) }
+      if (item.kind === 'connection') return { ...item, payload: currentConnection(item.payload) }
+      if (item.kind === 'board') return { ...item, payload: without(item.payload, ['settings']) }
+      if (item.kind === 'follow-up-message') return { ...item, payload: without(item.payload, ['inputs']) }
+      if (item.kind !== 'output-version') return item
+      return { ...item, payload: without(item.payload, results.has(item.parentId ?? '') ? ['sourceContext'] : ['sourceContext', 'text']) }
+    })
+  }
+
+  async function withCurrentItems<Page extends Readonly<{ items: readonly ProfileQueryItem[] }>>(page: ProfileServiceResult<Page>): Promise<ProfileServiceResult<Page>> {
+    return page.ok ? { ok: true, value: { ...page.value, items: await currentItems(page.value.items) } } : page
+  }
+
   const refuse = (message: string): ProfileServiceFailure => ({ ...profileServiceFailure('capability-denied'), message })
 
   async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
@@ -138,10 +183,23 @@ export function createBoardRunService(
     capabilities: () => base.capabilities(),
     query: async (request: NormalizedProfileQuery) => {
       const scoped = queryOnBoard(request, ideaId, boardId)
-      return scoped ? base.query(scoped) : profileServiceFailure('capability-denied')
+      if (!scoped) return profileServiceFailure('capability-denied')
+      if (scoped.recordKinds?.some(kind => !READABLE_KINDS.includes(kind) && !PROFILE_KINDS.includes(kind))) return refuse(HISTORY_REFUSED)
+      const page = await base.query(scoped)
+      return withCurrentItems(page)
     },
-    inspectResult: onBoard(base.inspectResult),
-    agentCardNeighbors: onBoard(base.agentCardNeighbors),
+    inspectResult: onBoard(base.inspectResult && (async (request: Parameters<NonNullable<typeof base.inspectResult>>[0]) => {
+      const page = await base.inspectResult!(request)
+      return withCurrentItems(page)
+    })),
+    agentCardNeighbors: onBoard(base.agentCardNeighbors && (async (request: Parameters<NonNullable<typeof base.agentCardNeighbors>>[0]) => {
+      const read = await base.agentCardNeighbors!(request)
+      if (!read.ok) return read
+      return { ok: true, value: { ...read.value, items: read.value.items.map((item) => {
+        const { reason, ...connection } = item.connection
+        return reason === undefined || connection.polarity === 'pushesAgainst' ? item : { ...item, connection }
+      }) } }
+    })),
     agentCardSetBounds: onBoard(base.agentCardSetBounds),
     applyAgentCommandBatch: async (request: ProfileAgentCommandRequest) => {
       if (!base.applyAgentCommandBatch || !request.commands.every(({ payload }) => (
@@ -180,7 +238,41 @@ function queryOnBoard(request: NormalizedProfileQuery, ideaId: string, boardId: 
     return { ...request, recordIds: [ideaId] }
   }
   if (request.ownerIds && !request.ownerIds.some(id => id === ideaId || id === boardId)) return undefined
-  return { ...request, ownerIds: [boardId, ideaId].sort() }
+  const { projection } = request
+  return {
+    ...request,
+    recordKinds: request.recordKinds ?? READABLE_KINDS,
+    ownerIds: [boardId, ideaId].sort(),
+    ...(projection?.includes('reason') && !projection.includes('polarity') && projection.length < PROFILE_QUERY_LIMITS.maxProjectionFields
+      ? { projection: [...projection, 'polarity'].sort() } : {}),
+  }
+}
+
+function currentCard(payload: ProfileJsonValue): ProfileJsonValue {
+  const meta = record(record(payload)?.meta)
+  if (!meta) return without(payload, ['meta'])
+  const settings = Object.fromEntries(Object.entries(meta).filter(([name]) => READABLE_CARD_SETTINGS.includes(name)))
+  const unreadable = field(meta.unreadable ?? null, 'reason')
+  return { ...record(payload), meta: {
+    ...settings,
+    ...(unreadable === undefined ? {} : { unreadable: { reason: unreadable } }),
+    ...(meta.askV3 === undefined ? {} : { askV3: onlyChat(meta.askV3) }),
+  } }
+}
+
+function currentConnection(payload: ProfileJsonValue): ProfileJsonValue {
+  return field(payload, 'polarity') === 'pushesAgainst' ? payload : without(payload, ['reason'])
+}
+
+function onlyChat(value: ProfileJsonValue): ProfileJsonValue {
+  if (Array.isArray(value)) return value.map(onlyChat)
+  const fields = record(value)
+  return fields ? Object.fromEntries(Object.entries(fields).flatMap(([name, entry]) => READABLE_IN_A_CHAT.includes(name) ? [[name, onlyChat(entry)]] : [])) : value
+}
+
+function without(payload: ProfileJsonValue, names: readonly string[]): ProfileJsonValue {
+  const fields = record(payload)
+  return fields ? Object.fromEntries(Object.entries(fields).filter(([name]) => !names.includes(name))) : payload
 }
 
 function count(amount: number, noun: string): string {
