@@ -34,7 +34,9 @@ import {
   type ProfileUtilityResponseMessage,
 } from './profileUtilityProtocol'
 
-export const DEFAULT_PROFILE_UTILITY_READY_TIMEOUT_MS = 15_000
+export const DEFAULT_PROFILE_UTILITY_READY_TIMEOUT_MS = 10 * 60_000
+export const DEFAULT_PROFILE_UTILITY_SILENCE_TIMEOUT_MS = 30_000
+const STARTUP_CHECKS_PER_SILENCE = 5
 export const DEFAULT_PROFILE_UTILITY_MAX_PENDING_REQUESTS = 256
 const PROFILE_UTILITY_REQUEST_ID_MAX_BYTES = 256
 const PROFILE_UTILITY_REQUEST_SEQUENCE_MAX = Number.MAX_SAFE_INTEGER
@@ -56,6 +58,7 @@ export type ProfileUtilityClientOptions = Readonly<{
   initialize: ProfileUtilityInitializePayload
   createRequestId: () => string
   readyTimeoutMs?: number
+  silenceTimeoutMs?: number
   maxPendingRequests?: number
 }>
 
@@ -89,7 +92,7 @@ type PendingRequest = {
 }
 
 type ProfileUtilityChildEnvelope =
-  | Readonly<{ kind: 'ready' | 'fatal' }>
+  | Readonly<{ kind: 'ready' | 'fatal' | 'progress' }>
   | Readonly<{
       kind: 'response'
       requestId: string
@@ -121,10 +124,15 @@ export function createProfileUtilityClient(
   options: ProfileUtilityClientOptions,
 ): ProfileUtilityClient {
   const readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_PROFILE_UTILITY_READY_TIMEOUT_MS
+  const silenceTimeoutMs = options.silenceTimeoutMs ?? DEFAULT_PROFILE_UTILITY_SILENCE_TIMEOUT_MS
   const maxPendingRequests = options.maxPendingRequests
     ?? DEFAULT_PROFILE_UTILITY_MAX_PENDING_REQUESTS
-  if (!Number.isSafeInteger(readyTimeoutMs) || readyTimeoutMs <= 0 || readyTimeoutMs > 60_000) {
-    throw new Error('Profile utility ready timeout must be between 1 and 60000 milliseconds')
+  if (![readyTimeoutMs, silenceTimeoutMs].every((limitMs) => (
+    Number.isSafeInteger(limitMs)
+    && limitMs > 0
+    && limitMs <= DEFAULT_PROFILE_UTILITY_READY_TIMEOUT_MS
+  ))) {
+    throw new Error('Profile utility startup limits must be between 1 and 600000 milliseconds')
   }
   if (!Number.isSafeInteger(maxPendingRequests)
     || maxPendingRequests <= 0
@@ -153,12 +161,30 @@ export function createProfileUtilityClient(
     resolveExit = resolve
   })
 
-  const readyTimer = setTimeout(() => {
-    failTerminal(new ProfileUtilityClientError(
-      'not-ready',
-      `Profile utility did not become ready within ${readyTimeoutMs} milliseconds`,
-    ))
-  }, readyTimeoutMs)
+  let silentMs = 0
+  let startingMs = 0
+  let readyTimer = scheduleStartupCheck()
+
+  function scheduleStartupCheck(): ReturnType<typeof setTimeout> {
+    const waitMs = Math.min(
+      Math.ceil(silenceTimeoutMs / STARTUP_CHECKS_PER_SILENCE),
+      readyTimeoutMs - startingMs,
+    )
+    return setTimeout(() => {
+      silentMs += waitMs
+      startingMs += waitMs
+      if (silentMs >= silenceTimeoutMs || startingMs >= readyTimeoutMs) {
+        failTerminal(new ProfileUtilityClientError(
+          'not-ready',
+          startingMs >= readyTimeoutMs
+            ? `Profile utility did not become ready within ${readyTimeoutMs} milliseconds`
+            : `Profile utility reported no progress for ${silenceTimeoutMs} milliseconds`,
+        ))
+        return
+      }
+      readyTimer = scheduleStartupCheck()
+    }, waitMs)
+  }
 
   function detachMessages(): void {
     transport.removeListener('message', onMessage)
@@ -318,6 +344,10 @@ export function createProfileUtilityClient(
         'invalid-protocol',
         'Profile utility sent an invalid protocol message',
       ))
+      return
+    }
+    if (message.kind === 'progress') {
+      silentMs = 0
       return
     }
     if (message.kind === 'ready') {
@@ -489,7 +519,7 @@ function peekProfileUtilityChildEnvelope(candidate: unknown): ProfileUtilityChil
   if (version !== PROFILE_UTILITY_PROTOCOL_VERSION) {
     throw new Error('Profile utility child envelope version is invalid')
   }
-  if (kind === 'ready' || kind === 'fatal') return Object.freeze({ kind })
+  if (kind === 'ready' || kind === 'fatal' || kind === 'progress') return Object.freeze({ kind })
   if (kind !== 'response') throw new Error('Profile utility child envelope kind is invalid')
   const requestId = ownEnumerableDataValue(candidate, 'requestId')
   const operation = ownEnumerableDataValue(candidate, 'operation')

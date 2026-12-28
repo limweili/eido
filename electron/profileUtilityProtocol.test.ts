@@ -7,6 +7,7 @@ import {
   assertProfileUtilityParentMessage,
   createProfileUtilityCloseAcknowledgement,
   createProfileUtilityInitialize,
+  createProfileUtilityProgress,
   createProfileUtilityReady,
   createProfileUtilityRequest,
   PROFILE_UTILITY_OPERATIONS,
@@ -44,6 +45,14 @@ describe('Profile utility-process protocol', () => {
       ...acknowledgement,
       unexpected: true,
     })).toThrow('Profile utility parent message was denied')
+  })
+
+  it('admits a progress step only without any detail', () => {
+    const progress = createProfileUtilityProgress()
+
+    expect(assertProfileUtilityChildMessage(progress)).toEqual({ version: 1, kind: 'progress' })
+    expect(() => assertProfileUtilityChildMessage({ ...progress, detail: 'a Card title' }))
+      .toThrow('Profile utility child message was denied')
   })
 
   it('discriminates seeded active ownership from existing-only headless ownership', () => {

@@ -28,6 +28,7 @@ import {
   canonicalProfileJson,
   type ProfileAssetHydrator,
 } from '../src/persistence/profileRevisionKernel'
+import { reportProfileProgress } from '../src/persistence/profileProgress'
 import {
   PROFILE_CONTRACT_VERSIONS,
   profileServiceFailure,
@@ -50,6 +51,8 @@ import type { SqliteExclusiveRuntime, SqliteOutput, SqliteRow, SqliteRuntime } f
 const RECOVERY_FORMAT = 'eido-profile-recovery'
 const RECOVERY_VERSION = 1
 const RETAINED_GENERATIONS = 3
+const COMPARED_BLOCK_BYTES = 65_536
+const NEVER_WRITTEN_BLOCK = Buffer.alloc(COMPARED_BLOCK_BYTES)
 const RETAINED_DAYS = 7
 const CANDIDATE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/
 
@@ -463,7 +466,9 @@ SELECT profile_id FROM profile_recovery_state WHERE identity = 1
         const source = `${profileDatabasePath}${suffix}`
         if (!existsSync(source)) continue
         const target = path.join(directory, `${path.basename(profileDatabasePath)}${suffix}`)
+        reportProfileProgress()
         copyFileSync(source, target, constants.COPYFILE_FICLONE)
+        reportProfileProgress()
         requireSingleLinkRegularFile(target)
         flushFile(target)
         if (suffix === '') copiedDatabasePath = target
@@ -486,6 +491,7 @@ SELECT profile_id FROM profile_recovery_state WHERE identity = 1
       }
       if (!existsSync(directory)) return
       requireDirectory(directory)
+      removeRepeatedStartupCopies(directory)
       rmSync(directory, { recursive: true })
       flushDirectory(quarantineRoot)
     },
@@ -1297,6 +1303,30 @@ SELECT candidate_id, kept_at FROM profile_recovery_kept_copies
     })
   }
 
+  function removeRepeatedStartupCopies(verifiedCopy: string): void {
+    try {
+      for (const name of readdirSync(quarantineRoot)) {
+        const directory = path.join(quarantineRoot, name)
+        if (!name.startsWith('startup-') || directory === verifiedCopy) continue
+        removeCopyThatAddsNothing(directory, verifiedCopy)
+      }
+    } catch {
+    }
+  }
+
+  function removeCopyThatAddsNothing(directory: string, verifiedCopy: string): void {
+    try {
+      requireDirectory(directory)
+      const addsNothing = readdirSync(directory).every((name) => {
+        requireSingleLinkRegularFile(path.join(directory, name))
+        return name === `${path.basename(profileDatabasePath)}-shm`
+          || addsNothingToFile(path.join(directory, name), path.join(verifiedCopy, name))
+      })
+      if (addsNothing) rmSync(directory, { recursive: true })
+    } catch {
+    }
+  }
+
   function removeGeneration(candidateId: string): void {
     const directory = ownedCandidateDirectory(generationsRoot, candidateId)
     if (!existsSync(directory)) return
@@ -1703,6 +1733,40 @@ function requireSingleLinkRegularFile(location: string) {
     throw new Error('SQLite recovery file is invalid')
   }
   return metadata
+}
+
+function addsNothingToFile(location: string, verifiedLocation: string): boolean {
+  const file = openSync(location, constants.O_RDONLY)
+  try {
+    const verifiedFile = openSync(verifiedLocation, constants.O_RDONLY)
+    try {
+      const block = Buffer.allocUnsafe(COMPARED_BLOCK_BYTES)
+      const verified = Buffer.allocUnsafe(COMPARED_BLOCK_BYTES)
+      for (let position = 0; ; position += COMPARED_BLOCK_BYTES) {
+        reportProfileProgress()
+        const count = readUntilFull(file, block, COMPARED_BLOCK_BYTES, position)
+        if (count === 0) return true
+        const verifiedCount = readUntilFull(verifiedFile, verified, count, position)
+        const written = block.subarray(0, count)
+        if (!written.equals(verified.subarray(0, verifiedCount))
+          && !written.equals(NEVER_WRITTEN_BLOCK.subarray(0, count))) return false
+      }
+    } finally {
+      closeSync(verifiedFile)
+    }
+  } finally {
+    closeSync(file)
+  }
+}
+
+function readUntilFull(descriptor: number, bytes: Buffer, length: number, position: number): number {
+  let read = 0
+  while (read < length) {
+    const count = readSync(descriptor, bytes, read, length - read, position + read)
+    if (count === 0) break
+    read += count
+  }
+  return read
 }
 
 function fileDigest(location: string): Readonly<{ sha256: string; size: number }> {

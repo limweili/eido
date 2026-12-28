@@ -342,7 +342,13 @@ export type ProfileUtilityFatalMessage = Readonly<{
   failure: ProfileServiceFailure
 }>
 
+export type ProfileUtilityProgressMessage = Readonly<{
+  version: typeof PROFILE_UTILITY_PROTOCOL_VERSION
+  kind: 'progress'
+}>
+
 export type ProfileUtilityChildMessage =
+  | ProfileUtilityProgressMessage
   | ProfileUtilityReadyMessage
   | ProfileUtilityResponseMessage
   | ProfileUtilityFatalMessage
@@ -389,6 +395,10 @@ export function createProfileUtilityCloseAcknowledgement(
     kind: 'close-acknowledgement',
     requestId,
   }) as ProfileUtilityCloseAcknowledgementMessage
+}
+
+export function createProfileUtilityProgress(): ProfileUtilityProgressMessage {
+  return Object.freeze({ version: PROFILE_UTILITY_PROTOCOL_VERSION, kind: 'progress' })
 }
 
 export function createProfileUtilityReady(
@@ -506,6 +516,10 @@ export function assertProfileUtilityChildMessage(
         return deniedChildMessage()
       }
       return captured as ProfileUtilityReadyMessage
+    }
+    if (captured.kind === 'progress') {
+      if (!hasExactKeys(captured, ['kind', 'version'])) return deniedChildMessage()
+      return captured as ProfileUtilityProgressMessage
     }
     if (captured.kind === 'fatal') {
       if (!hasExactKeys(captured, ['failure', 'kind', 'version'])

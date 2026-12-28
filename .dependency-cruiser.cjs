@@ -47,6 +47,7 @@ const electronMayUse = {
     'profileLogicalQuery',
     'profileModRecords',
     'profilePortableArchive',
+    'profileProgress',
     'profileResultInspection',
     'profileRevisionKernel',
     'profileServiceContract',

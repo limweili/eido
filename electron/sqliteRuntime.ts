@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { backup, DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { Effect } from 'effect'
+import { reportProfileProgress } from '../src/persistence/profileProgress'
 
 export type SqliteInput = null | number | bigint | string | Uint8Array
 export type SqliteOutput = SqliteInput
@@ -170,10 +171,12 @@ function openConfiguredSqliteRuntime(
         } : {}),
         prepare: (sql) => {
           assertOpen()
+          reportProfileProgress()
           return narrowStatement(database.prepare(sql))
         },
         exec: (sql) => {
           assertOpen()
+          reportProfileProgress()
           database.exec(sql)
         },
         transaction: (mode, operation) => {
@@ -202,10 +205,12 @@ function openConfiguredSqliteRuntime(
         },
         checkpointFull: () => {
           assertOpen()
+          reportProfileProgress()
           return normalizeCheckpoint(database.prepare('PRAGMA wal_checkpoint(FULL)').get())
         },
         integrityCheck: () => {
           assertOpen()
+          reportProfileProgress()
           return normalizeIntegrity(database.prepare('PRAGMA integrity_check').all())
         },
         verifySecurityBoundary: () => {

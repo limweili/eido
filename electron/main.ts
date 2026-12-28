@@ -182,6 +182,7 @@ const shellStep = <A>(work: () => A) => Effect.try({
 let mainWindow: BrowserWindow | null = null
 let installedHost: InstalledProfileHost | undefined
 let installedHostStartup: Promise<InstalledProfileHost> | undefined
+const startupQuit = new AbortController()
 let installedSession: InstalledProfileMainSession | undefined
 let installedAgentRunBroker: ProfileAgentRunRendererBroker | undefined
 let installedKeychainSession: InstalledKeychainMainSession | undefined
@@ -301,6 +302,7 @@ const startApplication = Effect.fnUntraced(function* (
       pendingTerminalLoss = loss.error
       if (installedHost) void failClosed(loss.error)
     },
+    quitSignal: startupQuit.signal,
   })
   installedHostStartup = hostStartup
   const host = yield* shellCall(() => hostStartup).pipe(
@@ -983,10 +985,17 @@ const closeGatewayAndProfile = Effect.gen(function* () {
     return
   }
   yield* shellCall(async () => {
-    const activeHost = installedHost ?? await installedHostStartup
+    startupQuit.abort()
+    const activeHost = installedHost ?? await installedHostStartup?.catch((error) => {
+      if (!stoppedByQuit(error)) throw error
+    })
     await activeHost?.terminate()
   })
 })
+
+function stoppedByQuit(error: unknown): boolean {
+  return startupQuit.signal.aborted && error === startupQuit.signal.reason
+}
 
 function requestJoinedShutdown(): Promise<void> {
   if (shutdownPromise) return shutdownPromise
@@ -1126,6 +1135,7 @@ function readProfileProofRendererResult(
 
 const terminateGatewayAndProfile = Effect.gen(function* () {
   yield* shellCall(() => stopInstalledProfileLiveGateway(true))
+  startupQuit.abort()
   const startup = installedHostStartup
   const failedStartupIsJoined = () => undefined
   const activeHost = installedHost ?? (startup
@@ -1340,6 +1350,7 @@ if (profileLaunchMode === 'json') {
       void requestJoinedShutdown()
     })
     void runRejectingUntagged(startApplication(profileInstallation, credentialInstallation)).catch((error) => {
+      if (stoppedByQuit(error)) return
       void failClosed(error instanceof Error ? error : new Error('Eido shell startup failed'))
     })
   }
