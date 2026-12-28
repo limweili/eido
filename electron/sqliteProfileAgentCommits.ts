@@ -338,12 +338,25 @@ export function createAgentCommandCommit(
       return profileServiceFailure('invalid')
     }
     const candidateRequest = supersetValidation.value
+    if (!hasStorableIdentities(candidateRequest)) return profileServiceFailure('invalid')
     const attemptFrom = (mayStartFromKept: boolean) => (
       attempt(candidate, candidateRequest, transport, trustedActor, mayStartFromKept)
     )
     const first = attemptFrom(!candidateRequest.dryRun)
     return first.needsDisk ? attemptFrom(false).result : first.result
   }
+}
+
+const RESERVED_RECORD_ID = /^(?:board|board-settings|compaction-summary|compatibility):/
+
+function hasStorableIdentities(request: ProfileAgentCommandRequest): boolean {
+  const newTemplateIds = request.commands.flatMap((command) => (
+    command.name === 'mod-template.create' ? [command.payload.templateId] : []
+  ))
+  return newTemplateIds.every((id) => id.trim().length > 0 && !RESERVED_RECORD_ID.test(id))
+    && [request.idempotencyKey, ...newTemplateIds].every((id) => (
+      !id.includes('\0') && Buffer.from(id, 'utf8').toString('utf8') === id
+    ))
 }
 
 type AgentCommitAttempt = Readonly<{

@@ -165,7 +165,7 @@ function openAgentService() {
   return service
 }
 
-async function eido(...argv: string[]) {
+export async function eido(...argv: string[]) {
   const output: string[] = []
   await runEidoCli({
     argv,
@@ -212,16 +212,21 @@ export const modInstances = async () => (await savedProfile()).modInstances.map(
   { recordId, ownerId, parentId, mod: payload.mod, source: payload.source }
 ))
 
+export async function restart() {
+  const { nativeGeneration, revision } = await save()
+  await host.shutdown({ nativeGeneration, revision })
+  stopListening()
+  await startEido()
+  expect((await savedProfile()).revision, 'Eido rebuilt the Profile when it started').toBe(revision)
+}
+
 export async function expectSavedAndKeptAfterRestart() {
   const ideaId = store().currentIdeaId!
   store().setCardText(`${ideaId}-note`, 'Typed after Undo')
   await save().catch(() => undefined)
   expect(refusedSaves).toEqual([])
   const { cards } = store()
-  const { nativeGeneration, revision } = await save()
-  await host.shutdown({ nativeGeneration, revision })
-  stopListening()
-  await startEido()
+  await restart()
   expect(store().currentIdeaId).toBe(ideaId)
   expect(store().cards.map(({ id, blocks, modV2 }) => ({ id, blocks, modV2 })))
     .toEqual(cards.map(({ id, blocks, modV2 }) => ({ id, blocks, modV2 })))
