@@ -157,7 +157,7 @@ describe('desktop AI setup', () => {
       const answers = ['signed-out', 'ready', 'ready'] as const
       run.mockImplementation((_provider, _action, signal) => {
         const call = run.mock.calls.length
-        return call === slowCall ? stops(signal, 'cancelled' as const) : Promise.resolve(answers[call - 1]!)
+        return call === slowCall ? stops(signal, answers[call - 1]!) : Promise.resolve(answers[call - 1]!)
       })
       models.mockImplementation((provider, signal) => stops(signal, [], provider === 'antigravity' ? 0 : needs)
         .then(list => provider === 'antigravity' ? Promise.reject(new Error('stopped')) : list))
@@ -172,6 +172,7 @@ describe('desktop AI setup', () => {
       void session.close().then(closed)
       await vi.advanceTimersByTimeAsync(200)
       expect(closed).toHaveBeenCalledTimes(2)
+      expect(run).toHaveBeenCalledTimes(slowCall)
     } finally { vi.useRealTimers() }
   })
 
