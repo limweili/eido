@@ -283,6 +283,54 @@ describe('Group summaries and Mods', () => {
     expect(calls[0]!.text).toContain('### Retuned (only for how you use "Research")')
   })
 
+  it('sends nothing when a Card is taken out of the Group after its summary was made', async () => {
+    seed(true)
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards,
+        card('private', 'note', { groupId: 'group', blocks: [{ id: 'private-b', text: 'PRIVATE-FACT' }] }),
+        card('huge', 'note', { blocks: [{ id: 'huge-b', text: 'A fact worth keeping. '.repeat(22_000) }] }),
+      ],
+      connections: [...state.connections, { ...feed('huge-ask', 'huge', 'ask'), strength: 'weak' }],
+    }))
+    const sent: string[] = []
+    const outcome = await runCard('ask', { stream: async (instruction, opts) => {
+      sent.push(instruction)
+      if (sent.length === 2) useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'private' ? { ...item, groupId: undefined } : item),
+      }))
+      const text = sent.length === 1 ? 'SUMMARY with PRIVATE-FACT' : 'short'
+      opts.onChunk(text)
+      return text
+    } })
+    expect(outcome).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).not.toContain('PRIVATE-FACT')
+  })
+
+  it('does not send the old summary of a Group that is empty now', async () => {
+    seed(false)
+    useGraph.setState((state) => ({
+      cards: state.cards.filter(({ id }) => id !== 'tone'),
+      outputs: [{ id: 'digest', resultCardId: 'group', chosenVersionId: 'd1', versions: [
+        { id: 'd1', number: 1, text: 'SUMMARY with PRIVATE-FACT', fromRunId: 'old-run', createdAt: '' },
+      ] }],
+    }))
+    await runCard('ask', { stream })
+    expect(calls.map(({ text }) => text).join('\n')).not.toContain('PRIVATE-FACT')
+  })
+
+  it('knows the summary of a Group with its own AI provider and no chosen model as current', async () => {
+    seed(true)
+    useGraph.setState((state) => ({
+      cards: state.cards.map((item) => item.id === 'group' ? { ...item, meta: { aiProvider: 'claude-code' } } : item),
+    }))
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(calls).toHaveLength(2)
+    await runCard('ask', { stream })
+    expect(calls).toHaveLength(3)
+  })
+
   it('makes no summary call for a Group that holds only Mods', async () => {
     seed(false)
     expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })

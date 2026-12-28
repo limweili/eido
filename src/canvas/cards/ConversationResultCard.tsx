@@ -57,6 +57,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
 
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState('')
+  const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [varying, setVarying] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
@@ -112,6 +113,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
     ),
   )
 
+  const preparing = Boolean(sending) && !running
   useUnsentText([draft, running ? '' : sending])
 
   useCardHighlights(id, scrollRef, renderedTranscript)
@@ -139,7 +141,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
   const budgetCardLabel = makeBudgetLabel()
   const showKeepAction = Boolean(versions.length > 1 && chosen)
   const showContextAction = Boolean(chosenRun)
-  const footActionCount = 3 + Number(showKeepAction) + Number(running) + Number(showContextAction)
+  const footActionCount = 3 + Number(showKeepAction) + Number(running || varying || preparing) + Number(showContextAction)
   const overflowContext = showContextAction && footActionCount > 5
   const overflowVariations = footActionCount - Number(overflowContext) > 5
   const showActionOverflow = overflowContext || overflowVariations
@@ -164,34 +166,45 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
     createVersionNote(chosen.id, chosenText, { x: position.x + 300, y: position.y }, 'conversation')
   }
 
+  const showFailure = ({ reason, message }: { reason: string; message: string }) => {
+    if (reason === 'no-key') setKeyPromptOpen(true)
+    else setError(words[message as keyof typeof words] ?? words.errGeneric)
+  }
+
   const onMakeVariations = async () => {
-    if (!conversationCardId || varying || running) return
+    if (!conversationCardId || varying || running || preparing) return
     setVarying(true)
+    setError('')
     let outcome: Awaited<ReturnType<typeof makeConversationVariations>> | undefined
     try {
       outcome = await makeConversationVariations(conversationCardId, 3)
     } finally {
       setVarying(false)
     }
-    if (outcome && !outcome.ok && outcome.reason === 'no-key') setKeyPromptOpen(true)
+    if (outcome && !outcome.ok) showFailure(outcome)
   }
 
   const onSend = async () => {
     const text = draft.trim()
-    if (!text || !chosen) return
+    if (!text || !chosen || preparing) return
     setDraft('')
     if (running) {
       appendTranscriptMessage(chosen.id, userMessage(text, words.you))
       return
     }
     if (!conversationCardId) return
+    const messageCount = () => useGraph.getState().graph().versionById(chosen.id)?.version.transcript?.length ?? 0
+    const before = messageCount()
     setSending(text)
+    setError('')
     const outcome = await runConversation(conversationCardId, {
       continueInVersionId: chosen.id,
       leadingUserMessage: text,
       rounds: 1,
     }).finally(() => setSending(''))
-    if (!outcome.ok && outcome.reason === 'no-key') setKeyPromptOpen(true)
+    if (outcome.ok && outcome.status === 'done') return
+    if (messageCount() === before) setDraft((current) => current.trim() ? `${text} ${current}` : text)
+    if (!outcome.ok) showFailure(outcome)
   }
 
   return (
@@ -230,7 +243,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
           ref={transcriptWheelGate}
           onScroll={onTranscriptScroll}
         >
-          <ConversationTranscript messages={renderedTranscript} running={running || varying} />
+          <ConversationTranscript messages={renderedTranscript} running={running || varying || preparing} />
         </div>
 
         {showFailedProvisional ? (
@@ -245,6 +258,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             {provisionalLabel}
           </Callout>
         ) : null}
+        {error && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
 
         <div className={`interjection ${dragBlock}`}>
           <Field
@@ -267,7 +281,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             size="field-mate"
             className="interjection-send"
             onClick={() => void onSend()}
-            disabled={!draft.trim()}
+            disabled={!draft.trim() || preparing}
           />
         </div>
       </div>
@@ -294,7 +308,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             icon={<GitBranch aria-hidden="true" />}
             size="compact"
             onClick={onMakeVariations}
-            disabled={!conversationCardId || varying || running}
+            disabled={!conversationCardId || varying || running || preparing}
           />
         )}
         {showKeepAction && chosen && (
@@ -308,7 +322,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             onClick={() => output && setVersionAccepted(output.id, chosen.id, !chosen.accepted)}
           />
         )}
-        {running && conversationCardId && (
+        {(running || varying || preparing) && conversationCardId && (
           <Button
             variant="quiet"
             size="compact"
@@ -340,7 +354,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             <Menu ariaLabel={words.resultActions}>
               {overflowVariations && (
                 <MenuItem
-                  disabled={!conversationCardId || varying || running}
+                  disabled={!conversationCardId || varying || running || preparing}
                   onClick={() => {
                     setFootActionsOpen(false)
                     void onMakeVariations()

@@ -26,9 +26,11 @@ import {
   groupContentMembers,
   groupDigestCacheKey,
   groupDigestCompatibleCacheKeys,
+  groupDigestFreshness,
   groupDigestInput,
   groupRelationshipConnectionIds,
   isDigestCurrent,
+  withoutUnsettledGroupDigests,
 } from './groupDigestFreshness'
 import {
   AiError,
@@ -528,7 +530,12 @@ async function runCardWithAccess(
         if (!currentAsk || currentAsk.kind !== 'askAi' || !isSingleAnswer(useGraph.getState(), currentAsk)) {
           throw new PlanChangedRun()
         }
-        const pass = gatherConnectedThought(board, askAiCardId, {
+        const summarizedGroupChanged = groupDigestSteps(plan).some(({ cardId }) => {
+          const group = cardById(board, cardId)
+          return group?.kind === 'group' && groupDigestFreshness(board, group, store.settings.model) === 'stale'
+        })
+        if (summarizedGroupChanged) throw new PlanChangedRun()
+        const pass = gatherConnectedThought(withoutUnsettledGroupDigests(board), askAiCardId, {
           budgetTokens,
           mode: compactionMode,
           summaries,
@@ -1160,9 +1167,66 @@ async function ensureCompressedGroups(
   })
 }
 
-export async function runGroupCompression(
+type GroupCompressionOptions = { stream?: CompletionStream; signal?: AbortSignal }
+type SharedGroupCompression = { controller: AbortController; waiting: number; outcome: Promise<RunOutcome> }
+
+const sharedGroupCompressions = new Map<string, SharedGroupCompression>()
+
+function groupCompressionKey(groupCardId: string): string | undefined {
+  const store = useGraph.getState()
+  const board = store.snapshot()
+  const group = cardById(board, groupCardId)
+  if (!group || group.kind !== 'group') return undefined
+  const { model } = resolveCardAiSettings(group, store.settings)
+  return JSON.stringify([
+    store.currentIdeaId, groupCardId, groupDigestCacheKey(board, group, membersOf(board, group.id), model),
+  ])
+}
+
+export function runGroupCompression(
   groupCardId: string,
-  opts: { stream?: CompletionStream; signal?: AbortSignal } = {},
+  opts: GroupCompressionOptions = {},
+): Promise<RunOutcome> {
+  const key = groupCompressionKey(groupCardId)
+  if (!key || opts.signal?.aborted) return compressGroup(groupCardId, opts)
+  const running = sharedGroupCompressions.get(key)
+  const shared = running ?? startSharedGroupCompression(key, groupCardId, opts.stream)
+  shared.waiting += 1
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      shared.waiting -= 1
+      if (shared.waiting) {
+        resolve({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+        return
+      }
+      if (sharedGroupCompressions.get(key) === shared) sharedGroupCompressions.delete(key)
+      shared.controller.abort()
+    }
+    opts.signal?.addEventListener('abort', leave, { once: true })
+    shared.outcome.then(resolve, reject).finally(() => opts.signal?.removeEventListener('abort', leave))
+  })
+}
+
+function startSharedGroupCompression(
+  key: string,
+  groupCardId: string,
+  stream?: CompletionStream,
+): SharedGroupCompression {
+  const controller = new AbortController()
+  const shared: SharedGroupCompression = {
+    controller,
+    waiting: 0,
+    outcome: compressGroup(groupCardId, { stream, signal: controller.signal }).finally(() => {
+      if (sharedGroupCompressions.get(key) === shared) sharedGroupCompressions.delete(key)
+    }),
+  }
+  sharedGroupCompressions.set(key, shared)
+  return shared
+}
+
+async function compressGroup(
+  groupCardId: string,
+  opts: GroupCompressionOptions,
 ): Promise<RunOutcome> {
   if (isActiveBoardReplacing()) {
     return {

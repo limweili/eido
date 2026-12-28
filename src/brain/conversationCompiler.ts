@@ -1,7 +1,7 @@
 import { cardAiSettingsForBoard } from './cardAiSettings'
 import type { AiProvider } from './aiProviderTypes'
 import { contractFor } from '../graph/contextContracts'
-import { deepThoughtPolicy, PARTICIPANT_PRIVATE_CONTEXT_POLICY } from '../graph/contextQuery'
+import { deepThoughtPolicy, gatherContext, PARTICIPANT_PRIVATE_CONTEXT_POLICY } from '../graph/contextQuery'
 import { cardById, cardText } from '../graph/graphHelpers'
 import type {
   AppliedMod,
@@ -23,6 +23,7 @@ import {
 } from './compiler'
 import type { ModContext } from '../mods/prompt'
 import { renderCard, renderCardsBlock } from './cardBlock'
+import { groupDigestFreshness, withoutUnsettledGroupDigests } from './groupDigestFreshness'
 import { renderModsBlock } from './modBlock'
 import { transcriptForPrompt } from './transcript'
 
@@ -114,11 +115,29 @@ export function conversationSettings(card: Card): ConversationSettings {
   }
 }
 
+export function conversationGroupsToCompact(board: SavedBoard, conversationCardId: string): string[] {
+  const linked = gatherContext(board, conversationCardId, deepThoughtPolicy(1)).entries
+  const participants = linked.filter((entry) => {
+    const source = cardById(board, entry.cardId)
+    return entry.relation !== 'constrains' && source && contractFor(source.kind).conversationInput === 'participant'
+  })
+  const entries = [
+    ...linked,
+    ...participants.flatMap(({ cardId }) => gatherContext(board, cardId, PARTICIPANT_PRIVATE_CONTEXT_POLICY).entries),
+  ]
+  const groupIds = new Set(entries.filter((entry) => entry.groupMode === 'compress').map((entry) => entry.cardId))
+  return [...groupIds].filter((groupId) => {
+    const group = cardById(board, groupId)
+    return group && groupDigestFreshness(board, group) === 'stale'
+  })
+}
+
 export function resolveConversation(
-  board: SavedBoard,
+  savedBoard: SavedBoard,
   conversationCardId: string,
   budget?: ConversationBudgetOptions,
 ): ResolvedConversation {
+  const board = withoutUnsettledGroupDigests(savedBoard)
   const card = cardById(board, conversationCardId)
   const settings = card
     ? conversationSettings(card)

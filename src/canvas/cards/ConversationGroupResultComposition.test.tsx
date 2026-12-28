@@ -280,6 +280,51 @@ describe('Conversation Result and Group shared result chrome', () => {
       .not.toBeInTheDocument()
   })
 
+  it('can be stopped before the answer starts and keeps the message', async () => {
+    let finish!: (outcome: Awaited<ReturnType<typeof conversationRunner.runConversation>>) => void
+    const run = vi.spyOn(conversationRunner, 'runConversation').mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const cancel = vi.spyOn(conversationRunner, 'cancelConversation')
+    renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const field = screen.getByPlaceholderText(words.interjectionPlaceholder)
+    fireEvent.change(field, { target: { value: 'What about Monday?' } })
+    fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    fireEvent.change(field, { target: { value: 'Second message' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(field).toHaveValue('Second message')
+    fireEvent.click(screen.getByRole('button', { name: words.conversationCancel }))
+    expect(cancel).toHaveBeenCalledWith(conversation.id)
+    await act(async () => finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) }))
+    expect(field).toHaveValue('What about Monday? Second message')
+    expect(screen.queryByRole('button', { name: words.conversationCancel })).not.toBeInTheDocument()
+  })
+
+  it('does not put a message back that the conversation already holds', async () => {
+    vi.spyOn(conversationRunner, 'runConversation').mockImplementation(async (_id, options) => {
+      useGraph.getState().appendTranscriptMessage(conversationVersion.id, { id: 'sent', speakerKind: 'user', speakerName: 'You', text: options!.leadingUserMessage! })
+      return { ok: false, reason: 'failed', message: 'errGeneric', artifacts: Object.freeze([]) }
+    })
+    renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const field = screen.getByPlaceholderText(words.interjectionPlaceholder)
+    fireEvent.change(field, { target: { value: 'What about Monday?' } })
+    fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    expect(await screen.findByText(words.errGeneric)).toBeInTheDocument()
+    expect(field).toHaveValue('')
+  })
+
+  it('says why a message was not sent and keeps its text', async () => {
+    const run = vi.spyOn(conversationRunner, 'runConversation').mockResolvedValue({
+      ok: false, reason: 'failed', message: 'errGroupNotCompacted', artifacts: Object.freeze([]),
+    })
+    renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const field = screen.getByPlaceholderText(words.interjectionPlaceholder)
+    fireEvent.change(field, { target: { value: 'What about Monday?' } })
+    fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    expect(await screen.findByText(words.errGroupNotCompacted)).toBeInTheDocument()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(field).toHaveValue('What about Monday?')
+  })
+
   it('reuses transcript rows across shell updates and preserves unchanged rows during a stream append', () => {
     const view = renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
     const transcript = view.container.querySelector<HTMLElement>('.transcript')!

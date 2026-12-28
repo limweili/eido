@@ -11,7 +11,7 @@ import {
   runConversation,
   type ConversationStream,
 } from './conversationRunner'
-import type { CompletionStream } from './runEngine'
+import { runGroupCompression, type CompletionStream } from './runEngine'
 import { planConversationRun } from './executionPlan'
 import { userMessage } from './transcript'
 
@@ -861,5 +861,184 @@ describe('runConversation - context budget', () => {
     expect(compactions).toHaveLength(0)
     const run = useGraph.getState().runs.find((r) => r.kind === 'conversation')!
     expect(run.contextBudget).toBeUndefined()
+  })
+})
+
+describe('runConversation with a changed Group', () => {
+  function changedGroup() {
+    useGraph.setState({
+      cards: [
+        card('conv', 'conversation', { conversationTurns: 1 }),
+        card('solo', 'askAi', { title: 'Solo' }),
+        card('facts', 'group', { title: 'Facts' }),
+        card('kept', 'note', { groupId: 'facts', blocks: [{ id: 'k', text: 'KEPT-FACT' }] }),
+        card('private', 'note', { blocks: [{ id: 'x', text: 'PRIVATE-FACT' }] }),
+      ],
+      connections: [feed('c-solo', 'solo', 'conv'), { ...feed('c-facts', 'facts', 'conv'), meta: { groupMode: 'compress' } }],
+      outputs: [{ id: 'digest', resultCardId: 'facts', chosenVersionId: 'd1', versions: [
+        { id: 'd1', number: 1, text: 'SUMMARY with PRIVATE-FACT', digestKey: 'digest:before', fromRunId: 'digest-run', createdAt: '' },
+      ] }],
+    })
+  }
+  const compaction = (text: string) => vi.fn<CompletionStream>(async (_instruction, options) => {
+    options.onChunk(text)
+    return text
+  })
+
+  it('makes a new summary first and sends that', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = compaction('NEW SUMMARY')
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: true, status: 'done' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(compactionStream.mock.calls[0]![0]).toContain('KEPT-FACT')
+    expect(compactionStream.mock.calls[0]![0]).not.toContain('PRIVATE-FACT')
+    expect(fake.instructions.join('\n')).toContain('NEW SUMMARY')
+    expect(fake.instructions.join('\n')).not.toContain('PRIVATE-FACT')
+
+    await runConversation('conv', { stream: fake.stream, compactionStream })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+  })
+
+  it('makes one summary when two runs need it at the same time', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = compaction('NEW SUMMARY')
+    await Promise.all([1, 2].map(() => runConversation('conv', { stream: fake.stream, compactionStream })))
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(fake.instructions).toHaveLength(2)
+    expect(fake.instructions.every((instruction) => instruction.includes('NEW SUMMARY'))).toBe(true)
+  })
+
+  it('keeps a shared summary going when only one of its users stops', async () => {
+    changedGroup()
+    let finish!: (text: string) => void
+    let signal: AbortSignal | undefined
+    const stream = vi.fn<CompletionStream>((_instruction, options) => {
+      signal = options.signal
+      return new Promise((resolve) => { finish = resolve })
+    })
+    const first = new AbortController()
+    const stopped = runGroupCompression('facts', { stream, signal: first.signal })
+    const kept = runGroupCompression('facts', { stream })
+    await vi.waitFor(() => expect(stream).toHaveBeenCalled())
+    first.abort()
+    expect(await stopped).toMatchObject({ ok: true, status: 'canceled' })
+    expect(signal?.aborted).toBe(false)
+    finish('NEW SUMMARY')
+    expect(await kept).toMatchObject({ ok: true, status: 'done' })
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('makes a new summary before a later variation when the first one changed the Group', async () => {
+    changedGroup()
+    const bodies: string[] = []
+    const stream: ConversationStream = async (instruction, options) => {
+      bodies.push(instruction)
+      if (bodies.length === 1) useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT' }] } : item),
+      }))
+      options.onChunk('reply')
+      return 'reply'
+    }
+    let summaries = 0
+    vi.stubGlobal('fetch', vi.fn(async () => streamingResponse(`SUMMARY ${summaries += 1}`)))
+    expect(await makeConversationVariations('conv', 2, { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]).toContain('SUMMARY 1')
+    expect(bodies[1]).toContain('SUMMARY 2')
+  })
+
+  it('stops cleanly when it is stopped while a later variation makes its summary', async () => {
+    changedGroup()
+    let replies = 0
+    const stream: ConversationStream = async (_instruction, options) => {
+      replies += 1
+      useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT' }] } : item),
+      }))
+      options.onChunk('reply')
+      return 'reply'
+    }
+    let summaries = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      summaries += 1
+      if (summaries === 2) cancelConversation('conv')
+      return streamingResponse('SUMMARY')
+    }))
+    expect(await makeConversationVariations('conv', 2, { stream })).toMatchObject({ ok: true, status: 'canceled' })
+    expect(replies).toBe(1)
+  })
+
+  it('stops when the Group is edited while the context is compacted', async () => {
+    changedGroup()
+    const big = 'long private note '.repeat(20_000)
+    useGraph.setState((state) => ({
+      settings: { ...state.settings, compactionMode: 'eager' },
+      cards: [...state.cards, card('big', 'note', { title: 'Big', blocks: [{ id: 'b', text: big }] })],
+      connections: [...state.connections, { ...feed('c-big', 'big', 'solo'), strength: 'weak' }],
+    }))
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (instruction, options) => {
+      if (instruction.includes('long private note')) useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT' }] } : item),
+      }))
+      options.onChunk('SHORT')
+      return 'SHORT'
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, message: 'errGroupNotCompacted' })
+    expect(compactionStream).toHaveBeenCalledTimes(2)
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('does not pay for a summary when the run will be refused', async () => {
+    changedGroup()
+    const compactionStream = compaction('NEW SUMMARY')
+    const stream = fakeStream().stream
+    const first = await runConversation('conv', { stream, compactionStream })
+    if (!first.ok || !first.versionId) throw new Error('expected a version')
+    compactionStream.mockClear()
+    useGraph.setState((state) => ({
+      cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT' }] }
+        : item.id === 'solo' ? { ...item, model: 'other/model', meta: { aiProvider: 'claude-code' } } : item),
+    }))
+    expect(await runConversation('conv', { stream, compactionStream, continueInVersionId: first.versionId }))
+      .toMatchObject({ ok: false, message: 'conversationProviderChanged' })
+    useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-solo') }))
+    expect(await runConversation('conv', { stream, compactionStream })).toMatchObject({ ok: false, reason: 'no-participants' })
+    expect(compactionStream).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing when the new summary fails', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async () => { throw new Error('offline') })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, message: 'errGroupNotCompacted' })
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('sends nothing when it is stopped while the summary is made', async () => {
+    changedGroup()
+    let endedRequest = false
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
+      cancelConversation('conv')
+      expect(options.signal?.aborted).toBe(true)
+      endedRequest = true
+      throw new Error('stopped')
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: true, status: 'canceled' })
+    expect(endedRequest).toBe(true)
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('refuses a run that an agent started instead of changing its approved plan', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = compaction('NEW SUMMARY')
+    const admittedPlan = planConversationRun(useGraph.getState().snapshot(), 'conv')!
+    expect(await runConversation('conv', { admittedPlan, stream: fake.stream, compactionStream })).toMatchObject({ ok: false, message: 'errGroupNotCompacted' })
+    expect(compactionStream).not.toHaveBeenCalled()
+    expect(fake.instructions).toEqual([])
   })
 })

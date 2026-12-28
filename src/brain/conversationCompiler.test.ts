@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output, SavedBoard } from '../graph/types'
 import { createSeedMod } from '../mods/seeds'
 import {
   buildTurnPrompt,
+  conversationGroupsToCompact,
   planConversationTurns,
   resolveConversation,
 } from './conversationCompiler'
+import { groupDigestCacheKey } from './groupDigestFreshness'
+import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import { startParticipantMessage } from './transcript'
 
 const conversation: Card = {
@@ -723,5 +727,68 @@ describe('planConversationTurns', () => {
   it('keeps counting up when continuing from prior turns', () => {
     const plan = planConversationTurns(['pro'], { rounds: 1, priorTurns: { pro: 3 } })
     expect(plan).toEqual([{ participantCardId: 'pro', currentTurn: 4, totalTurns: 4, isFinalTurn: true }])
+  })
+})
+
+describe('summarized Groups in a Conversation', () => {
+  const group: Card = { id: 'group', kind: 'group', title: 'Facts', blocks: [], position: { x: 0, y: 0 } }
+  const member = (id: string, text: string, groupId: string | undefined = 'group'): Card => ({
+    id, kind: 'note', title: id, blocks: [{ id: `${id}-b`, text }], position: { x: 0, y: 0 }, ...(groupId ? { groupId } : {}),
+  })
+  const summarized = (extra: Partial<Output['versions'][number]> = {}, to = 'conv', overrides: Partial<Connection> = {}): SavedBoard => {
+    const saved = board()
+    saved.cards = [...saved.cards, group, member('kept', 'KEPT-FACT'), member('private', 'PRIVATE-FACT')]
+    saved.connections = [...saved.connections, conn('c-group', 'group', to, { meta: { groupMode: 'compress' }, ...overrides })]
+    const digestKey = groupDigestCacheKey(saved, group, membersOf(saved, 'group'), resolveProfileReviewModel(''))
+    saved.outputs = [...saved.outputs, {
+      id: 'digest', resultCardId: 'group', chosenVersionId: 'digest-1',
+      versions: [{ id: 'digest-1', number: 1, text: 'SUMMARY with PRIVATE-FACT', digestKey, fromRunId: 'digest-run', createdAt: '', ...extra }],
+    }]
+    return saved
+  }
+  const takeOut = (saved: SavedBoard, id = 'private'): SavedBoard => ({
+    ...saved, cards: saved.cards.map(card => card.id === id ? { ...card, groupId: undefined } : card),
+  })
+  const sent = (saved: SavedBoard) => {
+    const { sharedContext, alreadyExplored, participants } = resolveConversation(saved, 'conv')
+    return [...sharedContext, ...alreadyExplored].map(({ text }) => text).join('\n') + participants.map(({ privateContext }) => privateContext.text).join('\n')
+  }
+
+  it('sends the summary while the Group is unchanged', () => {
+    expect(sent(summarized())).toContain('SUMMARY with PRIVATE-FACT')
+    expect(sent(summarized())).not.toContain('KEPT-FACT')
+  })
+
+  it.each([
+    ['linked to the Conversation', 'conv', {}],
+    ['linked to one AI in it', 'pro', {}],
+    ['linked with Avoid', 'conv', { polarity: 'pushesAgainst' as const }],
+  ])('withholds the summary of a Group %s that was made before a Card was taken out', (_name, to, overrides) => {
+    const saved = summarized({}, to, overrides)
+    expect(sent(saved)).toContain('PRIVATE-FACT')
+    expect(conversationGroupsToCompact(saved, 'conv')).toEqual([])
+    expect(sent(takeOut(saved))).not.toContain('PRIVATE-FACT')
+    expect(conversationGroupsToCompact(takeOut(saved), 'conv')).toEqual(['group'])
+  })
+
+  it('does not ask for a summary that only an AI linked with Avoid would use', () => {
+    const saved = takeOut(summarized({}, 'pro'))
+    const toPro = (connection: Connection) => connection.from.cardId === 'pro' && connection.to.cardId === 'conv'
+    expect(saved.connections.some(toPro)).toBe(true)
+    const avoided = { ...saved, connections: saved.connections.map(item => toPro(item) ? { ...item, polarity: 'pushesAgainst' as const } : item) }
+    expect(conversationGroupsToCompact(avoided, 'conv')).toEqual([])
+    expect(sent(avoided)).not.toContain('PRIVATE-FACT')
+  })
+
+  it('withholds a summary that is not finished', () => {
+    expect(sent(summarized({ provisional: true }))).not.toContain('SUMMARY')
+    expect(conversationGroupsToCompact(summarized({ provisional: true }), 'conv')).toEqual(['group'])
+  })
+
+  it('does not send an old summary when no Card with text is left in the Group', () => {
+    const saved = takeOut(takeOut(summarized()), 'kept')
+    expect(sent(saved)).not.toContain('PRIVATE-FACT')
+    expect(sent({ ...saved, cards: [...saved.cards, member('blank', '')] })).not.toContain('PRIVATE-FACT')
+    expect(sent(takeOut(takeOut(summarized({ digestKey: undefined })), 'kept'))).not.toContain('PRIVATE-FACT')
   })
 })

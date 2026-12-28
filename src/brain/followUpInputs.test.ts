@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { Card, CardAsset, Connection, FollowUpInput, RunRecord, SavedBoard } from '../graph/types'
 import { createSeedMod } from '../mods/seeds'
 import { FOLLOW_UP_INPUT_LIMITS } from '../shared/followUpInputLimits'
+import { membersOf } from '../graph/graphHelpers'
+import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import { gatherConnectedThought } from './compiler'
+import { groupDigestCacheKey } from './groupDigestFreshness'
 import { createSourceContextSnapshot, sourceRefsForCompiled } from './sourceContext'
 import { listFollowUpInputCandidates, materializeFollowUpInput, suggestFollowUpInputs } from './followUpInputs'
 
@@ -31,6 +34,13 @@ function frozenBoard(cards: Card[] = [card('source', 'Original fact')], connecti
   return { ...board, runs: [run], outputs: [{ id: 'output', resultCardId: 'result', chosenVersionId: 'version',
     versions: [{ id: 'version', number: 1, text: 'Frozen answer', createdAt: '', fromRunId: 'run',
       sourceContext: createSourceContextSnapshot(board, sourceRefsForCompiled('ask', compiled)) }] }] }
+}
+function withDigest(board: SavedBoard, text: string): SavedBoard {
+  const group = board.cards.find((item) => item.id === 'group')!
+  const digestKey = groupDigestCacheKey(board, group, membersOf(board, 'group'), resolveProfileReviewModel(''))
+  return { ...board, outputs: [...board.outputs, { id: 'digest-output', resultCardId: 'group', versions: [
+    { id: 'digest', number: 3, text, digestKey, fromRunId: 'digest-run', createdAt: '' },
+  ] }] }
 }
 function added(board: SavedBoard, sourceId: string, pending: FollowUpInput[] = []): FollowUpInput {
   const outcome = materializeFollowUpInput(board, 'version', sourceId, { pending })
@@ -202,7 +212,7 @@ describe('explicit follow-up context snapshots', () => {
     expect(both.match(/CITE SOURCES/g)).toHaveLength(1)
     expect(added(live([tone]), 'group').text).toContain('CITE SOURCES')
     expect(added(live([member, tone], { polarity: 'pushesAgainst' }), 'group').text).not.toContain('CITE SOURCES')
-    expect(state(live([member, tone], { meta: { groupMode: 'compress' } }), 'group')?.state).toBe('empty')
+    expect(state(live([member, tone], { meta: { groupMode: 'compress' } }), 'group')?.state).toBe('needs-summary')
   })
 
   it('knows a Full Group from an earlier answer that carried its Mods inside the Group text', () => {
@@ -219,18 +229,34 @@ describe('explicit follow-up context snapshots', () => {
 
   it('uses a Group saved digest only when its connection requests compression', () => {
     const before = frozenBoard([], [])
-    const live: SavedBoard = { ...before, cards: [...before.cards,
+    const live = withDigest({ ...before, cards: [...before.cards,
       card('group', '', { kind: 'group' }), card('member', 'Private full member', { groupId: 'group' }),
-    ], connections: [connection('group', 'result', { meta: { groupMode: 'compress' } })],
-    outputs: [...before.outputs, { id: 'digest-output', resultCardId: 'group', versions: [
-      { id: 'digest', number: 3, text: 'Saved group digest', fromRunId: 'digest-run', createdAt: '' },
-    ] }] }
+    ], connections: [connection('group', 'result', { meta: { groupMode: 'compress' } })] }, 'Saved group digest')
     const input = added(live, 'group')
     expect(input.text).toContain('Saved group digest')
     expect(input.text).toContain('version 3')
     expect(input.text).not.toContain('Private full member')
     expect(materializeFollowUpInput({ ...live, outputs: before.outputs }, 'version', 'group'))
-      .toEqual({ ok: false, reason: 'empty' })
+      .toEqual({ ok: false, reason: 'needs-summary' })
+  })
+
+  it.each([
+    ['linked to the Result', (board: SavedBoard) => ({ ...board, connections: [connection('group', 'result', { meta: { groupMode: 'compress' } })] })],
+    ['linked with Avoid', (board: SavedBoard) => ({ ...board, connections: [connection('group', 'result', { meta: { groupMode: 'compress' }, polarity: 'pushesAgainst' })] })],
+    ['no longer linked', (board: SavedBoard) => ({ ...board, connections: [] })],
+  ])('does not send the summary of a Group %s after a Card was taken out', (_name, link) => {
+    const before = frozenBoard([card('group', '', { kind: 'group' }), card('kept', 'KEPT-FACT', { groupId: 'group' }),
+      card('private', 'PRIVATE-FACT', { groupId: 'group' })], [connection('group', 'ask', { meta: { groupMode: 'compress' } })])
+    const summarized = withDigest(before, 'SUMMARY with PRIVATE-FACT')
+    const live = link({ ...summarized, outputs: summarized.outputs.map((output) => ({ ...output, versions: output.versions.map((version) => (
+      version.id === 'version' ? { ...version, sourceContext: createSourceContextSnapshot(summarized, [{ cardId: 'group', groupMode: 'compress' }]) } : version
+    )) })) })
+    expect(materializeFollowUpInput(live, 'version', 'group', { resend: true })).toMatchObject({ ok: true, input: { text: expect.stringContaining('SUMMARY with PRIVATE-FACT') } })
+    const takenOut = { ...live, cards: live.cards.map((item) => item.id === 'private' ? { ...item, groupId: undefined } : item) }
+    expect(materializeFollowUpInput(takenOut, 'version', 'group')).toEqual({ ok: false, reason: 'needs-summary' })
+    expect(JSON.stringify(state(takenOut, 'group'))).not.toContain('PRIVATE-FACT')
+    const emptied = { ...takenOut, cards: takenOut.cards.map((item) => ({ ...item, groupId: undefined })) }
+    expect(materializeFollowUpInput(emptied, 'version', 'group')).toEqual({ ok: false, reason: 'empty' })
   })
 
   it('keeps content fingerprints stable when Card IDs are remapped', () => {

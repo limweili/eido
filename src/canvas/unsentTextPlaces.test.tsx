@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as conversationRunner from '../brain/conversationRunner'
+import { userMessage } from '../brain/transcript'
 import * as clipboardAssets from '../shared/clipboardAssets'
 import * as followUpRunner from '../brain/followUpRunner'
 import { openRoomInput } from '../brain/roomInput'
@@ -253,9 +254,13 @@ it('knows a new Conversation message until the Conversation has it', async () =>
   fireEvent.keyDown(box, { key: 'Enter' })
   expect(box).toHaveValue('')
   expect(unsentTexts()).toEqual(['Look at the risk.'])
-  act(() => useGraph.setState({ runs: [{ ...useGraph.getState().runs[0]!, status: 'running' }] }))
+  act(() => {
+    useGraph.setState({ runs: [{ ...useGraph.getState().runs[0]!, status: 'running' }] })
+    useGraph.getState().appendTranscriptMessage('v2', userMessage('Look at the risk.'))
+  })
   expect(restartHold()).toBeUndefined()
   await act(async () => finish())
+  expect(box).toHaveValue('')
   act(() => useGraph.setState({ runs: [{ ...useGraph.getState().runs[0]!, status: 'done' }] }))
   expect(restartHold()).toBeUndefined()
 })

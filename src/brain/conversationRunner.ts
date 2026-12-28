@@ -10,6 +10,7 @@ import {
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
   buildTurnPrompt,
+  conversationGroupsToCompact,
   planConversationTurns,
   resolveConversation,
   type ResolvedConversation,
@@ -30,7 +31,7 @@ import {
   streamCompletionWithAccess,
   type CompletionAsset,
 } from './openRouter'
-import type { CompletionStream } from './runEngine'
+import { runGroupCompression, type CompletionStream } from './runEngine'
 import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
 import { participantTurnCount, startParticipantMessage, userMessage } from './transcript'
@@ -112,6 +113,7 @@ export type AgentConversationRunOptions = Readonly<{
 }>
 
 class ConversationPlanChanged extends Error {}
+class LinkedGroupChanged extends Error {}
 
 const activeRuns = createAbortRegistry()
 const writingRuns = new Map<AbortController, () => void>()
@@ -313,11 +315,87 @@ async function admitConversationBatch(
   })
 }
 
+function continuesWithOtherAi(
+  preview: ResolvedConversation,
+  versionId: string | undefined,
+  settings: BoardAiSettings,
+): boolean {
+  if (!versionId) return false
+  const store = useGraph.getState()
+  const producingRun = store.graph().runForVersion(versionId)
+  if (!producingRun) return false
+  const defaultModel = resolveProfileReviewModel(settings.model)
+  const currentProvider = providerOf(settings)
+  if (providerOf(producingRun) !== currentProvider || resolveProfileReviewModel(producingRun.model) !== defaultModel) return true
+  const output = store.outputs.find((candidate) => candidate.versions.some((version) => version.id === versionId))
+  const version = output?.versions.find((candidate) => candidate.id === versionId)
+  const recordedProviders = version
+    ? conversationProviders(store.graph().cardById(output?.resultCardId ?? ''), version.number)
+    : undefined
+  const recordedParticipants = producingRun.conversation?.participants
+  return recordedProviders === null
+    || (recordedProviders !== undefined && recordedProviders.length !== preview.participants.length)
+    || recordedParticipants?.length !== preview.participants.length
+    || preview.participants.some((participant, recordedIndex) => {
+      const recorded = recordedParticipants?.[recordedIndex]
+      return !recorded || recorded.cardId !== participant.cardId
+        || resolveProfileReviewModel(recorded.model) !== resolveProfileReviewModel(participant.model || defaultModel)
+        || (recordedProviders?.[recordedIndex] ?? providerOf(producingRun))
+          !== (participant.provider ?? currentProvider)
+    })
+}
+
+function willBeRefused(conversationCardId: string, opts: ConversationRunOptions): boolean {
+  const store = useGraph.getState()
+  const settings = resolveCardAiSettings(undefined, store.settings)
+  const preview = resolveConversation({ ...store.snapshot(), aiSettings: settings }, conversationCardId)
+  return !preview.participants.length || continuesWithOtherAi(preview, opts.continueInVersionId, settings)
+}
+
+async function compactLinkedGroups(
+  conversationCardId: string,
+  opts: ConversationRunOptions,
+): Promise<ConversationOutcome | undefined> {
+  const ideaId = useGraph.getState().currentIdeaId
+  const staleGroups = () => conversationGroupsToCompact(useGraph.getState().snapshot(), conversationCardId)
+  const notCompacted: ConversationOutcome = {
+    ok: false, reason: 'failed', message: 'errGroupNotCompacted', artifacts: Object.freeze([]),
+  }
+  if (!staleGroups().length || willBeRefused(conversationCardId, opts)) return undefined
+  if (opts.admittedPlan) return notCompacted
+  const controller = new AbortController()
+  activeRuns.add(conversationCardId, controller)
+  try {
+    const attempted = new Set<string>()
+    for (;;) {
+      const groupId = staleGroups().find((id) => !attempted.has(id))
+      if (!groupId) return staleGroups().length ? notCompacted : undefined
+      attempted.add(groupId)
+      const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal: controller.signal })
+      if (controller.signal.aborted || (outcome.ok && outcome.status === 'canceled')) {
+        return { ok: true, status: 'canceled', artifacts: Object.freeze([]) }
+      }
+      if (useGraph.getState().currentIdeaId !== ideaId) {
+        return { ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]) }
+      }
+      if (!outcome.ok) {
+        return outcome.reason === 'no-key'
+          ? { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
+          : notCompacted
+      }
+    }
+  } finally {
+    activeRuns.remove(conversationCardId, controller)
+  }
+}
+
 async function runConversationBatch(
   conversationCardId: string,
   opts: ConversationRunOptions,
   variations: readonly ConversationVariation[],
 ): Promise<ConversationOutcome> {
+  const stopped = await compactLinkedGroups(conversationCardId, opts)
+  if (stopped) return stopped
   const admission = await admitConversationBatch(conversationCardId, opts, variations.length)
   if (!admission.admitted) return admission.outcome
   let last: ConversationOutcome = {
@@ -327,7 +405,9 @@ async function runConversationBatch(
     artifacts: Object.freeze([]),
   }
   try {
-    for (const variation of variations) {
+    for (const [index, variation] of variations.entries()) {
+      const stoppedVariation = index ? await compactLinkedGroups(conversationCardId, opts) : undefined
+      if (stoppedVariation) return stoppedVariation
       try {
         last = await runConversationVariation(
           conversationCardId,
@@ -411,32 +491,7 @@ async function runConversationVariation(
   const defaultModel = resolveProfileReviewModel(batch.settings.model)
   const currentProvider = providerOf(batch.settings)
   const isContinue = !!opts.continueInVersionId
-  const producingRun = isContinue ? store.graph().runForVersion(opts.continueInVersionId!) : undefined
-  const continuedOutput = isContinue ? store.outputs.find((output) => (
-    output.versions.some((version) => version.id === opts.continueInVersionId)
-  )) : undefined
-  const continuedVersion = continuedOutput?.versions.find((version) => version.id === opts.continueInVersionId)
-  const recordedProviders = continuedVersion
-    ? conversationProviders(store.graph().cardById(continuedOutput?.resultCardId ?? ''), continuedVersion.number)
-    : undefined
-  const recordedParticipants = producingRun?.conversation?.participants
-  const participantsChanged = producingRun && (
-    recordedProviders === null
-    || (recordedProviders !== undefined && recordedProviders.length !== preview.participants.length)
-    || recordedParticipants?.length !== preview.participants.length
-    || preview.participants.some((participant, recordedIndex) => {
-      const recorded = recordedParticipants?.[recordedIndex]
-      return !recorded || recorded.cardId !== participant.cardId
-        || resolveProfileReviewModel(recorded.model) !== resolveProfileReviewModel(participant.model || defaultModel)
-        || (recordedProviders?.[recordedIndex] ?? providerOf(producingRun))
-          !== (participant.provider ?? currentProvider)
-    })
-  )
-  if (producingRun && (
-    providerOf(producingRun) !== currentProvider
-    || resolveProfileReviewModel(producingRun.model) !== defaultModel
-    || participantsChanged
-  )) {
+  if (continuesWithOtherAi(preview, opts.continueInVersionId, batch.settings)) {
     await batch.executionBatch.release('failed')
     return {
       ok: false,
@@ -479,6 +534,7 @@ async function runConversationVariation(
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
     }
+    if (conversationGroupsToCompact(useGraph.getState().snapshot(), conversationCardId).length) throw new LinkedGroupChanged()
   } catch (error) {
     const cancelled = controller.signal.aborted
     await executionBatch.release(cancelled ? 'cancelled' : 'failed')
@@ -493,7 +549,10 @@ async function runConversationVariation(
     }
     return cancelled
       ? { ok: true, status: 'canceled', artifacts: Object.freeze([]) }
-      : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }
+      : {
+          ok: false, reason: 'failed', artifacts: Object.freeze([]),
+          message: error instanceof LinkedGroupChanged ? 'errGroupNotCompacted' : plainError(error),
+        }
   }
   if (resolved.participants.length === 0) {
     await executionBatch.release('failed')

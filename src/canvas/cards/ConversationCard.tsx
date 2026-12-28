@@ -39,9 +39,10 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
   const setConversationStyle = useGraph((s) => s.setConversationStyle)
   const setConversationTurns = useGraph((s) => s.setConversationTurns)
   const setKeyPromptOpen = useGraph((s) => s.setKeyPromptOpen)
+  const [starting, setStarting] = useState(false)
   const running = useGraph((s) =>
     s.graph().runsForCard(id).some((r) => r.kind === 'conversation' && r.status === 'running'),
-  )
+  ) || starting
 
   const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
@@ -145,7 +146,8 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
 
   const onRun = async () => {
     setError(null)
-    const outcome = await runConversation(id)
+    setStarting(true)
+    const outcome = await runConversation(id).finally(() => setStarting(false))
     if (outcome.ok) return
     if (outcome.reason === 'no-key') {
       setKeyPromptOpen(true)

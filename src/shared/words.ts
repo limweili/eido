@@ -662,6 +662,7 @@ export const words = {
   reasoningNone: 'Off',
 
   errNoParticipants: 'Connect at least one Ask AI card as a participant.',
+  errGroupNotCompacted: 'Could not compact a linked Group, so nothing was sent. Compact the Group, then try again.',
   conversationProviderChanged: 'The participants, their order, or their AI settings changed. Start a new version to continue.',
   errCouldNotReach: "Couldn't reach AI. Check your key or connection.",
   errHarnessBusy: 'This conversation is already running. Wait for it to finish, or stop it and try again.',

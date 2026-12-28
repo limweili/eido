@@ -255,9 +255,7 @@ export function groupDigestFreshness(
 ): GroupDigestFreshness {
   const members = membersOf(board, group.id)
   if (!members.length || !groupDigestInput(board, group, members)) return 'empty'
-  const model = resolveProfileReviewModel(
-    group.model || fallbackModel || boardAiSettingsOf(board)?.model || '',
-  )
+  const model = cardAiSettingsForBoard(board, group).model || resolveProfileReviewModel(fallbackModel ?? '')
   const output = board.outputs.find((candidate) => candidate.resultCardId === group.id)
   return isDigestCurrent(output, groupDigestCompatibleCacheKeys(board, group, members, model), board.runs)
     ? 'current'
@@ -268,22 +266,28 @@ export function isGroupDigestCurrent(board: SavedBoard, group: Card, fallbackMod
   return groupDigestFreshness(board, group, fallbackModel) === 'current'
 }
 
+function unsettledCompactedGroupIds(board: SavedBoard): ReadonlySet<string> {
+  const unsettled = new Set<string>()
+  for (const connection of board.connections) {
+    if (connection.meta?.groupMode !== 'compress' || unsettled.has(connection.from.cardId)) continue
+    const group = board.cards.find((card) => card.id === connection.from.cardId)
+    if (group?.kind === 'group' && !isGroupDigestCurrent(board, group)) unsettled.add(group.id)
+  }
+  return unsettled
+}
+
+function withoutOutputsOf(board: SavedBoard, cardIds: ReadonlySet<string>): SavedBoard {
+  const outputs = board.outputs.filter((output) => !cardIds.has(output.resultCardId))
+  return outputs.length === board.outputs.length ? board : { ...board, outputs }
+}
+
 export function withoutUnsettledGroupDigests(board: SavedBoard): SavedBoard {
   if (!board.outputs.length) return board
-  const compactedGroupIds = new Set(
-    board.connections
-      .filter((connection) => connection.meta?.groupMode === 'compress')
-      .map((connection) => connection.from.cardId),
-  )
-  if (!compactedGroupIds.size) return board
-  const withdrawn = new Set<string>()
-  for (const output of board.outputs) {
-    if (!compactedGroupIds.has(output.resultCardId)) continue
-    const group = board.cards.find((card) => card.id === output.resultCardId)
-    if (group?.kind === 'group' && !isGroupDigestCurrent(board, group)) withdrawn.add(group.id)
-  }
-  if (!withdrawn.size) return board
-  return { ...board, outputs: board.outputs.filter((output) => !withdrawn.has(output.resultCardId)) }
+  return withoutOutputsOf(board, unsettledCompactedGroupIds(board))
+}
+
+export function withoutUnsettledGroupDigest(board: SavedBoard, group: Card): SavedBoard {
+  return isGroupDigestCurrent(board, group) ? board : withoutOutputsOf(board, new Set([group.id]))
 }
 
 function versionText(version: OutputVersion, chosen: boolean): string {
