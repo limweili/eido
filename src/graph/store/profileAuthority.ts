@@ -180,7 +180,7 @@ export function createProfileAuthority(
       saveState: 'failed',
       profileStartupState: 'failed',
       profileStartupError: failure.error.message,
-      profileStartupErrorKind: null,
+      profileStartupErrorKind: failure.error.failure?.code === 'idea-remap-too-large' ? 'too-large' : null,
       recoveryCandidates: [],
       restoringRecoveryCandidateId: null,
       startingFreshProfile: false,

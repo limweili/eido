@@ -26,6 +26,7 @@ import {
 import type { BackgroundWrites } from './backgroundWrites'
 import { settleBoardSnapshotForDuplicate } from './boardNormalization'
 import type { BoardSaving } from './boardSaving'
+import type { ProfileRoomChecks } from './profileRoom'
 import {
   isBoardDeletingForCatalogOp,
   enqueueStoreCatalogOp,
@@ -81,7 +82,10 @@ export function createBoardCatalogActions(
     applyVersionChunkBatchToLive,
     applyVersionChunkBatchToSaved,
     flushBufferedBackgroundChunksForIdea,
-  }: BoardSaving & FollowUpDestinations & ProfileAuthority & BackgroundWrites & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
+    boardRoomUsed,
+    profileIsFull,
+    admitNewContent,
+  }: BoardSaving & ProfileRoomChecks & FollowUpDestinations & ProfileAuthority & BackgroundWrites & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
 ): BoardCatalogActions {
   return {
     hydrate: async () => {
@@ -469,6 +473,7 @@ export function createBoardCatalogActions(
       if (profilePersistence) {
         const opSeq = ++shared.catalogAdmissionSeq
         if (isBoardDeletingForCatalogOp(id, opSeq)) return
+        if (!admitNewContent(boardRoomUsed(id))) return
         if (id === get().currentIdeaId) {
           shared.stopLiveFollowUpStreams(get().outputs.flatMap((output) => output.versions.map((v) => v.id)))
         }
@@ -594,7 +599,7 @@ export function createBoardCatalogActions(
                 const activeNow = id === get().currentIdeaId
                 flushDeferredPackagedProfileState(profilePersistence)
                 deleteSubmitted = true
-                const hydration = await profilePersistence.deleteIdea(id)
+                const hydration = await profilePersistence.deleteIdea(id, { inOneSave: profileIsFull() })
                 if (typeof window !== 'undefined' && !hydration.ideas.some(idea => idea.id === id)) {
                   void window.eidoWorkspaces?.forgetBoardFolders?.(id).catch(() => undefined)
                 }

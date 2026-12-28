@@ -167,7 +167,7 @@ export type ProfileRendererPersistence = Readonly<{
   createOrdinaryIdea(name?: string): Promise<ProfileRendererHydration>
   renameIdea(id: string, name: string): Promise<ProfileRendererHydration>
   renameCurrentIdea(name: string, targetIdeaId?: string): Promise<ProfileRendererHydration>
-  deleteIdea(id: string): Promise<ProfileRendererHydration>
+  deleteIdea(id: string, options?: Readonly<{ inOneSave?: boolean }>): Promise<ProfileRendererHydration>
   duplicateIdea(sourceIdeaId: string, name?: string): Promise<ProfileRendererLifecycleResult>
   duplicateCurrentIdea(name?: string): Promise<ProfileRendererLifecycleResult>
   exportPortable(request: ProfileRendererPortableExportRequest): Promise<ProfileBridgePortableExportResult>
@@ -1897,6 +1897,7 @@ export function createProfileRendererPersistence(
   const createOrdinaryIdeaInternal = async (
     name: string,
     clearPendingCatalogOnSuccess: boolean,
+    replacedIdeaId?: string,
   ): Promise<ProfileRendererHydration> => {
     let submitted = false
     let catalogToken: Readonly<{
@@ -1943,7 +1944,7 @@ export function createProfileRendererPersistence(
       if (catalogToken) pendingCatalogCommit = catalogToken
       scheduleCommit({
         activeIdeaId: ideaId,
-        ideas: [...projection!.ideas, idea],
+        ideas: [...projection!.ideas.filter(({ id }) => id !== replacedIdeaId), idea],
         board,
         userModTemplates: currentUserModTemplates(),
         newModOrigins: {},
@@ -2456,7 +2457,7 @@ export function createProfileRendererPersistence(
         ?? projection!.activeIdeaId
       return publicPersistence.renameIdea(targetId, name)
     },
-    async deleteIdea(id) {
+    async deleteIdea(id, { inOneSave = false } = {}) {
       return enqueueCatalogOp(async () => {
         let submitted = false
         let successorAttempted = false
@@ -2477,7 +2478,7 @@ export function createProfileRendererPersistence(
           if (catalogToken) pendingCatalogCommit = catalogToken
           if (projection!.ideas.length === 1) {
             successorAttempted = true
-            await createOrdinaryIdeaInternal('Untitled idea', false)
+            await createOrdinaryIdeaInternal('Untitled idea', false, inOneSave ? id : undefined)
             submitted = true
             if (catalogToken && pendingCatalogCommit === undefined) {
               catalogToken = Object.freeze({ baseProjection: projection!, baseBoards: boardsCache! })

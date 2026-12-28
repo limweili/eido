@@ -50,6 +50,7 @@ const electronMayUse = {
     'profileProgress',
     'profileResultInspection',
     'profileRevisionKernel',
+    'profileRoom',
     'profileServiceContract',
     'profileTransportContract',
     'profileUnreadableRecords',

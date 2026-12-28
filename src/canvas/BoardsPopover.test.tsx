@@ -53,10 +53,28 @@ describe('BoardsPopover visual switcher', () => {
       ideaVisualPreviews: {},
       lastSavedAt: null,
       nativeTransferError: null,
+      profileRoomNotice: null,
       cards: [],
       connections: [],
     })
     vi.restoreAllMocks()
+  })
+
+  it.each(['nearly-full', 'full'] as const)('can delete the only Board when Eido is %s', async (kind) => {
+    const deleteIdea = vi.fn(async () => {})
+    useGraph.setState({
+      persistenceKind: 'packaged-profile',
+      ideas: [IDEA_A],
+      currentIdeaId: IDEA_A.id,
+      profileRoomNotice: { id: 1, kind },
+      deleteIdea,
+    })
+    const user = userEvent.setup()
+    render(<BoardsPopoverHarness />)
+    await user.click(screen.getByRole('button', { name: `${words.boardRowActions} "${IDEA_A.name}"` }))
+    await user.click(await screen.findByRole('menuitem', { name: words.deleteIdea }))
+    await user.click(await screen.findByRole('button', { name: words.deleteIdea }))
+    await waitFor(() => expect(deleteIdea).toHaveBeenCalledWith(IDEA_A.id))
   })
 
   it('renders airy visual board tiles with miniature previews and tucks infrequent actions into menus', async () => {

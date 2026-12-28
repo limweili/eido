@@ -48,6 +48,7 @@ import {
 } from '../shared/deepLinks'
 import { CARD_LINK_EVENT, type CardLinkEventDetail } from './cardLinks'
 import { assetsFromClipboard, clipboardHasSupportedAssets } from '../shared/clipboardAssets'
+import { filesRoomUsed } from '../persistence/profileRoom'
 import {
   linkPreviewUrlFromClipboardText,
   localHtmlPreviewSourceFromClipboardText,
@@ -766,6 +767,11 @@ export function Board({
   const addNoteWithLinkPreview = useGraph((s) => s.addNoteWithLinkPreview)
   const addNoteWithLocalHtmlPreview = useGraph((s) => s.addNoteWithLocalHtmlPreview)
   const addCardAssets = useGraph((s) => s.addCardAssets)
+  const roomNotice = useGraph((s) => s.profileRoomNotice)
+  const [roomNoticeBefore] = useState(roomNotice)
+  useEffect(() => {
+    if (hydrated && !readOnly) useGraph.getState().warnWhenNearlyFull()
+  }, [hydrated, readOnly])
   const setCardText = useGraph((s) => s.setCardText)
   const moveCards = useGraph((s) => s.moveCards)
   const recordCardStructuralChange = useGraph((s) => s.recordCardStructuralChange)
@@ -1716,6 +1722,7 @@ export function Board({
         ? null
         : await linkPreviewUrlFromClipboardText(clipboardText)
       if (useGraph.getState().currentIdeaId !== pasteIdeaId) return
+      if (!useGraph.getState().admitNewContent(filesRoomUsed(assets))) return
       const position = screenToFlowPosition(screenPoint)
       const id = localHtmlSource
         ? addNoteWithLocalHtmlPreview(localHtmlSource, position)
@@ -3705,6 +3712,11 @@ export function Board({
       {!readOnly && deepLinkNotice && (
         <Toast key={deepLinkNotice.id} className="deep-link-toast" tone="avoid">
           {deepLinkNotice.message}
+        </Toast>
+      )}
+      {!readOnly && roomNotice && roomNotice !== roomNoticeBefore && (
+        <Toast key={`room-${roomNotice.id}`} className="deep-link-toast" tone="avoid">
+          {roomNotice.kind === 'full' ? words.profileFull : words.profileNearlyFull}
         </Toast>
       )}
       {!readOnly && wholeBoardSelected && (

@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { canEditSelectedCard, highlightableTextDragBlockingClass, useRelativeScrollPosition, useWheelGate } from '../cardInteraction'
 import { followCardTextLink } from '../cardLinks'
 import { useGraph } from '../../graph/store'
+import { filesRoomUsed } from '../../persistence/profileRoom'
 import { cardTextFromBlocks, textHasContent } from '../../graph/graphHelpers'
 import { assetsFromClipboard, clipboardHasSupportedAssets } from '../../shared/clipboardAssets'
 import {
@@ -214,7 +215,7 @@ export function NoteCard({ id, selected, data }: NodeProps) {
     if (!clipboardHasSupportedAssets(e)) return
     e.preventDefault()
     const assets = await assetsFromClipboard(e)
-    if (!assets.length) return
+    if (!assets.length || !useGraph.getState().admitNewContent(filesRoomUsed(assets))) return
     addCardAssets(id, assets)
     recordCardContentEdited(id)
   }

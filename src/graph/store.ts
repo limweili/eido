@@ -133,6 +133,7 @@ import {
 import { cloneAiAccessPhases, createRunActions, type RunActions } from './store/runs'
 import { createRunSettlement } from './store/runSettlement'
 import { createSaveRecoveryActions, type SaveRecoveryActions } from './store/saveRecovery'
+import { createProfileRoom, type ProfileRoomActions, type ProfileRoomNotice } from './store/profileRoom'
 import { createSelectionActions, type SelectionActions } from './store/selection'
 import { createSettingsActions, type SettingsActions } from './store/settings'
 import { createUndoActions, type UndoActions } from './store/undo'
@@ -212,7 +213,8 @@ export type GraphState = {
   persistenceKind: ProfileRendererPersistenceSelection['kind']
   profileStartupState: ProfileStartupState
   profileStartupError: string | null
-  profileStartupErrorKind: 'restore' | 'restore-backup' | 'start-fresh' | null
+  profileStartupErrorKind: 'restore' | 'restore-backup' | 'start-fresh' | 'too-large' | null
+  profileRoomNotice: ProfileRoomNotice | null
   nativeTransferError: 'import' | 'restore' | null
   filesMissingFromExport: number
   recoveryCandidates: readonly ProfileRecoveryPointSummary[]
@@ -259,6 +261,7 @@ export type GraphState = {
   & BoardCatalogActions
   & BoardTransferActions
   & SaveRecoveryActions
+  & ProfileRoomActions
   & CardActions
   & CardAiActions
   & CardLayoutActions
@@ -776,8 +779,11 @@ export const useGraph = create<GraphState>((set, get) => {
     }
   }
 
+  const room = createProfileRoom(set, get)
+
   const core = {
     ...saving,
+    ...room,
     ...followUpDestinations,
     ...authority,
     ...commits,
@@ -827,6 +833,9 @@ export const useGraph = create<GraphState>((set, get) => {
     profileStartupState: 'idle',
     profileStartupError: null,
     profileStartupErrorKind: null,
+    profileRoomNotice: null,
+    admitNewContent: room.admitNewContent,
+    warnWhenNearlyFull: room.warnWhenNearlyFull,
     nativeTransferError: null,
     filesMissingFromExport: 0,
     recoveryCandidates: [],

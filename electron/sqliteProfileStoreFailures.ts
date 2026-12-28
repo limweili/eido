@@ -8,6 +8,7 @@ import {
 } from '../src/persistence/profileServiceContract'
 import { SqliteProfileBlobCorruptionError } from './sqliteProfileBlobStore'
 import { SqliteProfileOwnershipCapabilityError } from './sqliteProfileOwnerCapability'
+import { ProfileTooLarge } from './sqliteProfileRoom'
 
 export function profileStoreReadFailure(error: unknown): ProfileServiceResult<never> {
   if (error instanceof ProfileUnsupportedFutureVersionError) {
@@ -39,6 +40,7 @@ export function commitFailure(
 
 function commitFailureCode(error: unknown): ProfileServiceErrorCode {
   if (error instanceof ProfileUnsupportedFutureVersionError) return 'unsupported-future-version'
+  if (error instanceof ProfileTooLarge) return 'idea-remap-too-large'
   if (error instanceof SqliteProfileBlobCorruptionError
     || error instanceof ProfileRevisionCorruptionError
     || error instanceof ProfileLogicalProjectionError) return 'corrupt-or-recovery-required'

@@ -14,6 +14,7 @@ import { createProfileUtilityRequest, type ProfileUtilityOperation, type Profile
 const FIXTURE = fileURLToPath(new URL('./profile-0.2.0.json.gz', import.meta.url))
 export const NOTES_020 = ['old session 0', 'old session 1', 'old session 2']
 
+let sequence = 0
 const roots: string[] = []
 const hosts: ReturnType<typeof createProfileUtilityHost>[] = []
 
@@ -76,7 +77,6 @@ async function open(
     portableTempRoot: path.join(root, 'portable-operations'),
   })
   if (ready.kind !== 'ready') throw new Error(`Expected the Profile to open: ${JSON.stringify(ready)}`)
-  let sequence = 0
   async function ok<Operation extends ProfileUtilityOperation>(
     operation: Operation,
     payload: ProfileUtilityOperationPayloads[Operation],

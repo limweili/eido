@@ -27,10 +27,12 @@ import {
   prepareActionForApply,
   type CardHistoryKind,
 } from '../history'
+import { boardFilesRoomUsed } from '../../persistence/profileRoom'
 import type { GraphState } from '../store'
 import type { Selection, SetGraph, GetGraph, GraphCore } from './types'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
+import type { ProfileRoomChecks } from './profileRoom'
 import { stageKnownOriginsIntroducedBetween } from './profileSession'
 import { replayStepOnLiveBoard, withoutMissingGroups } from './stepReplay'
 
@@ -81,7 +83,8 @@ export function createUndoActions(
     adoptStructurallyChangedAgentCards,
     currentHistoryBoard,
     commitInteractionSummary,
-  }: BoardSaving & BoardCommits & Pick<GraphCore, 'persist' | 'appendStampedEvents'>,
+    admitUndo,
+  }: BoardSaving & BoardCommits & ProfileRoomChecks & Pick<GraphCore, 'persist' | 'appendStampedEvents'>,
 ): UndoActions {
   const preserveLiveCardSettings = (
     baseCards: readonly Card[],
@@ -169,6 +172,7 @@ export function createUndoActions(
         ? base.cards
         : preserveLiveCardSettings(base.cards, replayed.cards),
     }
+    if (!admitUndo(boardFilesRoomUsed(next) - boardFilesRoomUsed(base))) return
     stageKnownOriginsIntroducedBetween(base.cards, next.cards)
     const stamped = events.length
       ? stampForCommit(events, newId('commit'), new Date().toISOString())

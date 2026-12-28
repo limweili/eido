@@ -44,6 +44,7 @@ import type {
 } from '../types'
 import { findDraftItem } from '../commitFunnel'
 import { placeCreatedCard, reconcileGroupMembership } from '../cardPlacement'
+import { copiedCardsRoomUsed, filesRoomUsed } from '../../persistence/profileRoom'
 import { captureDirectProfileModOrigin } from '../profileModOrigins'
 import type { DuplicateCardsOptions, SetGraph, GetGraph, GraphCore } from './types'
 import { shared } from './sharedState'
@@ -52,6 +53,7 @@ import { pinInheritedAiSelection } from './aiSettings'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { cardIdsAdoptedByDeletion, planCardDeletion } from './cardDeletion'
+import type { ProfileRoomChecks } from './profileRoom'
 import { cloneCardsFrom, cloneForLog, noteBodyForPastedLink, sameLinkPreview } from './cardHelpers'
 import {
   planConnectionContextOrders,
@@ -89,7 +91,7 @@ export type CardActions = {
   setCardText: (id: string, text: string) => void
   setLinkPreview: (id: string, preview: LinkPreview) => void
   ensureNoteLinkPreview: (id: string, url: string) => void
-  settleLocalHtmlPreview: (id: string, capture: LocalHtmlPreviewCapture) => void
+  settleLocalHtmlPreview: (id: string, capture: LocalHtmlPreviewCapture) => boolean
   failLocalHtmlPreview: (id: string, sourceId: string) => void
   removeNotePreview: (id: string, url?: string) => void
   setCardFontSize: (id: string, fontSize: NoteFontSize) => void
@@ -113,10 +115,12 @@ export function createCardActions(
     commit,
     currentHistoryBoard,
     commitInteractionSummary,
-  }: BoardSaving & BoardCommits & Pick<GraphCore, 'persist'>,
+    admitNewContent,
+  }: BoardSaving & BoardCommits & ProfileRoomChecks & Pick<GraphCore, 'persist'>,
 ): CardActions {
   const insertClonedCards = (cloned: ReturnType<typeof cloneCardsFrom>, label: string) => {
     if (!profileMutationAdmitted() || cloned.cards.length === 0) return []
+    if (!admitNewContent(copiedCardsRoomUsed(cloned.cards))) return []
     const beforeCards = get().cards
     const insertCards = planCardInsertion(beforeCards, cloned.cards)
     if (packagedProfilePersistence()) {
@@ -392,6 +396,10 @@ export function createCardActions(
     },
 
     settleLocalHtmlPreview: (id, capture) => {
+      if (!admitNewContent(filesRoomUsed([capture.imageDataUrl]))) {
+        get().failLocalHtmlPreview(id, capture.sourceId)
+        return false
+      }
       writeBoardState((draft) => {
         const card = findDraftItem(draft.cards, (candidate) => candidate.id === id)
         if (!card?.localHtmlPreview || card.localHtmlPreview.sourceId !== capture.sourceId) return
@@ -419,6 +427,7 @@ export function createCardActions(
           assetId,
         }
       })
+      return true
     },
 
     failLocalHtmlPreview: (id, sourceId) => {
@@ -515,6 +524,7 @@ export function createCardActions(
       if (!source || !unreadableCard(source)) return undefined
       const recovered = recoveredCardText(source)
       const assets = (source.assets ?? []).filter((asset) => !isUnavailableAsset(asset))
+      if (!admitNewContent(2 * filesRoomUsed(assets))) return undefined
       const missing = (source.assets ?? []).filter(isUnavailableAsset).map((asset) => asset.name)
       const text = [
         recovered || (assets.length ? '' : words.nothingRecovered),

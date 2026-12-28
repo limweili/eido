@@ -64,8 +64,9 @@ export function NoteLocalHtmlPreview({
     setAnnouncement(words.renderingLocalHtmlPreview)
     void loadLocalHtmlPreview(preview.sourceId, true).then(
       (capture) => {
-        settle(cardId, capture)
-        setAnnouncement(`${words.linkPreviewReady} ${capture.title?.trim() || title}`)
+        setAnnouncement(settle(cardId, capture)
+          ? `${words.linkPreviewReady} ${capture.title?.trim() || title}`
+          : words.localHtmlPreviewUnavailable)
       },
       () => fail(cardId, preview.sourceId),
     ).finally(() => setRefreshing(false))

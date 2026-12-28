@@ -105,7 +105,7 @@ export const PROFILE_SERVICE_FAILURE_CONTRACTS: Record<ProfileServiceErrorCode, 
   },
   'idea-remap-too-large': {
     retryable: false,
-    message: 'This Idea contains more asset data than this Eido version can safely remap.',
+    message: 'This is more content than this Eido version can safely open. Nothing changed.',
   },
   internal: {
     retryable: true,

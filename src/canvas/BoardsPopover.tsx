@@ -103,6 +103,7 @@ export function BoardsPopover({
   const ideaVisualPreviews = useGraph((s) => s.ideaVisualPreviews)
   const persistenceKind = useGraph((s) => s.persistenceKind)
   const pendingIdeaDelete = useGraph((s) => s.pendingIdeaDelete)
+  const roomNotice = useGraph((s) => s.profileRoomNotice)
   const snapshot = useGraph((s) => s.snapshot)
 
   const loadIdea = useGraph((s) => s.loadIdea)
@@ -374,9 +375,11 @@ export function BoardsPopover({
     }
   }
 
+  const mayDeleteBoards = ideas.length > 1 || roomNotice !== null
+
   const handleDelete = async (idea: IdeaSummary) => {
     setOpenMenuId(null)
-    if (ideas.length <= 1) return
+    if (!mayDeleteBoards) return
     const confirmed = await dialogs.confirm({
       title: `${words.deleteIdea} "${idea.name}"?`,
       message: words.ideaDeleteConsequence,
@@ -683,7 +686,7 @@ export function BoardsPopover({
                                 <Download aria-hidden="true" focusable="false" />
                                 <span>{words.exportBoard}</span>
                               </MenuItem>
-                              {ideas.length > 1 && (
+                              {mayDeleteBoards && (
                                 <>
                                   <div className="boards-menu__divider" role="separator" />
                                   <MenuItem danger onClick={() => void handleDelete(idea)}>

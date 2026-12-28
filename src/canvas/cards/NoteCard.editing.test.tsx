@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { ReactFlowProvider, type NodeProps } from '@xyflow/react'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useGraph } from '../../graph/store'
 import type { Card } from '../../graph/types'
@@ -97,6 +97,19 @@ describe('note card editing', () => {
     expect(editor!.textContent).toContain('<1s')
     expect(editor!.textContent).toContain('<div>')
     expect(editor!.textContent).toContain('Latency table')
+  })
+
+  it('adds no file when the Boards have no room for it', async () => {
+    const admitNewContent = vi.fn((bytes: number) => bytes === 0)
+    const addCardAssets = vi.fn()
+    const { container } = renderNote()
+    act(() => useGraph.setState({ admitNewContent, addCardAssets }))
+    const pdf = new File(['%PDF'], 'paper.pdf', { type: 'application/pdf' })
+    fireEvent.paste(container.querySelector('.note-body')!, {
+      clipboardData: { items: [{ kind: 'file', type: pdf.type, getAsFile: () => pdf }], files: [pdf] },
+    })
+    await waitFor(() => expect(admitNewContent).toHaveBeenCalledOnce())
+    expect(addCardAssets).not.toHaveBeenCalled()
   })
 
   it('keeps one editor across selection loss, then closes on real blur', async () => {
