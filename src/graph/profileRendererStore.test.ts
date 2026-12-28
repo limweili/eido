@@ -1193,6 +1193,43 @@ describe('installed Profile store wiring', () => {
     expect(schedule.mock.calls[4]![0].newModOrigins[cardId!]).toBe(firstOrigin)
   })
 
+  it('saves once when a selection is deleted and restages every Mod origin on undo', () => {
+    const schedule = vi.fn<ProfileRendererPersistence['schedule']>(() => 1)
+    configure(fakePersistence({ schedule }))
+    const agent = { kind: 'agent', client: 'codex', sessionId: 'agent-session' } as const
+    const sources = [v2ModCard('mod-a'), v2ModCard('mod-b')]
+    useGraph.setState({ cards: sources })
+    const copies = useGraph.getState().duplicateCards(sources.map((card) => card.id))
+    const origins = schedule.mock.calls[0]![0].newModOrigins
+    useGraph.setState({
+      cards: useGraph.getState().cards.map((card) => ({ ...card, createdBy: agent, lastModifiedBy: agent })),
+    })
+    schedule.mockClear()
+
+    useGraph.getState().deleteCardsAndConnections(copies, [])
+    expect(schedule).toHaveBeenCalledOnce()
+    expect(schedule.mock.calls[0]![0].board.cards.map((card) => card.id)).toEqual(['mod-a', 'mod-b'])
+    expect(schedule.mock.calls[0]![0].newModOrigins).toEqual({})
+
+    useGraph.getState().undo()
+    expect(schedule).toHaveBeenCalledTimes(2)
+    expect(copies).toHaveLength(2)
+    for (const id of copies) expect(schedule.mock.calls[1]![0].newModOrigins[id]).toBe(origins[id])
+  })
+
+  it('refuses to delete a selection while edits are frozen', () => {
+    const schedule = vi.fn<ProfileRendererPersistence['schedule']>(() => 1)
+    configure(fakePersistence({ schedule }))
+    useGraph.setState({ cards: [v2ModCard('mod-a'), v2ModCard('mod-b')], selectedCardIds: ['mod-a', 'mod-b'] })
+
+    freezeProfileRendererMutationAdmissionForUpdate()
+    useGraph.getState().deleteCardsAndConnections(['mod-a', 'mod-b'], [])
+
+    expect(useGraph.getState().cards).toHaveLength(2)
+    expect(useGraph.getState().selectedCardIds).toEqual(['mod-a', 'mod-b'])
+    expect(schedule).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['direct', { kind: 'direct', instanceId: 'mod-instance-native-existing' } as const],
     ['stamped', {

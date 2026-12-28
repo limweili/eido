@@ -9,30 +9,25 @@ describe('executeBoardDeletion', () => {
     const confirmGroupDelete = vi.fn(
       () => new Promise<boolean>((resolve) => { settleConfirmation = resolve }),
     )
-    const deleteCard = vi.fn()
-    const deleteConnections = vi.fn()
+    const deleteCardsAndConnections = vi.fn()
 
     const deletion = executeBoardDeletion({
       cardIds,
       connectionIds,
       includesGroup: true,
       confirmGroupDelete,
-      deleteCard,
-      deleteConnections,
+      deleteCardsAndConnections,
     })
     cardIds.splice(0, 1, 'note-selected-later')
     connectionIds.splice(0, 1, 'wire-selected-later')
     settleConfirmation?.(true)
 
     await expect(deletion).resolves.toBe(true)
-    expect(deleteCard).toHaveBeenCalledTimes(1)
-    expect(deleteCard).toHaveBeenCalledWith('group-a')
-    expect(deleteConnections).toHaveBeenCalledWith(['wire-a'])
+    expect(deleteCardsAndConnections).toHaveBeenCalledExactlyOnceWith(['group-a'], ['wire-a'])
   })
 
   it('leaves the captured target intact when confirmation is cancelled', async () => {
-    const deleteCard = vi.fn()
-    const deleteConnections = vi.fn()
+    const deleteCardsAndConnections = vi.fn()
 
     await expect(
       executeBoardDeletion({
@@ -40,11 +35,9 @@ describe('executeBoardDeletion', () => {
         connectionIds: ['wire-a'],
         includesGroup: true,
         confirmGroupDelete: async () => false,
-        deleteCard,
-        deleteConnections,
+        deleteCardsAndConnections,
       }),
     ).resolves.toBe(false)
-    expect(deleteCard).not.toHaveBeenCalled()
-    expect(deleteConnections).not.toHaveBeenCalled()
+    expect(deleteCardsAndConnections).not.toHaveBeenCalled()
   })
 })

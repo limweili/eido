@@ -771,7 +771,7 @@ export function Board({
   const addConnection = useGraph((s) => s.addConnection)
   const deleteCard = useGraph((s) => s.deleteCard)
   const deleteConnection = useGraph((s) => s.deleteConnection)
-  const deleteConnections = useGraph((s) => s.deleteConnections)
+  const deleteCardsAndConnections = useGraph((s) => s.deleteCardsAndConnections)
   const copyCards = useGraph((s) => s.copyCards)
   const pasteCards = useGraph((s) => s.pasteCards)
   const select = useGraph((s) => s.select)
@@ -1582,8 +1582,7 @@ export function Board({
             setWholeBoardSelected(false)
             select(null)
           },
-          deleteCard,
-          deleteConnections,
+          deleteCardsAndConnections,
         }).finally(() => {
           boardDeletionPendingRef.current = false
         })
@@ -1618,8 +1617,7 @@ export function Board({
     cards,
     connections,
     copyCards,
-    deleteCard,
-    deleteConnections,
+    deleteCardsAndConnections,
     dialogs,
     hasOpenModal,
     outputs,

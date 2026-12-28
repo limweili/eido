@@ -283,6 +283,75 @@ describe('runFollowUp', () => {
     expect(messages?.[1]).toMatchObject({ role: 'assistant', text: 'partial', status: 'stopped' })
   })
 
+  describe('while follow-ups stream into several answers', () => {
+    const threads = () => useGraph.getState().outputs.map((output) => (
+      output.versions[0]!.followUpThread?.messages.map(({ text, status }) => ({ text, status }))
+    ))
+
+    async function streamInto(answers: string[]) {
+      const send: Record<string, (chunk: string) => void> = {}
+      const finish: Record<string, () => void> = {}
+      const aborted = (id: string) => signals[id]!.aborted
+      const signals: Record<string, AbortSignal> = {}
+      useGraph.setState({
+        cards: [card('note', 'Note'), ...answers.map((id) => ({ ...card(id, id), kind: 'result' as const }))],
+        outputs: answers.map((id) => ({
+          id: `out-${id}`,
+          resultCardId: id,
+          chosenVersionId: `version-${id}`,
+          versions: [{
+            id: `version-${id}`, number: 1, text: id, createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run',
+          }],
+        })),
+        runs: [run('run', 'OLD FROZEN CONTEXT')],
+        intentLog: [], undoStack: [], redoStack: [],
+      })
+      const settled = answers.map((id) => runFollowUp(`version-${id}`, `Ask ${id}`, {
+        stream: (_instruction, opts) => new Promise((resolve) => {
+          signals[id] = opts.signal!
+          send[id] = opts.onChunk
+          finish[id] = () => resolve('')
+        }),
+      }))
+      await vi.waitFor(() => expect(Object.keys(send)).toHaveLength(answers.length))
+      for (const id of answers) send[id]!(`${id} early`)
+      useGraph.setState({ undoStack: [], redoStack: [] })
+      return { send, aborted, finishAll: () => { Object.values(finish).forEach((end) => end()); return Promise.all(settled) } }
+    }
+
+    it('one Undo brings back every deleted answer with the text it had, and further Undos lose nothing', async () => {
+      const shown = (id: string, status: string) => [
+        { text: `Ask ${id}`, status: 'complete' }, { text: `${id} early`, status },
+      ]
+      const streams = await streamInto(['a', 'b'])
+
+      useGraph.getState().deleteCardsAndConnections(['a', 'note', 'b'], [])
+      expect(useGraph.getState().cards).toEqual([])
+      expect([streams.aborted('a'), streams.aborted('b')]).toEqual([true, true])
+
+      useGraph.getState().undo()
+      expect(useGraph.getState().cards.map(({ id }) => id)).toEqual(['note', 'a', 'b'])
+      expect(threads()).toEqual([shown('a', 'stopped'), shown('b', 'stopped')])
+      streams.send.a!(' late')
+      expect(threads()).toEqual([shown('a', 'stopped'), shown('b', 'stopped')])
+
+      while (useGraph.getState().undoStack.length) useGraph.getState().undo()
+      expect(useGraph.getState().cards.map(({ id }) => id)).toEqual(['note', 'a', 'b'])
+      expect(threads()).toEqual([shown('a', 'streaming'), shown('b', 'streaming')])
+      await streams.finishAll()
+    })
+
+    it('keeps text that streams into an answer between the deletion of a note and its Undo', async () => {
+      const streams = await streamInto(['a'])
+      useGraph.getState().deleteCardsAndConnections(['note'], [])
+      streams.send.a!(' later')
+      useGraph.getState().undo()
+      expect(useGraph.getState().cards.map(({ id }) => id)).toEqual(['note', 'a'])
+      expect(threads()[0]![1]).toEqual({ text: 'a early later', status: 'streaming' })
+      await streams.finishAll()
+    })
+  })
+
   it('drops reply text that arrives after the answer it belongs to was changed', async () => {
     const answer = (text: string) => [{
       id: 'out',

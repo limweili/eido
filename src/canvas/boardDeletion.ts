@@ -4,8 +4,7 @@ export type BoardDeletionOptions = Readonly<{
   includesGroup: boolean
   confirmGroupDelete: () => Promise<boolean>
   onConfirmed?: () => void
-  deleteCard: (cardId: string) => void
-  deleteConnections: (connectionIds: string[]) => void
+  deleteCardsAndConnections: (cardIds: readonly string[], connectionIds: readonly string[]) => void
 }>
 
 export async function executeBoardDeletion({
@@ -14,15 +13,13 @@ export async function executeBoardDeletion({
   includesGroup,
   confirmGroupDelete,
   onConfirmed,
-  deleteCard,
-  deleteConnections,
+  deleteCardsAndConnections,
 }: BoardDeletionOptions): Promise<boolean> {
   const capturedCardIds = [...cardIds]
   const capturedConnectionIds = [...connectionIds]
   if (includesGroup && !(await confirmGroupDelete())) return false
 
   onConfirmed?.()
-  for (const cardId of capturedCardIds) deleteCard(cardId)
-  if (capturedConnectionIds.length) deleteConnections(capturedConnectionIds)
+  deleteCardsAndConnections(capturedCardIds, capturedConnectionIds)
   return true
 }

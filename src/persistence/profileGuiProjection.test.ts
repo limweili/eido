@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { IntentLogEvent, SavedBoard } from '../graph/types'
+import { resetGraphPersistenceForTests, useGraph } from '../graph/store'
+import { createTimelineProjector } from '../graph/timeline'
 import { createSeedMod, remapModPartIdentities } from '../mods'
 import { mergeGuiProfileSnapshot } from './fixtures/mergeGuiProfileSnapshot'
 import { createCompleteProfileFixture } from './fixtures/profileLogicalProjectionFixture'
@@ -26,6 +28,87 @@ import { canonicalProfileJson } from './profileRevisionKernel'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from './profileServiceContract'
 
 describe('GUI-owned Profile projection', () => {
+  it('saves a deleted selection as one change event for each Card, and Playback can read it back', () => {
+    const fixture = createCompleteProfileFixture()
+    const base = clone(fixture.snapshot)
+    const original = clone(base.boards['idea-main']!)
+    resetGraphPersistenceForTests()
+    useGraph.setState({
+      ...clone(original), intentLog: clone(original.intentLog ?? []), currentIdeaId: 'idea-main',
+      highlights: clone(original.highlights ?? []), undoStack: [], redoStack: [], hydrated: false,
+    } as never)
+    const cardIds = original.cards.map(({ id }) => id)
+    const previousEvents = original.intentLog?.length ?? 0
+    useGraph.getState().deleteCardsAndConnections(cardIds, [])
+    const { cards, connections, outputs, highlights, intentLog } = useGraph.getState()
+    resetGraphPersistenceForTests()
+    const at = '2026-07-19T00:00:01.000Z'
+    const replacement = {
+      ...original, cards, connections, outputs, highlights, updatedAt: at,
+      intentLog: intentLog.map((event, index) => (
+        index < previousEvents ? event : { ...event, at, actorId: 'actor-trusted-owner' }
+      )),
+    } as SavedBoard
+
+    const merged = mergeGuiProfileSnapshot(
+      base,
+      projectionRequest(base, { boardReplacements: { 'idea-main': replacement } }),
+      projectionDependencies(fixture),
+    ).snapshot.boards['idea-main']!
+
+    expect(merged.cards).toEqual([])
+    const saved = merged.intentLog!.slice(previousEvents)
+    expect(saved.map((event) => event.type === 'card.deleted' && event.cardId)).toEqual(cardIds)
+    expect(new Set(saved.map(({ commitId }) => commitId)).size).toBe(1)
+    const projector = createTimelineProjector(merged)
+    const shownBefore = projector.projectThrough(previousEvents)
+    const live = shownBefore.cards.filter(({ id }) => !shownBefore.ghostCardIds.has(id))
+    expect(live.map(({ id }) => id).sort()).toEqual([...cardIds].sort())
+    expect(projector.projectThrough(projector.eventCount).ghostCardIds)
+      .toEqual(new Set([...shownBefore.ghostCardIds, ...cardIds]))
+  })
+
+  it.each([
+    ['one Card', (ids: string[]) => useGraph.getState().deleteCard(ids[0]!)],
+    ['a selection', (ids: string[]) => useGraph.getState().deleteCardsAndConnections(ids, [])],
+  ] as const)('still saves later edits after deleting %s, undo, a new highlight and redo', (_kind, deleteCards) => {
+    const fixture = createCompleteProfileFixture()
+    const base = clone(fixture.snapshot)
+    const original = clone(base.boards['idea-main']!)
+    resetGraphPersistenceForTests()
+    useGraph.setState({
+      ...clone(original), intentLog: clone(original.intentLog ?? []), currentIdeaId: 'idea-main',
+      highlights: clone(original.highlights ?? []), undoStack: [], redoStack: [], hydrated: false,
+    } as never)
+    const added = [0, 1].map((x) => useGraph.getState().addCard('note', { x: x * 5_000 + 20_000, y: 20_000 }))
+    const kept = useGraph.getState().addCard('note', { x: 40_000, y: 20_000 })
+    deleteCards(added)
+    useGraph.getState().undo()
+    useGraph.getState().addHighlight({ cardId: added[0]!, text: 'later', occurrence: 0 })
+    useGraph.getState().redo()
+    useGraph.getState().setCardText(kept, 'Edited after redo')
+    const { cards, connections, outputs, highlights, highlightTags, intentLog } = useGraph.getState()
+    resetGraphPersistenceForTests()
+    const at = '2026-07-19T00:00:01.000Z'
+    const previousEvents = original.intentLog?.length ?? 0
+    const replacement = {
+      ...original, cards, connections, outputs, highlights, highlightTags, updatedAt: at,
+      intentLog: intentLog.map((event, index) => (
+        index < previousEvents ? event : { ...event, at, actorId: 'actor-trusted-owner' }
+      )),
+    } as SavedBoard
+
+    const saved = mergeGuiProfileSnapshot(
+      base,
+      projectionRequest(base, { boardReplacements: { 'idea-main': replacement } }),
+      projectionDependencies(fixture),
+    ).snapshot.boards['idea-main']!
+
+    expect(saved.cards.some(({ id }) => id === added[0])).toBe(false)
+    expect(saved.cards.find(({ id }) => id === kept)?.blocks[0]?.text).toBe('Edited after redo')
+    expect(saved.highlights).toEqual(original.highlights)
+  })
+
   it('merges the bounded active Board while preserving omitted and native-owned state', () => {
     const fixture = createCompleteProfileFixture()
     const base = clone(fixture.snapshot)

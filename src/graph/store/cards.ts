@@ -43,7 +43,7 @@ import type {
   IntentLogEventDraft,
 } from '../types'
 import { findDraftItem } from '../commitFunnel'
-import { canJoinGroup, placeCreatedCard, reconcileGroupMembership } from '../cardPlacement'
+import { placeCreatedCard, reconcileGroupMembership } from '../cardPlacement'
 import { captureDirectProfileModOrigin } from '../profileModOrigins'
 import type { DuplicateCardsOptions, SetGraph, GetGraph, GraphCore } from './types'
 import { shared } from './sharedState'
@@ -51,13 +51,18 @@ import { flushLiveText } from './profileTransitions'
 import { pinInheritedAiSelection } from './aiSettings'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
+import { cardIdsAdoptedByDeletion, planCardDeletion } from './cardDeletion'
 import { cloneCardsFrom, cloneForLog, noteBodyForPastedLink, sameLinkPreview } from './cardHelpers'
 import {
   planConnectionContextOrders,
   contextOrderNormalizationEvents,
   applyContextOrderNormalization,
 } from './contextOrders'
-import { packagedProfilePersistence, stageProfileModOrigin } from './profileSession'
+import {
+  packagedProfilePersistence,
+  rendererUserCardAuthorship,
+  stageProfileModOrigin,
+} from './profileSession'
 
 export type CardActions = {
   addCard: (kind: CardKind, position: { x: number; y: number }) => string
@@ -74,6 +79,7 @@ export type CardActions = {
   copyCards: (ids: string[]) => void
   pasteCards: (position?: { x: number; y: number }) => string[]
   deleteCard: (id: string) => void
+  deleteCardsAndConnections: (cardIds: readonly string[], connectionIds: readonly string[]) => void
   setCardTitle: (id: string, title: string) => void
   setCardHeaderColor: (id: string, color?: string, fill?: Card['headerFill']) => void
   recordCardContentEdited: (
@@ -273,62 +279,34 @@ export function createCardActions(
       return insertClonedCards(cloned, 'Paste cards')
     },
 
-    deleteCard: (id) => {
+    deleteCard: (id) => get().deleteCardsAndConnections([id], []),
+
+    deleteCardsAndConnections: (cardIds, connectionIds) => {
       if (!profileMutationAdmitted()) return
       flushLiveText()
       const graph = get().graph()
-      const candidate = graph.cardById(id)
-      if (!candidate) return
-      const output = graph.outputForResultCard(id)
-      if (output) {
-        shared.stopLiveFollowUpStreams(output.versions.map((version) => version.id))
+      const deletedIds = new Set(cardIds.filter((id) => graph.cardById(id)))
+      const [firstDeletedId] = deletedIds
+      if (firstDeletedId === undefined) {
+        get().deleteConnections([...connectionIds])
+        return
       }
-      const affectedIds = [
-        id,
-        ...(candidate.kind === 'group'
-          ? get().cards.filter((card) => card.groupId === id && canJoinGroup(card)).map((card) => card.id)
-          : candidate.groupId ? [candidate.groupId] : []),
-      ]
-      adoptAgentCards(affectedIds)
-      const beforeBoard = currentHistoryBoard()
-      const deleted = beforeBoard.cards.find((c) => c.id === id)
-      if (!deleted) return
-      const deletedConnections = beforeBoard.connections.filter((c) => c.from.cardId === id || c.to.cardId === id)
-      const deletedOutputs = beforeBoard.outputs.filter((o) => o.resultCardId === id)
-      const memberIds =
-        deleted.kind === 'group'
-          ? beforeBoard.cards.filter((c) => c.groupId === id && canJoinGroup(c)).map((c) => c.id)
-          : undefined
-      commit(
-        deleted.kind === 'group' ? 'Delete group' : 'Delete card',
-        (draft, base) => {
-          draft.cards = base.cards
-            .filter((c) => c.id !== id)
-            .map((c) => {
-              if (deleted.kind !== 'group' || c.groupId !== id) return c
-              const { groupId: _groupId, ...ungrouped } = c
-              return ungrouped
-            })
-          draft.connections = base.connections.filter((c) => c.from.cardId !== id && c.to.cardId !== id)
-          draft.outputs = base.outputs.filter((o) => o.resultCardId !== id)
-          draft.highlights = base.highlights.filter((h) => h.cardId !== id)
-        },
-        [
-          {
-            type: 'card.deleted',
-            cardId: id,
-            data: {
-              card: cloneForLog(deleted),
-              connections: cloneForLog(deletedConnections),
-              ...(memberIds === undefined ? {} : { memberIds }),
-              outputs: cloneForLog(deletedOutputs),
-            },
-          },
-        ],
+      const versionIds = [...deletedIds].flatMap((id) => (
+        graph.outputForResultCard(id)?.versions.map((version) => version.id) ?? []
+      ))
+      if (versionIds.length) shared.stopLiveFollowUpStreams(versionIds)
+      adoptAgentCards([...cardIdsAdoptedByDeletion(get().cards, new Set([firstDeletedId]))])
+      const plan = planCardDeletion(
+        currentHistoryBoard(),
+        deletedIds,
+        new Set(connectionIds),
+        rendererUserCardAuthorship,
       )
+      if (!plan.events.length) return
+      commit(plan.label, plan.apply, plan.events)
       set((s) => ({
         selection: null,
-        selectedCardIds: s.selectedCardIds.filter((cardId) => cardId !== id),
+        selectedCardIds: s.selectedCardIds.filter((id) => !deletedIds.has(id)),
         connectionEditorId: null,
       }))
     },
