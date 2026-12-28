@@ -30,7 +30,7 @@ import {
   ANSWER_TASK_FALLBACK,
   answerPrompt,
   chatPrompt,
-  debateChangedGroupIds, privateBriefText,
+  debateChangedGroupIds, debateHeldBackCards, privateAssets, privateBriefText,
   debateSpeakerMods,
   debateSpeakerSeat,
 } from '../brain/askV3Prompt'
@@ -49,7 +49,7 @@ import type { ModKind } from '../mods/model'
 import { ModKindIcon } from '../mods/ModKindIcon'
 import { renderModBlockEntry } from '../brain/modBlock'
 import { writeTextToClipboard } from '../shared/clipboardText'
-import { chatHistoryLabel, contextFit, words } from '../shared/words'
+import { chatHistoryLabel, contextFit, contextHeldBackLine, words } from '../shared/words'
 import { Badge, Button, Chip, Segmented } from '../ui/primitives'
 import { ModalShell } from '../ui/overlays'
 import { GroupContentsReading } from './cards/GroupCard'
@@ -482,6 +482,27 @@ function EntryBody({ item, compiledOnly = false }: { item: ContextPreviewContext
   )
 }
 
+type PrivateReading = Readonly<{ text: string; assets: readonly CardAsset[]; heldBack: readonly Card[] }>
+
+function PrivateBody({ read }: { read: () => PrivateReading }) {
+  const { text, assets, heldBack } = read()
+  return (
+    <>
+      <MarkdownPreview className="context-surface__card-markdown" text={text} emptyText={words.peekNoText} />
+      <AssetList assets={assets} />
+      {heldBack.length > 0 && (
+        <p className="context-surface__pending t-hint">{contextHeldBackLine(heldBack.map(cardLabel))}</p>
+      )}
+    </>
+  )
+}
+
+function heldBackChip(cards: readonly Card[]) {
+  return cards.length > 0
+    ? <Chip tone="attention" className="context-item__budget-chip">{words.peekStatusPartial}</Chip>
+    : undefined
+}
+
 function uniqueKey(used: Set<string>, preferred: string, fallback: string): string {
   if (!used.has(preferred)) {
     used.add(preferred)
@@ -585,10 +606,11 @@ function childrenFromDrafts(
 }
 
 function buildPrivateNoteTree(
-  brief: (card: Card) => string,
-  seatNoteId: string,
+  read: (card: Card) => PrivateReading,
+  heldBack: ReadonlyMap<string, readonly Card[]>,
+  seat: Card,
   privateNotes: readonly Card[],
-  connections: readonly Connection[],
+  { cards, connections }: Pick<SavedBoard, 'cards' | 'connections'>,
   participantId: string,
   usedKeys: Set<string>,
 ): ContextChildItem[] {
@@ -603,10 +625,11 @@ function buildPrivateNoteTree(
     if (list) list.push(conn)
     else incomingByTarget.set(conn.to.cardId, [conn])
   }
-  const visited = new Set<string>([seatNoteId])
+  const visited = new Set<string>([seat.id])
+  const entrances = [seat, ...(seat.kind === 'group' ? cards.filter((card) => card.groupId === seat.id) : [])]
   const out: ContextChildItem[] = []
   const stack: Array<{ conns: readonly Connection[]; index: number; target: ContextChildItem[] }> = [
-    { conns: incomingByTarget.get(seatNoteId) ?? [], index: 0, target: out },
+    { conns: entrances.flatMap((card) => incomingByTarget.get(card.id) ?? []), index: 0, target: out },
   ]
 
   while (stack.length > 0) {
@@ -632,13 +655,8 @@ function buildPrivateNoteTree(
       cardId: note.id,
       connectionId: conn.id,
       title: note.title?.trim() || words.peekUntitledContext,
-      renderBody: () => (
-        <MarkdownPreview
-          className="context-surface__card-markdown"
-          text={brief(note)}
-          emptyText={words.peekNoText}
-        />
-      ),
+      chips: heldBackChip(heldBack.get(note.id) ?? []),
+      renderBody: () => <PrivateBody read={() => read(note)} />,
     }
     frame.target.push(item)
     const nextConns = incomingByTarget.get(sourceId)
@@ -798,7 +816,7 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     return children.length ? { ...root.item, children } : root.item
   }
 
-  const seatBoard = live?.board ?? { cards: [], connections: [] }
+  const seatBoard = live?.board ?? { cards: [], connections: [], outputs: [] }
   const assignedNoteIds = new Set(
     participants.map((participant) => participant.noteId).filter((id): id is string => Boolean(id)),
   )
@@ -855,11 +873,18 @@ function buildOverview(input: ProjectionInput): ContextOverview {
             && conn.polarity === 'helps',
         )
       : undefined
+    const heldBack = debateHeldBackCards(participant, seatBoard, participants)
+    const read = (card: Card): PrivateReading => ({
+      text: privateBriefText(seatBoard, card, participants, participant),
+      assets: privateAssets(seatBoard, card, participants, participant),
+      heldBack: heldBack.get(card.id) ?? [],
+    })
     const children = unread.concat(buildPrivateNoteTree(
-      (card) => privateBriefText(seatBoard, card, participants, participant),
-      note.id,
+      read,
+      heldBack,
+      note,
       privateNotes,
-      seatBoard.connections,
+      seatBoard,
       participant.id,
       usedKeys,
     ).concat(debateSpeakerMods({ board: seatBoard, participants, participant }).flatMap((context, modIndex) => {
@@ -881,15 +906,9 @@ function buildOverview(input: ProjectionInput): ContextOverview {
       modelName,
       title: aiCardDisplayName(note, seatBoard.cards) ?? modelName,
       secondary,
-      chips: <Badge>{modelName}</Badge>,
+      chips: <><Badge>{modelName}</Badge>{heldBackChip(heldBack.get(note.id) ?? [])}</>,
       children: children.length ? children : undefined,
-      renderBody: () => (
-        <MarkdownPreview
-          className="context-surface__card-markdown"
-          text={privateBriefText(seatBoard, note, participants, participant)}
-          emptyText={words.peekNoText}
-        />
-      ),
+      renderBody: () => <PrivateBody read={() => read(note)} />,
     }
   })
 

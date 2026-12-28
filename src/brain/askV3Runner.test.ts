@@ -2005,6 +2005,21 @@ describe('Board folders and the current message', () => {
     for (const [, opts] of streamMock.mock.calls.slice(3)) expect(opts.assets).toBeUndefined()
   })
 
+  for (const addressed of [true, false]) {
+    it(`sends the image on an AI's own Card to that AI alone ${addressed ? 'when everyone is tagged' : 'in a round'}`, async () => {
+      seedRoom()
+      useGraph.setState(({ cards, connections }) => ({
+        cards: [...cards.map(item => ({ ...item, assets: item.id === 'ask' ? undefined : [{ ...image, id: item.id, name: `${item.id}.png` }] })),
+          card('three', 'note', 'Third brief', { assets: [{ ...image, id: 'three', name: 'three.png' }] })],
+        connections: [...connections, feed('c', 'three', 'ask', { meta: { aiParticipant: { provider: 'openrouter', model: 'agent-c' } } })],
+      }))
+      expect(addressed ? await runInlineDebate('ask', { userMessage: '@all Use this' }) : await runRound('ask', { userMessage: 'Use this' })).toBe('done')
+      const received = streamMock.mock.calls.map(([, opts]) => [opts.model, opts.assets?.map(asset => asset.name) ?? []])
+      expect(Object.fromEntries(received)).toEqual({ 'agent-a': ['one.png'], 'agent-b': ['two.png'], 'agent-c': ['three.png'], 'default/model': [] })
+      expect(streamMock.mock.calls.map(([instruction]) => instruction).join()).not.toMatch(/(one|two|three)\.png/)
+    })
+  }
+
   it('keeps a missing folder out of direct sends and chains before any messages or requests are created', async () => {
     const meta = { aiProvider: 'codex', cliWorkspaceId: boardFolder }
     useGraph.setState({

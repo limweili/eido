@@ -3,12 +3,13 @@ import { membersOf } from '../graph/graphHelpers'
 import type { Card, CardAsset, Connection, SavedBoard } from '../graph/types'
 import { unavailableAssetUrl } from '../graph/unreadable'
 import { createSeedMod } from '../mods/seeds'
+import { stableContentHash } from '../shared/stableHash'
 import {
   activeVersion, readAskV3State, remapAskV3MetaCardIds, writeAskV3Meta,
   type DebateParticipant, type RoomMessage,
 } from './askMode'
 import { askInlineOutputText } from './askOutput'
-import { chatPrompt, compileChatContext, compileDebateSharedContext, composeMessage, debateSeatBoard, debateSpeakerPrompt, DEBATE_TURN_DIRECTIVE } from './askV3Prompt'
+import { chatPrompt, compileChatContext, compileDebateSharedContext, composeMessage, debateSeatBoard, debateSpeakerBrief, debateSpeakerPrompt, DEBATE_TURN_DIRECTIVE } from './askV3Prompt'
 import { gatherConnectedThought } from './compiler'
 import { groupDigestCacheKey } from './groupDigestFreshness'
 import { roomDeliveryContext, type RoomContextPrompt, type RoomContextReceipt } from './roomDeliveryContext'
@@ -812,11 +813,11 @@ describe('Native room privacy', () => {
       expect(people.map(speaker => turn(edited, history, people, speaker).changedIds)).toEqual([['crew'], ['right'], []])
     })
 
-    it('treats its images and files as private too', () => {
+    it('sends its images and files to each AI that reads it, and to no one else', () => {
       const scenario = crewBoard([{ ...proof, assets: [image('proof.png'), lost] }])
       for (const speaker of people) {
         const { current } = turn(scenario, [], people, speaker)
-        expect(current.assets).toEqual([])
+        expect(current.assets.map(a => a.name)).toEqual(speaker === third ? [] : ['proof.png'])
         expect(text(current).includes('lost.png')).toBe(speaker !== third)
       }
       const open = { ...scenario, connections: [...scenario.connections, { ...feed('proof'), id: 'w-proof-ask' }] }
@@ -931,6 +932,107 @@ describe('Native room privacy', () => {
         for (const speaker of [left, right]) expect(sent(scenario, speaker)).toContain('Proof body')
         expect(sent(scenario, third)).not.toMatch(/Proof body|PROOF TITLE/)
       }
+    })
+  })
+
+  describe('an image on a Card that only one AI reads', () => {
+    const picture = (id: string, bytes = 'AAAA'): CardAsset => ({ ...image(id + '.png'), dataUrl: 'data:image/png;base64,' + bytes })
+    const names = (assets: readonly { name: string }[]) => assets.map(a => a.name)
+    const room = (edit: (item: Card) => Partial<Card> = () => ({}), wires: Connection[] = []) => ({
+      ...board, cards: board.cards.map(item => ({ ...item, ...edit(item) })), connections: [...board.connections, ...wires],
+    })
+    const on = (...ids: string[]) => (item: Card) => ids.includes(item.id) ? { assets: [picture(item.id)] } : {}
+
+    it('reaches that AI alone, from its own Card and from a Card connected to it', () => {
+      const scenario = room(on('left', 'upstream', 'common'))
+      expect(names(turn(scenario, [], seats, left).current.assets)).toEqual(['common.png', 'left.png', 'upstream.png'])
+      expect(names(turn(scenario, [], seats, right).current.assets)).toEqual(['common.png'])
+      expect(turn(scenario, [], seats, left).current.assets.find(a => a.name === 'left.png')).toMatchObject({ cardId: 'left', cardLabel: 'left' })
+    })
+
+    it('is sent once when the Card is shared too', () => {
+      const scenario = room(on('upstream'), [{ ...feed('upstream'), id: 'w-upstream-ask' }])
+      for (const speaker of seats) expect(names(turn(scenario, [], seats, speaker).current.assets)).toEqual(['upstream.png'])
+    })
+
+    it('comes once in a session, again when it changes, and is never repeated', () => {
+      const plain = turn(board, [], seats, left)
+      const added = turn(room(on('upstream')), [answer(plain.receipt, left)], seats, left)
+      expect(added.reset).toBe(false)
+      expect(names(added.delta.assets)).toEqual(['upstream.png'])
+      const settled = turn(room(on('upstream')), [answer(added.receipt, left)], seats, left)
+      expect(settled.changedIds).toEqual([])
+      expect(settled.delta.assets).toEqual([])
+      const swapped = room(item => item.id === 'upstream' ? { assets: [picture('upstream', 'BBBB')] } : {})
+      expect(turn(swapped, [answer(added.receipt, left)], seats, left).delta.assets[0]?.dataUrl).toBe('data:image/png;base64,BBBB')
+      const removed = turn(board, [answer(added.receipt, left)], seats, left)
+      expect(removed.changedIds).toEqual(['left'])
+      expect(removed.delta.assets).toEqual([])
+      expect(turn(room(on('upstream')), [answer(turn(board, [], seats, right).receipt, right)], seats, right).changedIds).toEqual([])
+    })
+
+    it('stays out of a Group that sends its summary, and comes with a Group sent in full', () => {
+      const lead = { ...primary, id: 'wire:w-crew', noteId: 'crew' }
+      const crew = (mode: 'full' | 'compress') => scene([card('crew', '', { kind: 'group' }), card('fact', 'Fact', { groupId: 'crew', assets: [picture('fact')] }), card('right', 'Right only')],
+        [feed('crew', 'ask', { meta: { groupMode: mode } }), feed('right')])
+      expect(names(turn(crew('full'), [], [lead, right], lead).current.assets)).toEqual(['fact.png'])
+      expect(names(turn(crew('compress'), [], [lead, right], lead).current.assets)).toEqual([])
+      for (const mode of ['full', 'compress'] as const) expect(turn(crew(mode), [], [lead, right], right).current.assets).toEqual([])
+    })
+
+    it('comes again when it changes on a Card connected to a Group that sends its summary', () => {
+      const lead = { ...primary, id: 'wire:w-crew', noteId: 'crew' }
+      const crew = (bytes?: string) => scene([card('crew', '', { kind: 'group' }), card('fact', 'Fact', { groupId: 'crew' }), card('right', 'Right only'),
+        card('upstream', 'Upstream', bytes ? { assets: [picture('upstream', bytes)] } : {})],
+        [feed('crew', 'ask', { meta: { groupMode: 'compress' } }), feed('right'), feed('upstream', 'crew')])
+      const plain = turn(crew(), [], [lead, right], lead)
+      const added = turn(crew('AAAA'), [answer(plain.receipt, lead)], [lead, right], lead)
+      expect(names(added.delta.assets)).toEqual(['upstream.png'])
+      expect(turn(crew('BBBB'), [answer(added.receipt, lead)], [lead, right], lead).delta.assets[0]?.dataUrl).toBe('data:image/png;base64,BBBB')
+      expect(turn(crew('AAAA'), [answer(added.receipt, lead)], [lead, right], lead).delta.assets).toEqual([])
+    })
+
+    it('is sent again when its bytes change under the same id, even next to a shared copy', () => {
+      const scenario = room(item => item.id === 'common' ? { assets: [picture('same')] } : item.id === 'left' ? { assets: [picture('same', 'BBBB')] } : {})
+      expect(turn(scenario, [], seats, left).current.assets.map(a => a.dataUrl.slice(-4))).toEqual(['AAAA', 'BBBB'])
+    })
+
+    it('carries no text of an answer that this AI does not get, and is not sent again when that answer changes', () => {
+      const scenario = (reply: string): SavedBoard => ({
+        ...scene([card('left', 'Left only'), card('right', 'Right only'), card('pack', '', { kind: 'group' }),
+          card('question', '', { kind: 'askAi', title: undefined, assets: [picture('question')] }),
+          card('reply', '', { kind: 'result', title: undefined, groupId: 'pack' })],
+        [feed('left'), feed('right'), feed('pack', 'left'), { ...feed('pack', 'right'), id: 'w-pack-right' }, feed('question', 'left'),
+          { ...feed('question', 'reply'), id: 'w-question-reply' }, feed('reply', 'right')]),
+        outputs: [{ id: 'out', resultCardId: 'reply', chosenVersionId: 'v', versions: [{ id: 'v', number: 1, text: reply, createdAt, fromRunId: 'run' }] }],
+      })
+      const first = turn(scenario('HIDDEN-ONE'), [], seats, left)
+      expect(names(first.current.assets)).toEqual(['question.png'])
+      expect(JSON.stringify(first.current)).not.toContain('HIDDEN-ONE')
+      expect(turn(scenario('HIDDEN-TWO'), [answer(first.receipt, left)], seats, left).changedIds).toEqual([])
+    })
+
+    it('adds nothing to a chat with one AI', () => {
+      const scenario = room(on('left', 'upstream', 'common'))
+      const { current } = turn(scenario, [], [left], left)
+      expect(current.assets).toEqual(compileChatContext(scenario, 'ask', budget).assets)
+      const compiled = gatherConnectedThought(scenario, 'ask', { budgetTokens: 1, mode: 'never', summaries: new Map() })
+      const tight = roomDeliveryContext({ board: scenario, cardId: 'ask', participants: [left], speaker: left, history: [], compiled })
+      expect(tight.current.assets).toEqual(compiled.assets)
+    })
+
+    it('leaves a session from before this rule alone when no own Card has an image', () => {
+      const brief = debateSpeakerBrief({ board, participants: seats, participant: left, addressed: false })
+      const { receipt } = turn(board, [], seats, left)
+      expect(receipt.parts.find(part => part.cardId === 'left')?.fingerprint).toBe(stableContentHash(['brief', brief]))
+    })
+
+    it('stays with its owner when the other AI reads the Group that holds the Card', () => {
+      const scenario = scene([card('left', 'Left only'), card('right', 'Right only'), card('pack', '', { kind: 'group' }),
+        card('fact', 'Fact', { groupId: 'pack', assets: [picture('fact')] }), card('proof', 'Proof', { groupId: 'pack', assets: [picture('proof')] })],
+        [feed('left'), feed('right'), feed('pack', 'left'), { ...feed('pack', 'right'), id: 'w-pack-right' }, feed('proof', 'right')])
+      expect(names(turn(scenario, [], seats, left).current.assets)).toEqual(['fact.png'])
+      expect(names(turn(scenario, [], seats, right).current.assets).sort()).toEqual(['fact.png', 'proof.png'])
     })
   })
 

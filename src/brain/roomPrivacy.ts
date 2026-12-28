@@ -1,7 +1,9 @@
 import { gatherContext } from '../graph/contextQuery'
 import { membersOf, resultCardFor } from '../graph/graphHelpers'
 import type { Card, Connection, SavedBoard } from '../graph/types'
+import { unreadableCard } from '../graph/unreadable'
 import type { DebateParticipant } from './askMode'
+import { resolvedAskAnswerInfo } from './askOutput'
 import { buildGroupDigestInstruction } from './groupDigestFreshness'
 import { isV2ModCard } from '../mods/card'
 
@@ -175,6 +177,35 @@ export type DebateSpeakerSeat = Readonly<{
   readableIds: ReadonlySet<string>
   hiddenIds: ReadonlySet<string>
 }>
+
+export function debateHeldBackCards(
+  participant: DebateParticipant,
+  board: SeatBoard & Pick<SavedBoard, 'outputs'>,
+  participants: readonly DebateParticipant[],
+): Map<string, Card[]> {
+  const { note, privateNotes, hiddenIds } = debateSpeakerSeat(participant, board, participants)
+  const heldBack = new Map<string, Card[]>()
+  if (!note) return heldBack
+  for (const holder of [note, ...privateNotes]) {
+    const grouped = holder.kind === 'group'
+    const ids = new Set(grouped ? membersOf(board, holder.id).map((member) => member.id) : [])
+    const inside = grouped ? board.cards.filter((card) => card.groupId === holder.id && !hiddenIds.has(card.id)) : []
+    for (const source of [holder, ...inside]) {
+      if (source.kind === 'askAi') {
+        if (source !== holder && unreadableCard(source)) continue
+        const reply = resolvedAskAnswerInfo(board, source)?.source === 'result' && resultCardFor(board, source.id)
+        if (reply) ids.add(reply.id)
+      } else if (source.kind !== 'result' && (source === holder || holder === note)) {
+        for (const wire of board.connections) {
+          if (wire.to.cardId === source.id && wire.role === 'feeds' && wire.polarity === 'helps') ids.add(wire.from.cardId)
+        }
+      }
+    }
+    const cards = board.cards.filter((card) => ids.has(card.id) && hiddenIds.has(card.id) && card.kind !== 'mod' && card.kind !== 'title')
+    if (cards.length) heldBack.set(holder.id, cards)
+  }
+  return heldBack
+}
 
 type SeatBoard = Pick<SavedBoard, 'cards' | 'connections'>
 

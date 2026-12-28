@@ -202,8 +202,10 @@ function expectIsolated(board: SavedBoard, extra: ExtraMarkers = {}) {
       expect(request.instruction, `${participant.id} reading ${marker}`).not.toContain(marker)
     }
     const names = request.assets.map((item) => item.name)
-    for (const name of Object.values(PRIVATE_ASSETS).flat()) {
-      expect(names, `${participant.id} receiving ${name}`).not.toContain(name)
+    for (const [owner, files] of Object.entries(PRIVATE_ASSETS)) {
+      for (const name of files) {
+        expect(names.filter((item) => item === name), `${participant.id} receiving ${name}`).toHaveLength(owner === participant.id ? 1 : 0)
+      }
     }
     expect(names).toContain('shared.png')
     expect(request.instruction).toContain('SHARED-FACTS')

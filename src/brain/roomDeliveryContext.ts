@@ -4,7 +4,7 @@ import { stableContentHash } from '../shared/stableHash'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import { resolvedAskAnswerInfo } from './askOutput'
 import {
-  debateSeatBoard, debateSharedBoard, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
+  debateSeatBoard, debateSharedBoard, debateSpeakerAssets, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
   type MessageParts,
 } from './askV3Prompt'
 import { CARDS_HEADING, renderCardsBlock } from './cardBlock'
@@ -34,7 +34,7 @@ function groupKey(board: SavedBoard, card: Card) {
   return groupDigestCacheKey(board, card, membersOf(board, card.id), card.model || board.aiSettings?.model)
 }
 
-function inventory({ board, cardId, speaker, participants, compiled }: Input, brief: string): RoomContextReceipt {
+function inventory({ board, cardId, speaker, participants, compiled }: Input, brief: string, ownAssets: CompiledAsset[]): RoomContextReceipt {
   const group = participants.length > 1
   const shared = group ? debateSharedBoard(board, participants, cardId) : board
   const { note, privateNotes, mods } = group ? debateSpeakerSeat(speaker, board, participants)
@@ -59,9 +59,10 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     }
     const compact = note.kind === 'group'
       && own.connections.some(c => 'wire:' + c.id === speaker.id && c.meta?.groupMode === 'compress')
+    const files = ownAssets.length ? [ownAssets] : []
     track(note.id, compact
-      ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, contextEntryForCard(own, { card: c }).text])]
-      : ['brief', brief])
+      ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, contextEntryForCard(own, { card: c }).text]), ...files]
+      : ['brief', brief, ...files])
     const contexts = debateSpeakerMods({ board, participants, participant: speaker })
     mods.forEach((mod, index) => track(mod.id, ['mod', renderModBlockEntry(contexts[index]!)]))
   }
@@ -92,7 +93,8 @@ export function roomDeliveryContext(input: Input) {
   const { board, participants, speaker, compiled } = input
   const group = participants.length > 1
   const brief = group ? debateSpeakerBrief({ board, participants, participant: speaker, addressed: !!input.addressed }) : ''
-  const receipt = inventory(input, brief)
+  const ownAssets = group ? debateSpeakerAssets({ board, participants, participant: speaker }, compiled.assets) : []
+  const receipt = inventory(input, brief, ownAssets)
   const previous = previousAnswer(input)
   const last = previous?.delivery?.receipt
   const visible = new Set(receipt.sourceIds)
@@ -115,12 +117,13 @@ export function roomDeliveryContext(input: Input) {
       alreadyExplored: sections.alreadyExplored.filter(include),
       ...(changed.size ? { leftOut: sections.leftOut, omitted: sections.omitted } : {}),
     } : sections, group ? SHARED_CARDS_HEADING : CARDS_HEADING)
-    const own = !update || (receipt.seat && changed.has(receipt.seat)) ? brief : ''
+    const sendsOwn = !update || (receipt.seat !== undefined && changed.has(receipt.seat))
+    const own = sendsOwn ? brief : ''
     return {
       lead: [update && (own || cards) ? CONTEXT_UPDATE_NOTE : '', own].filter(Boolean).join('\n\n'),
       cards,
       mods: renderModsBlock(modContexts, update) ?? (update && modContexts.length ? NO_MODS_NOW : ''),
-      assets: update ? assets.filter(include) : assets,
+      assets: [...(update ? assets.filter(include) : assets), ...(sendsOwn ? ownAssets : [])],
     }
   }
   const current = prompt(false)
