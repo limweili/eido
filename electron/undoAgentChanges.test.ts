@@ -138,18 +138,62 @@ it.each(CHANGES)('undoes and redoes %s in one step', async (_name, prepare) => {
   if (hasCard(NOTE)) await expectSavedAndKeptAfterRestart()
 })
 
+const agentCreatesLibraryMod = (id: string) => agentEdits('mod', 'template', 'create', id, '--spec', JSON.stringify({
+  version: 1, kind: 'switch', title: 'SYNTHETIC LENS', identity: 'mint', treatment: null,
+  state: { items: [{ label: 'SKEPTICAL', on: true, frame: 'Challenge every claim.' }] },
+}))
+
 it('adds no step when an agent changes another Board or only a Mod Template', async () => {
   store().setCardHeaderColor(NOTE, '#aabbcc')
   store().setCardText(NOTE, 'Typed')
   await save()
 
   await agentAddsNote('second')
-  await agentEdits('mod', 'template', 'create', 'template-1', '--spec', JSON.stringify({
-    version: 1, kind: 'switch', title: 'SYNTHETIC LENS', identity: 'mint', treatment: null,
-    state: { items: [{ label: 'SKEPTICAL', on: true, frame: 'Challenge every claim.' }] },
-  }))
+  await agentCreatesLibraryMod('template-1')
 
   expect(store().undoStack).toEqual([])
+})
+
+it.each<[string, () => Promise<unknown>]>([
+  ['adds a Card to another Board', () => agentAddsNote('second')],
+  ['adds a library Mod', () => agentCreatesLibraryMod('template-2')],
+  ['deletes the library Mod that a Card came from', () => (
+    agentEdits('mod', 'template', 'delete', 'template-1', '--template-version', '1')
+  )],
+])('undoes and redoes every new Card of the person after an agent %s', async (_name, change) => {
+  await agentCreatesLibraryMod('template-1')
+  const boards = [board()]
+  for (const step of [
+    () => store().addModFromLibrary('template-1', { x: 0, y: 900 }),
+    () => store().addCard('note', { x: 0, y: 1800 }),
+    () => store().duplicateCard(NOTE),
+    () => store().moveCard(NOTE, { x: 50, y: 60 }),
+  ]) {
+    step()
+    boards.push(board())
+  }
+  await save()
+  store().undo()
+  store().undo()
+  await save()
+
+  await change()
+
+  expect(board()).toEqual(boards[2])
+  store().redo()
+  store().redo()
+  expect(board()).toEqual(boards[4])
+  for (const earlier of boards.slice(0, -1).reverse()) {
+    store().undo()
+    expect(board()).toEqual(earlier)
+    await save()
+  }
+  for (const later of boards.slice(1)) {
+    store().redo()
+    expect(board()).toEqual(later)
+    await save()
+  }
+  await expectSavedAndKeptAfterRestart()
 })
 
 it('undoes the last change first when the person and an agent take turns', async () => {

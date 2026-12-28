@@ -73,8 +73,9 @@ export function authorityChangedAnyBoardCollection(
   before: BoardCommitState,
   after: BoardCommitState,
 ): boolean {
+  const content = (items: readonly unknown[]) => stableStringify(items.map(withoutAuthorship))
   return [...PATCH_IDENTITY_COLLECTIONS].some((collection) => (
-    stableStringify(before[collection]) !== stableStringify(after[collection])
+    content(before[collection]) !== content(after[collection])
   ))
 }
 
