@@ -974,9 +974,9 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
             style={isGroup || msg.role === 'speaker' ? { background: color } : undefined}
           />
         )}
-        {!msg.streaming && (msg.error || msg.provisional) && <OnceToolEnded workKey={msg.id} panel={!inThread}>
+        {!msg.streaming && (msg.error || msg.provisional || inThread) && <OnceToolEnded workKey={msg.id} panel={!inThread}>
           {msg.error ? <Callout tone="avoid" className="card-run-callout">{msg.error}</Callout>
-            : <span className="t-hint">{words.followUpStopped}</span>}
+            : msg.provisional && <span className="t-hint">{words.followUpStopped}</span>}
         </OnceToolEnded>}
         {resend && <Button variant="quiet" size="compact" className="ask-resend" onClick={() => { setDraft(shown(resend)); focusDraft() }}>Edit and resend</Button>}
         {count}

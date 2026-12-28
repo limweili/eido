@@ -1660,14 +1660,16 @@ describe('installed AI harness main session', () => {
   })
 
   it.each([
-    ['Stop ends when a helper outside the group keeps the output open', false, { ok: false, error: 'still-running' }],
-    ['a finished answer is kept when a helper goes on', true, { ok: true, text: 'done', stillRunning: true }],
-  ])('on macOS and Linux %s', async (_name, finished, expected) => {
+    ['Stop ends when a helper outside the group keeps the output open', false, 'Stop', { ok: false, error: 'still-running' }],
+    ['an error ends a run whose helper keeps the output open', false, 'an error', { ok: false, error: 'still-running' }],
+    ['a finished answer is kept when a helper goes on', true, 'the tool', { ok: true, text: 'done', stillRunning: true }],
+    ['a finished answer is kept when a helper outside the group keeps the output open', true, 'nothing', { ok: true, text: 'done', stillRunning: true }],
+  ])('on macOS and Linux %s', async (_name, finished, ending, expected) => {
     vi.useFakeTimers()
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
-      if (!finished) throw Object.assign(new Error('no such group'), { code: 'ESRCH' })
+      if (ending !== 'the tool') throw Object.assign(new Error('no such group'), { code: 'ESRCH' })
       return true
     })
     child.kill.mockReturnValue(true)
@@ -1683,15 +1685,16 @@ describe('installed AI harness main session', () => {
       await vi.advanceTimersByTimeAsync(10)
       child.setExitCode(0)
       child.emit('exit', 0)
-      if (finished) child.emit('close', 0)
-      else {
+      if (ending === 'the tool') child.emit('close', 0)
+      if (!finished) {
         await vi.advanceTimersByTimeAsync(10_000)
         expect(child.stdout.destroyed).toBe(false)
-        await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+        if (ending === 'Stop') await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+        else child.stdout.write('{"type":"result","subtype":"error"}\n')
       }
       await vi.advanceTimersByTimeAsync(5_000)
       await expect(result).resolves.toEqual(expected)
-      expect(child.stdout.destroyed).toBe(!finished)
+      expect(child.stdout.destroyed).toBe(ending !== 'the tool')
     } finally {
       kill.mockRestore()
       Object.defineProperty(process, 'platform', platform)

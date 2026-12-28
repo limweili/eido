@@ -5,7 +5,7 @@ import { CLI_WORK_LIMITS, captureCliWorkFiles, previewCliWorkFile, validCliWorkF
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('native work presentation cache', () => {
-  it('fills in a step as more becomes known and keeps the answer out of the finished trail', () => {
+  it.each([false, true])('fills in a step as more becomes known and keeps the answer out of the finished trail (tool still running: %s)', (stillRunning) => {
     const run = startCliWork('steps', 'codex')
     run.activity({ kind: 'search', label: 'Searching the web', step: 1 })
     run.activity({ kind: 'search', label: 'Searching the web', detail: 'claude 5.6 reviews', step: 1 })
@@ -15,9 +15,10 @@ describe('native work presentation cache', () => {
     run.activity({ kind: 'progress', label: 'Writing', detail: 'The answer', step: 4 })
     expect(getCliWork('steps')!.entries.map(entry => entry.detail))
       .toEqual(['claude 5.6 reviews', 'I will check two sources.', 'npm test', 'The answer'])
-    run.finish('done')
+    run.finish('done', stillRunning)
     expect(getCliWork('steps')!.entries.map(entry => entry.detail))
       .toEqual(['claude 5.6 reviews', 'I will check two sources.', 'npm test'])
+    expect(getCliWork('steps')!.status).toBe(stillRunning ? 'still-running' : 'done')
   })
 
   it('separates reads, writes and searches in the same activity stream', () => {

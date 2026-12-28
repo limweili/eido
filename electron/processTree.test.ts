@@ -121,7 +121,8 @@ describe('stopping a Windows sign-in without its browser', () => {
 
   it.each([
     ['cannot be listed', new Error('blocked'), '', 'powershell.exe'],
-    ['goes on', null, String(process.ppid), 'powershell.exe'],
+    ['goes on', null, `starter found\n${process.ppid}`, 'powershell.exe'],
+    ['cannot be found', null, '', 'powershell.exe'],
     ['cannot be looked for', null, '', undefined],
   ])('says so when the tool behind a .cmd starter %s', async (_reason, error, stdout, powershell) => {
     const child = signIn('C:\\WINDOWS\\system32\\cmd.exe')
@@ -140,8 +141,19 @@ describe('stopping a Windows sign-in without its browser', () => {
   it('says so when the starter itself does not end', async () => {
     const child = signIn('cmd.exe')
     child.kill.mockReturnValue(false)
-    powershellAnswers(null)
+    powershellAnswers(null, 'starter found')
     await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
+  })
+
+  it.each([['', true], [`starter found\n${process.ppid}`, false]])('checks only the tools it found when the starter ended by itself', async (stdout, gone) => {
+    const child = signIn('cmd.exe')
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], options: { timeout: number }, done: (...result: unknown[]) => void) => {
+      expect(options.timeout).toBeGreaterThan(0)
+      child.exitCode = 0
+      done(null, stdout, '')
+    }) as never)
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(gone)
+    expect(child.kill).not.toHaveBeenCalled()
   })
 
   it('leaves an ended sign-in alone', async () => {
@@ -184,6 +196,6 @@ it.skipIf(process.platform !== 'win32')('ends only the tools that the starter of
     })
   })
   expect(output.trim().split(/\r?\n/)).toEqual([
-    'starter 100', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104', 'starter 200', 'starter 300', 'starter 400',
+    'starter 100', 'starter found', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104', 'starter 200', 'starter 300', 'starter 400',
   ])
 }, 30_000)

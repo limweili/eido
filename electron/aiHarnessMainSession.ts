@@ -17,7 +17,7 @@ import { createClaudeInput, createClaudePermissions } from './aiHarnessClaudeInp
 import { createHarnessPermissions } from './aiHarnessPermissions'
 import { BOARD_TOOLS_SERVER_NAME, BOARD_TOOLS_SERVER_TYPE, type BoardTools, type OpenBoardTools } from './boardToolsServer'
 import { createTurnSteering } from './aiHarnessSteering'
-import { hasNotExited, processExists, sendSignal, stopWindowsTree, waitUntilGone } from './processTree'
+import { processExists, sendSignal, stopWindowsTree, waitUntilGone } from './processTree'
 import { createRepeatGuard } from './repeatedOutput'
 import { activityForTool, progressActivity } from './aiHarnessActivity'
 import type {
@@ -266,7 +266,7 @@ const runHarness = (
     if (Option.isSome(yield* Deferred.await(closed).pipe(Effect.timeoutOption(OUTPUT_CLOSE_LIMIT_MS)))) return
     stillRunning = true
     for (const stream of [running.stdin, running.stdout, running.stderr]) stream.destroy()
-    Deferred.doneUnsafe(closed, Effect.succeed({ code: null, unavailable: false }))
+    Deferred.doneUnsafe(closed, Effect.succeed({ code: running.exitCode, unavailable: false }))
   })
   const stopOnWindows = Effect.fnUntraced(function* (running: ChildProcessWithoutNullStreams) {
     if (!(yield* stopWindowsTree(running, 'taskkill'))) stillRunning = true
@@ -275,7 +275,7 @@ const runHarness = (
   const terminate = () => {
     if (!child || Deferred.isDoneUnsafe(closed)) return
     const running = child
-    const stopping = canceled || failed || hasNotExited(running)
+    const stopping = canceled || failed || protocolCompleted
     if (process.platform === 'win32' && running.pid) {
       if (stopping) windowsTermination ??= Effect.runFork(stopOnWindows(running))
       return

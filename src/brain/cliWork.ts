@@ -74,7 +74,7 @@ export function answerCliWork(key: string, permissionId: string, allow: boolean)
 export function startCliWork(key: string, provider: string, workspaceId?: string): {
   activity: (activity: AiHarnessActivity) => void
   permissions: (permissions: readonly AiHarnessPermission[], answer: AnswerPermission) => void
-  finish: (status: Exclude<CliWorkSnapshot['status'], 'running'>) => void
+  finish: (status: Exclude<CliWorkSnapshot['status'], 'running'>, stillRunning?: boolean) => void
 } {
   const token = Symbol(key)
   const previousFolder = runs.get(key)?.snapshot.workspaceId
@@ -117,12 +117,12 @@ export function startCliWork(key: string, provider: string, workspaceId?: string
       run.snapshot = { ...run.snapshot, permissions }
       notify(key)
     },
-    finish(status) {
+    finish(status, stillRunning = false) {
       const run = runs.get(key)
       if (run?.token !== token || run.snapshot.status !== 'running') return
       const entries = status === 'done' && run.snapshot.entries[run.snapshot.entries.length - 1]?.kind === 'progress'
         ? run.snapshot.entries.slice(0, -1) : run.snapshot.entries
-      run.snapshot = { ...run.snapshot, entries, permissions: [], status, finishedAt: Date.now() }
+      run.snapshot = { ...run.snapshot, entries, permissions: [], status: stillRunning ? 'still-running' : status, finishedAt: Date.now() }
       notify(key)
       if (workspaceId) workspaceListeners.forEach(listener => listener())
       finished.add(key)

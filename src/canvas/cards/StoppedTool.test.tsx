@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom/vitest'
 import { ReactFlowProvider, type NodeProps } from '@xyflow/react'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentType } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startCliWork } from '../../brain/cliWork'
@@ -23,12 +23,13 @@ function show(card: Card, state: Partial<ReturnType<typeof useGraph.getState>>, 
   </ReactFlowProvider></OverlayProvider>)
 }
 
-function showAsk(answer: object) {
+function showAsk(answer: object, later: object[] = []) {
   show({
     id: 'ask', kind: 'askAi', position, blocks: [{ id: 'body', text: '' }],
     meta: { askV3: { activeVersionId: 'v1', standaloneParticipants: [], versions: [{ id: 'v1', number: 1, createdAt, messages: [
       { id: 'question', role: 'user', text: 'Plan?', createdAt },
       { id: 'answer', role: 'assistant', text: 'It is', model: 'sonnet', createdAt, ...answer },
+      ...later,
     ] }] } },
   }, {}, AskAiCard)
 }
@@ -66,6 +67,19 @@ describe('a stopped answer whose tool may still run', () => {
     act(() => startCliWork('answer', 'codex').finish('still-running'))
     expect(screen.queryByText(stopped)).toBeNull()
     expect(screen.getAllByText(words.errHarnessStillRunning)).toHaveLength(1)
+  })
+
+  it('warns in the thread pane when the tool of a finished reply still runs', async () => {
+    startCliWork('answer', 'codex').finish('done')
+    showAsk({}, [
+      { id: 'more', role: 'user', text: 'Why this one?', createdAt, replyTo: { id: 'answer' } },
+      { id: 'reply', role: 'assistant', text: 'It is shorter.', model: 'sonnet', createdAt, replyTo: { id: 'more' } },
+    ])
+    fireEvent.click(screen.getAllByRole('button', { name: /View thread/ })[0]!)
+    const pane = within(await screen.findByRole('dialog', { name: 'Thread' }))
+    expect(pane.queryByText(words.errHarnessStillRunning)).toBeNull()
+    act(() => startCliWork('reply', 'codex').finish('done', true))
+    expect(pane.getAllByText(words.errHarnessStillRunning)).toHaveLength(1)
   })
 
   it('says "stopped" on a version button only after the tool has ended', () => {
