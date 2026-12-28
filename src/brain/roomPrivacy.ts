@@ -174,6 +174,7 @@ export type DebateSpeakerSeat = Readonly<{
   note?: Card
   privateNotes: Card[]
   mods: Card[]
+  heldBackMods: Card[]
   readableIds: ReadonlySet<string>
   hiddenIds: ReadonlySet<string>
 }>
@@ -183,7 +184,7 @@ export function debateHeldBackCards(
   board: SeatBoard & Pick<SavedBoard, 'outputs'>,
   participants: readonly DebateParticipant[],
 ): Map<string, Card[]> {
-  const { note, privateNotes, hiddenIds } = debateSpeakerSeat(participant, board, participants)
+  const { note, privateNotes, heldBackMods, hiddenIds } = debateSpeakerSeat(participant, board, participants)
   const heldBack = new Map<string, Card[]>()
   if (!note) return heldBack
   for (const holder of [note, ...privateNotes]) {
@@ -201,7 +202,9 @@ export function debateHeldBackCards(
         }
       }
     }
-    const cards = board.cards.filter((card) => ids.has(card.id) && hiddenIds.has(card.id) && card.kind !== 'mod' && card.kind !== 'title')
+    const cards = board.cards.filter((card) => card.kind === 'mod'
+      ? card.groupId === holder.id && heldBackMods.includes(card)
+      : ids.has(card.id) && hiddenIds.has(card.id) && card.kind !== 'title')
     if (cards.length) heldBack.set(holder.id, cards)
   }
   return heldBack
@@ -262,7 +265,7 @@ export function debateSpeakerSeat(
   const hidden = (card: Card) => !read.has(card.id) && !own.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
     || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId) && !shared(card.groupId)))
   const hiddenIds = new Set(board.cards.filter(hidden).map((card) => card.id))
-  if (!note) return { note, privateNotes, mods: [], readableIds: read, hiddenIds }
+  if (!note) return { note, privateNotes, mods: [], heldBackMods: [], readableIds: read, hiddenIds }
 
   const visible = board.cards.filter((card) => card.kind !== 'askAi' && card.kind !== 'result' && !hiddenIds.has(card.id))
   const inReach = (ids: (id: string) => boolean) => visible
@@ -287,6 +290,7 @@ export function debateSpeakerSeat(
   const openToAll = (mod: Card, targets: readonly Card[]) => !owned(mod.groupId) && targets.some(sentToAll)
     && targets.every((card) => sentToAll(card) || !(readByAny(card.id) || readByAny(card.groupId)))
 
+  const heldBackMods: Card[] = []
   const mods = board.cards.filter((card) => {
     if (!isV2ModCard(card) || wiredToAsk.has(card.id)) return false
     const targetIds = new Set(board.connections
@@ -296,11 +300,14 @@ export function debateSpeakerSeat(
     if (openToAll(card, targets) || (hiddenIds.has(card.id) && !targets.some(mine))) return false
     const inReachedGroup = card.groupId !== undefined && reached.has(card.groupId)
     if ((inReachedGroup || targets.some(sentToAll)) && targets.some(mine)) return true
-    return targets.some((target) => tuned.has(target.id)) || (card.groupId !== undefined && read.has(card.groupId)
-      && !inReachedGroup && !targets.some((target) => hiddenIds.has(target.id)))
+    if (targets.some((target) => tuned.has(target.id))) return true
+    if (card.groupId === undefined || !read.has(card.groupId) || inReachedGroup) return false
+    if (!targets.some((target) => hiddenIds.has(target.id))) return true
+    heldBackMods.push(card)
+    return false
   })
   return {
-    note, privateNotes, mods, hiddenIds,
+    note, privateNotes, mods, heldBackMods, hiddenIds,
     readableIds: new Set([...tuned, ...inReach((id) => shared(id) || reached.has(id))]),
   }
 }

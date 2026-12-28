@@ -242,9 +242,10 @@ describe('Debate private-Note isolation', () => {
     expectIsolated(board)
     const own = speakerRequest(board, PARTICIPANTS[0]!).instruction
     expect(own.startsWith(
-      'Speak as Growth lead:\n<card title="Growth lead">\nA-SEAT-MARK ship desktop Friday.\n</card>\n\n'
-      + '<card title="Q3 target">\nA-UP-MARK four thousand activations.\n</card>\n\n',
+      'Speak as Growth lead:\n<card title="Growth lead">\nA-SEAT-MARK ship desktop Friday.\n[image: private.png]\n</card>\n\n'
+      + '<card title="Q3 target">\nA-UP-MARK four thousand activations.\n[image: a-up.png]\n</card>\n\n',
     )).toBe(true)
+    expect(speakerRequest(board, PARTICIPANTS[0]!).assets.map((item) => item.name)).toEqual(['private.png', 'a-up.png', 'shared.png'])
   })
 
   it('scenario 2: a seat Note in a shared Full Group leaves the Group, its attachment and its wires', () => {

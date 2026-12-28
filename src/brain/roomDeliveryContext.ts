@@ -123,7 +123,7 @@ export function roomDeliveryContext(input: Input) {
       lead: [update && (own || cards) ? CONTEXT_UPDATE_NOTE : '', own].filter(Boolean).join('\n\n'),
       cards,
       mods: renderModsBlock(modContexts, update) ?? (update && modContexts.length ? NO_MODS_NOW : ''),
-      assets: [...(update ? assets.filter(include) : assets), ...(sendsOwn ? ownAssets : [])],
+      assets: [...(sendsOwn ? ownAssets : []), ...(update ? assets.filter(include) : assets)],
     }
   }
   const current = prompt(false)

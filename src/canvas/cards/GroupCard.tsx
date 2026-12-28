@@ -252,7 +252,8 @@ export function GroupContentsReading({
     const group = state.graph().cardById(groupId)
     return group && unreadableCardMessage(group)
   })
-  const members = useGraph(useShallow((state) => groupContentMembers(state.graph().membersOf(groupId))))
+  const members = useGraph(useShallow((state) => groupContentMembers(state.graph().membersOf(groupId))
+    .concat(state.graph().membersOf(groupId).filter((member) => member.kind === 'mod' && member.assets?.length))))
   const relationships = useGroupRelationshipText(groupId)
   if (!exists) {
     return (

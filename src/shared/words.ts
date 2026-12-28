@@ -918,6 +918,10 @@ export function contextHeldBackLine(titles: readonly string[]): string {
   return `Held back because another AI has ${titles.length === 1 ? 'it' : 'them'}: ${titles.join(', ')}`
 }
 
+export function contextImagesNotSentLine(modelName: string, names: readonly string[]): string {
+  return `Not sent, because ${modelName} can’t read pictures: ${names.join(', ')}`
+}
+
 export function contextRemoveConnectionLabel(title: string): string {
   return `Remove connection: ${title}`
 }

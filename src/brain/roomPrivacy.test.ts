@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Card, Connection, Output } from '../graph/types'
+import { createSeedMod } from '../mods/seeds'
 import { ASK_V3_META_KEY, type DebateParticipant } from './askMode'
 import { debateHeldBackCards } from './roomPrivacy'
 
@@ -65,6 +66,15 @@ describe('debateHeldBackCards', () => {
     expect(heldBack([pack, question, inPack('answer', { kind: 'result' })],
       [...bothRead, feed('question', 'left'), feed('question', 'answer'), feed('answer', 'right')]))
       .toEqual({ pack: ['answer'] })
+  })
+
+  it('names a Mod in a Group that both AIs read when it is set on a Card that only the other AI gets', () => {
+    const tone = (target: string) => feed('tone', target, { role: 'modifies' })
+    const cards = [pack, inPack('fact'), inPack('tone', { kind: 'mod', modV2: createSeedMod('switch') }), card('theirs')]
+    expect(heldBack(cards, [...bothRead, tone('right')])).toEqual({ pack: ['tone'] })
+    expect(heldBack(cards, [...bothRead, tone('right')], right)).toEqual({})
+    expect(heldBack(cards, [...bothRead, feed('theirs', 'right'), tone('theirs')])).toEqual({ pack: ['tone'] })
+    for (const target of ['left', 'fact', 'pack', 'ask']) expect(heldBack(cards, [...bothRead, tone(target)])).toEqual({})
   })
 
   it('names the own Card of another AI where it feeds this AI', () => {

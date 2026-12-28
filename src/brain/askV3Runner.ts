@@ -55,6 +55,7 @@ import {
   resolveAnswerTask,
 } from './askV3Prompt'
 import type { CompiledInstruction } from './compiler'
+import { withoutImagesNotSent } from './imageInput'
 import {
   compactionModelForSettings,
   ensureCompactionSummaries,
@@ -765,11 +766,10 @@ async function executeRoom(
           || messages.some((m, i) => m.id !== liveMessages[i]?.id || m.text !== liveMessages[i]?.text)
           || liveMessages.slice(messages.length).some(m => !attempts.has(m.id))) throw new InlinePlanChangedError()
       }
+      const outgoing = (view: AskPrompt) => withAttachments(withoutImagesNotSent(view, provider, model), id, files)
       const project = () => {
         const view = roomTurnPrompt(turnInput(participants, board, compiled))
-        return {
-          ...view, current: withAttachments(view.current, id, files), delta: withAttachments(view.delta, id, files),
-        }
+        return { ...view, current: outgoing(view.current), delta: outgoing(view.delta) }
       }
       const turn = native ? project() : undefined
       let dispatchState = useGraph.getState()
@@ -777,12 +777,11 @@ async function executeRoom(
       if (turn && selected && (!turn.checkpoint || turn.changedIds.some(key => !selected.has(key)))) {
         throw new InlinePlanChangedError()
       }
-      const prompt = turn?.delta ?? (addressed ? project().current : withAttachments(group
+      const prompt = turn?.delta ?? (addressed ? project().current : outgoing(group
         ? debateSpeakerPrompt({ board, participant: speaker, participants, shared: compiled, pending: '',
           messages: directed ? prior.map(m => ({ ...m, role: m.role === 'user' ? 'user' : 'speaker' }))
             : history.debateMessages })
-        : followUp ? chatPrompt(compiled, withReplyContext(publicChatHistory(history, board, participants)), '') : answerPrompt(compiled),
-      id, files))
+        : followUp ? chatPrompt(compiled, withReplyContext(publicChatHistory(history, board, participants)), '') : answerPrompt(compiled)))
       const assertWorkspace = async () => {
         assertValid()
         const current = await captureBoardScope(origin)

@@ -42,12 +42,14 @@ import { useGraph } from '../graph/store'
 import { unavailableAssetUrl } from '../graph/unreadable'
 import { DEFAULT_COMPACTION_MODE, type Card, type Connection, type Output, type SavedBoard } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
+import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from '../brain/openRouterCatalog'
 import { createSeedMod } from '../mods/seeds'
 import {
   chatHistoryLabel,
   contextGoToCardLabel,
   contextGroupModeLabel,
   contextHeldBackLine,
+  contextImagesNotSentLine,
   contextRemoveConnectionLabel,
   contextStrengthLabel,
   words,
@@ -756,6 +758,57 @@ describe('Debate mode', () => {
     await showPrompt(user)
     expect(rawText()).not.toContain('Held back')
     expect(rawText()).not.toMatch(/Quality proof|Quality note/)
+    expectNoAiWork()
+  })
+
+  it('says which images an AI that reads only text does not get, for each AI and for a chat with one AI', async () => {
+    const user = userEvent.setup()
+    const picture = (name: string) => ({ id: name, kind: 'image' as const, name, mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' })
+    seedOpenRouterCatalogForTests([{
+      id: 'maker/text', name: 'Texty', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
+      supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+    }])
+    const cards = [note('growth', 'Growth note', 'Position.', { assets: [picture('own.png')] }), note('quality', 'Quality note', 'Doubts.', { assets: [picture('theirs.png')] }),
+      note('facts', 'Facts', 'Facts.', { assets: [picture('open.png')] })]
+    const wires = [feed('w-growth', 'growth', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-facts', 'facts', 'ask')]
+    seed([ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'maker/text', 'growth'), seat('seat-b', 'openai/gpt-5', 'quality'), seat('seat-c', 'maker/text')] }), ...cards], wires)
+    openAsk()
+    const partial = (key: string) => within(row(key)).queryByText(words.peekStatusPartial)
+    expect(partial('speaker:seat-a')).toBeVisible()
+    expect(partial('speaker:seat-b')).toBeNull()
+    expect(partial('speaker:seat-c')).toBeVisible()
+    for (const key of ['speaker:seat-a', 'speaker:seat-b', 'speaker:seat-c']) await user.click(disclosure(row(key)))
+    expect(row('speaker:seat-a')).toHaveTextContent(contextImagesNotSentLine('Texty', ['own.png', 'open.png']))
+    expect(row('speaker:seat-b')).not.toHaveTextContent('Not sent')
+    expect(row('speaker:seat-c')).toHaveTextContent(contextImagesNotSentLine('Texty', ['open.png']))
+    closeAll()
+
+    seed([ask({ mode: 'answer' }, '', { model: 'maker/text' }), cards[2]!], [wires[2]!])
+    openAsk()
+    expect(within(dialog()).getByText(contextImagesNotSentLine('Texty', ['open.png']))).toBeVisible()
+    await showPrompt(user)
+    expect(rawText()).toContain('cannot read pictures: "open.png"')
+    closeAll()
+
+    seed([ask({ mode: 'answer' }, '', { model: 'openai/gpt-5' }), cards[2]!], [wires[2]!])
+    openAsk()
+    expect(dialog()).not.toHaveTextContent('Not sent')
+    resetOpenRouterCatalogForTests()
+    expectNoAiWork()
+  })
+
+  it('lists an image on a Mod inside a shared Group', async () => {
+    const user = userEvent.setup()
+    const picture = { id: 'pic', kind: 'image' as const, name: 'tone.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }
+    seed([ask({ mode: 'answer' }), card('crew', 'group', '', { title: 'Launch crew' }), note('fact', 'Crew fact', 'Crew fact text.', { groupId: 'crew' }),
+      card('tone', 'mod', '', { title: 'Tone', groupId: 'crew', modV2: createSeedMod('switch'), assets: [picture] }),
+      card('plain', 'mod', '', { title: 'Plain', groupId: 'crew', modV2: { ...createSeedMod('switch'), title: 'Plain Mod' } })],
+    [feed('w-crew', 'crew', 'ask')])
+    openAsk()
+    const crew = row('wire:w-crew')
+    await user.click(disclosure(crew))
+    expect(crew).toHaveTextContent('image: tone.png')
+    expect(crew).not.toHaveTextContent('Plain Mod')
     expectNoAiWork()
   })
 

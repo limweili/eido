@@ -232,12 +232,14 @@ function formatNotesSection(
   notes: readonly Card[],
   titleFor: (note: Card) => string = cardLabel,
   bodyFor: (note: Card) => string = (note) => cardTextFromBlocks(note.blocks),
+  assetsFor: (note: Card) => CompiledAsset[] = () => [],
 ): string {
   if (!notes.length) return ''
   const parts = notes.map((note) => {
     const title = titleFor(note)
     const body = bodyFor(note).trim()
-    return renderCard({ label: title, text: body || '(empty note)' })
+    const assets = assetsFor(note)
+    return renderCard({ label: title, text: body || (assets.length ? '' : '(empty note)'), assets })
   })
   return `${heading}:\n${parts.join('\n\n')}`
 }
@@ -301,6 +303,7 @@ export function debateSpeakerBrief({ participant, participants, board, addressed
         [seat.note, ...seat.privateNotes],
         (note) => (note.id === seat.note?.id ? seatLabel : cardLabel(note)),
         (note) => privateBriefText(board, note, participants, participant),
+        (note) => privateAssets(board, note, participants, participant),
       )
     : addressed ? '' : `Speak directly as ${modelShortName(participant.model)}.`
 }
@@ -332,6 +335,6 @@ export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
       mods: renderModsBlock([...shared.sections.mods, ...debateSpeakerMods(input)]),
       task: DEBATE_TURN_DIRECTIVE,
     }),
-    assets: [...shared.assets, ...debateSpeakerAssets(input, shared.assets)],
+    assets: [...debateSpeakerAssets(input, shared.assets), ...shared.assets],
   }
 }

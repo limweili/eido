@@ -1,0 +1,64 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { imagesNotSent, withoutImagesNotSent } from './imageInput'
+import {
+  parseOpenRouterCatalogEntry, resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel,
+} from './openRouterCatalog'
+
+const createdAt = '2026-01-01T00:00:00.000Z'
+const asset = (name: string, kind: 'image' | 'file' = 'image') => ({
+  id: name, kind, name, mimeType: kind === 'image' ? 'image/png' : 'application/pdf', dataUrl: 'data:,x', size: 1, createdAt,
+  cardId: 'card', cardLabel: 'Card',
+})
+
+function model(id: string, inputs: unknown): OpenRouterCatalogModel {
+  return parseOpenRouterCatalogEntry({
+    id, name: id, created: 1, context_length: 100_000, pricing: { prompt: '0.000001', completion: '0.000001' },
+    architecture: { output_modalities: ['text'], ...(inputs ? { input_modalities: inputs } : {}) },
+    endpoints: ['/api/v1/chat/completions'], supported_parameters: ['temperature'],
+  }, 1, 0).model!
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  resetOpenRouterCatalogForTests()
+  seedOpenRouterCatalogForTests([
+    model('maker/reads-text', ['text']), model('maker/reads-images', ['text', 'image']), model('maker/unclear', undefined),
+  ])
+})
+
+afterEach(resetOpenRouterCatalogForTests)
+
+describe('images for a model', () => {
+  const prompt = { instruction: 'Hello', assets: [asset('one.png'), asset('plan.pdf', 'file'), asset('two.png')] }
+
+  it('keeps images from a model that is known to read only text, and says so in the text', () => {
+    const sent = withoutImagesNotSent(prompt, 'openrouter', 'maker/reads-text')
+    expect(sent.assets.map((item) => item.name)).toEqual(['plan.pdf'])
+    expect(sent.instruction).toBe('Hello\n\n(Not sent because this model cannot read pictures: "one.png", "two.png".)')
+  })
+
+  it.each([
+    ['a model that reads images', 'openrouter', 'maker/reads-images'],
+    ['a model whose inputs are not known', 'openrouter', 'maker/unclear'],
+    ['a model that is not in the list', 'openrouter', 'maker/other'],
+    ['a command-line tool', 'codex', 'maker/reads-text'],
+  ] as const)('sends everything unchanged to %s', (_name, provider, id) => {
+    expect(withoutImagesNotSent(prompt, provider, id)).toBe(prompt)
+    expect(imagesNotSent(prompt.assets, provider, id)).toEqual([])
+  })
+
+  it('changes nothing when there is no image', () => {
+    const text = { instruction: 'Hello', assets: [asset('plan.pdf', 'file')] }
+    expect(withoutImagesNotSent(text, 'openrouter', 'maker/reads-text')).toBe(text)
+  })
+
+  it('still knows after a restart which models read images', () => {
+    const stored = { ...localStorage }
+    resetOpenRouterCatalogForTests()
+    for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value)
+    const names = (id: string) => imagesNotSent(prompt.assets, 'openrouter', id).length
+    expect([names('maker/reads-text'), names('maker/reads-images'), names('maker/unclear')]).toEqual([2, 0, 0])
+  })
+})

@@ -29,6 +29,7 @@ vi.mock('../brain/openRouter', async (importOriginal) => {
   }
 })
 
+import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel } from '../brain/openRouterCatalog'
 import { aiCardDisplayName } from '../brain/askOutput'
 import { resolveEngineAiAccess } from '../brain/aiAccess'
 import {
@@ -895,6 +896,10 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
     'seat-b': ['B-SEAT-MARK', 'B-UP-MARK'],
     'seat-c': ['C-SEAT-MARK'],
   }
+  const TEXT_ONLY: OpenRouterCatalogModel = {
+    id: '', name: 'Text only', vendor: 'maker', created: 1, contextLength: 1_000_000, promptPerMillion: 1, completionPerMillion: 1,
+    supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+  }
   const PRIVATE_ASSET_NAMES = ['private.png', 'a-up.png']
 
   type Scenario = Readonly<{
@@ -991,8 +996,18 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
   it('scenario 1: ordinary independent speaker Notes', async () => {
     const calls = await runScenario({})
     expect(calls[0]!.instruction.startsWith(
-      'Speak from this perspective:\n<card title="Growth lead">\nA-SEAT-MARK ship desktop Friday.\n</card>\n\n<card title="Q3 target">\nA-UP-MARK',
+      'Speak from this perspective:\n<card title="Growth lead">\nA-SEAT-MARK ship desktop Friday.\n[image: private.png]\n</card>\n\n<card title="Q3 target">\nA-UP-MARK',
     )).toBe(true)
+  })
+
+  it('leaves images out for an AI that reads only text, and shows that in the Prompt tab', async () => {
+    seedOpenRouterCatalogForTests([{ ...TEXT_ONLY, id: speakers[0]!.model }])
+    seedScenario({})
+    const calls = await groupParity('@all Should we ship Friday?', speakers, speakerTab)
+    expect(calls.map((call) => call.assetNames)).toEqual([[], ['pass-rate.png'], ['pass-rate.png']])
+    expect(calls.map((call) => call.instruction.includes('cannot read pictures: "private.png", "a-up.png", "pass-rate.png"')))
+      .toEqual([true, false, false])
+    resetOpenRouterCatalogForTests()
   })
 
   it('scenario 2: a seat Note in a shared Full Group, with its attachment and an intra-group wire', async () => {

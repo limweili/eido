@@ -421,7 +421,7 @@ function assembleConnectedThought(
     ...selectedInfluences,
     ...selectedAlreadyExplored,
   ]
-  const assets = [...buildOn, ...influences, ...alreadyExplored].flatMap((entry) =>
+  const assets = [...influences, ...buildOn, ...alreadyExplored].flatMap((entry) =>
     entry.assets.map((asset) => ({
       ...asset,
       cardId: entry.cardId,

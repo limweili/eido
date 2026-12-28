@@ -57,7 +57,7 @@ export type OpenRouterCatalogModel = Readonly<{
   completionPerMillion: number | null
   supportsTools: boolean
   supportsReasoning: boolean
-  supportsVision: boolean
+  supportsVision?: boolean
   isFree: boolean
   isVariant: boolean
   weeklyRank: number
@@ -289,7 +289,7 @@ export function parseOpenRouterCatalogEntry(
   const supportsTools = hasStringMember(supportedParams, 'tools')
   const supportsReasoning = hasStringMember(supportedParams, 'reasoning')
     || hasStringMember(supportedParams, 'include_reasoning')
-  const supportsVision = hasStringMember(inputModalities, 'image')
+  const supportsVision = Array.isArray(inputModalities) ? inputModalities.includes('image') : undefined
   const intelligenceIndex = parseIntelligenceIndex(entry)
 
   return {
@@ -537,7 +537,7 @@ function sanitizeStoredModel(raw: unknown): OpenRouterCatalogModel | null {
     completionPerMillion,
     supportsTools: entry.supportsTools === true,
     supportsReasoning: entry.supportsReasoning === true,
-    supportsVision: entry.supportsVision === true,
+    supportsVision: typeof entry.supportsVision === 'boolean' ? entry.supportsVision : undefined,
     isFree: entry.isFree === true && promptPerMillion === 0 && completionPerMillion === 0,
     isVariant: entry.isVariant === true,
     weeklyRank,

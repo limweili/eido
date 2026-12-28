@@ -25,6 +25,7 @@ vi.mock('./openRouter', async (importOriginal) => {
   }
 })
 
+import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from './openRouterCatalog'
 import { useGraph } from '../graph/store'
 import { membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output } from '../graph/types'
@@ -2016,7 +2017,32 @@ describe('Board folders and the current message', () => {
       expect(addressed ? await runInlineDebate('ask', { userMessage: '@all Use this' }) : await runRound('ask', { userMessage: 'Use this' })).toBe('done')
       const received = streamMock.mock.calls.map(([, opts]) => [opts.model, opts.assets?.map(asset => asset.name) ?? []])
       expect(Object.fromEntries(received)).toEqual({ 'agent-a': ['one.png'], 'agent-b': ['two.png'], 'agent-c': ['three.png'], 'default/model': [] })
-      expect(streamMock.mock.calls.map(([instruction]) => instruction).join()).not.toMatch(/(one|two|three)\.png/)
+      expect(Object.fromEntries(streamMock.mock.calls.map(([instruction, opts]) => [opts.model, instruction.match(/\[image: [^\]]+\]/g)?.join()])))
+        .toEqual({ 'agent-a': '[image: one.png]', 'agent-b': '[image: two.png]', 'agent-c': '[image: three.png]', 'default/model': undefined })
+    })
+
+    it(`keeps Card images from a model that reads only text, but not an image in the message, ${addressed ? 'when everyone is tagged' : 'in a round'}`, async () => {
+      seedOpenRouterCatalogForTests([{
+        id: 'maker/text', name: 'Text', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
+        supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+      }])
+      seedRoom()
+      useGraph.setState(({ cards, connections }) => ({
+        cards: [...cards, card('three', 'note', 'Third brief', { assets: [{ ...image, id: 'three', name: 'three.png' }] }),
+          card('open', 'note', 'Open', { assets: [{ ...image, id: 'open', name: 'open.png' }] })],
+        connections: [...connections, feed('open', 'open', 'ask'),
+          feed('c', 'three', 'ask', { meta: { aiParticipant: { provider: 'openrouter', model: 'maker/text' } } })],
+      }))
+      const send = (extra: { attachments?: typeof image[] } = {}) => addressed
+        ? runInlineDebate('ask', { userMessage: '@all Use this', ...extra }) : runRound('ask', { userMessage: 'Use this', ...extra })
+      const received = () => Object.fromEntries(streamMock.mock.calls.map(([, opts]) => [opts.model, opts.assets?.map(asset => asset.name) ?? []]))
+      expect(await send()).toBe('done')
+      expect(received()).toEqual({ 'agent-a': ['open.png'], 'agent-b': ['open.png'], 'maker/text': [], 'default/model': ['open.png'] })
+      expect(streamMock.mock.calls.filter(([instruction]) => instruction.includes('cannot read pictures')).map(([, opts]) => opts.model)).toEqual(['maker/text'])
+      streamMock.mockClear()
+      expect(await send({ attachments: [image] })).toBe('done')
+      expect(received()['maker/text']).toEqual(['draft.png'])
+      resetOpenRouterCatalogForTests()
     })
   }
 
