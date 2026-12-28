@@ -222,7 +222,7 @@ describe('device-local AI conversation references', () => {
     await first.close()
     await writeFile(path.join(root, 'keep.txt'), 'Not a workspace')
     const [reference] = JSON.parse(await readFile(manifest, 'utf8')).references
-    const others = Array.from({ length: 127 }, (_, index) => ({
+    const others = Array.from({ length: 126 }, (_, index) => ({
       ...reference,
       key: createHash('sha256').update(JSON.stringify(`version-${index + 1}`)).digest('hex'),
       workspace: `session-${randomUUID()}`,
@@ -232,9 +232,10 @@ describe('device-local AI conversation references', () => {
     await writeFile(manifest, JSON.stringify({ version: 1, references: [...others, reference] }))
 
     const instance = registry()
+    const second = await completeInitial(instance, request({ key: 'version-127' }))
     const newest = await completeInitial(instance, request({ key: 'version-128' }))
     await instance.close()
-    const kept = [...others.map(({ workspace }) => workspace), path.basename(newest)].sort()
+    const kept = [...others.map(({ workspace }) => workspace), path.basename(second), path.basename(newest)].sort()
     const saved: { workspace: string }[] = JSON.parse(await readFile(manifest, 'utf8')).references
     expect(saved.map(({ workspace }) => workspace).sort()).toEqual(kept)
     await expect(stat(oldest)).rejects.toMatchObject({ code: 'ENOENT' })
