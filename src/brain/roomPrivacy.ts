@@ -217,7 +217,8 @@ export function debateSpeakerSeat(
   const othersRead = new Set(participants
     .filter((other) => other.id !== participant.id)
     .flatMap((other) => [...seatReading(other, board, participants).read]))
-  const members = note?.kind === 'group' ? membersOf(board, note.id) : []
+  const members = [...(note ? [note] : []), ...privateNotes.filter((card) => !othersRead.has(card.id))]
+    .flatMap((card) => (card.kind === 'group' ? membersOf(board, card.id) : []))
   const answers = [...(note ? [note] : []), ...privateNotes, ...members]
     .filter((card) => card.kind === 'askAi' && !blocked.has(card.id))
     .flatMap((card) => resultCardFor(board, card.id) ?? [])

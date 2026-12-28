@@ -321,7 +321,7 @@ describe('Native room privacy', () => {
     })
 
     it('never names another AI\'s private Cards in a Mod', () => {
-      const evidence = card('evidence', 'Private proof', { groupId: 'files', title: 'SECRET EVIDENCE' })
+      const evidence = card('evidence', 'Private proof', { title: 'SECRET EVIDENCE' })
       const wires = [feed('files', 'left'), feed('evidence', 'right'), feed('split', 'right', { role: 'modifies' }),
         { ...feed('split', 'open', { role: 'modifies' }), id: 'w-split-open' }, { ...feed('split', 'evidence', { role: 'modifies' }), id: 'w-split-evidence' }]
       const cards = [files, rightIn, evidence, card('open', 'Open', { groupId: 'files' }), tone('split')]
@@ -483,9 +483,9 @@ describe('Native room privacy', () => {
       expect(headings(cards, open, left)).toEqual(['### notes-mod (only for how you use "fact")'])
     })
 
-    it('keeps a Mod away from an AI that reads the Group but not the Card it sits on, even when it also sits on a shared Card', () => {
+    it('keeps a Mod away from an AI that reads the Group but not the Card in it that only the other AI owns, even when it also sits on a shared Card', () => {
       const cards = [files, card('own', 'Left proof', { groupId: 'files' }), card('notes', '', { kind: 'group' }), tone('notes-mod', 'notes'), card('right', 'Right only')]
-      const wires = [feed('files', 'right'), feed('own', 'left'), feed('notes', 'left'), feed('notes-mod', 'own', { role: 'modifies' }),
+      const wires = [feed('files', 'right'), { ...feed('files', 'left'), id: 'w-files-left' }, feed('own', 'left'), feed('notes', 'left'), feed('notes-mod', 'own', { role: 'modifies' }),
         { ...feed('notes-mod', 'common', { role: 'modifies' }), id: 'w-notes-common' }]
       expect(headings(cards, wires, right)).toEqual([])
       expect(headings(cards, wires, left)).toEqual(['### notes-mod (only for how you use "own" and "common")'])
@@ -659,6 +659,15 @@ describe('Native room privacy', () => {
         expect(next.reset).toBe(true)
       })
 
+      it('does not record an empty second Result Card once the answer belongs to another AI', () => {
+        const base = answered(ask({ groupId: 'crew' }), [{ ...feed('asked', 'spare'), id: 'w-asked-spare' }])
+        const scenario = { ...base, cards: [...base.cards, card('spare', '', { kind: 'result' })] }
+        const { receipt, current } = turn(scenario, [], [...people, { ...primary, id: 'seat-reply', noteId: 'reply' }], lead)
+        expect(text(current)).not.toContain('Earlier answer')
+        expect(receipt.sourceIds).toContain('asked')
+        expect(receipt.sourceIds).not.toContain('spare')
+      })
+
       it('does not open its Result Card to the AI whose Group holds it once it is another AI\'s perspective', () => {
         const scenario = answered(ask({ groupId: 'crew' }), [{ ...feed('asked'), id: 'w-asked-ask' }])
         const seated = [...people, { ...primary, id: 'wire:w-asked-ask', noteId: 'asked' }]
@@ -813,6 +822,82 @@ describe('Native room privacy', () => {
       const open = { ...scenario, connections: [...scenario.connections, { ...feed('proof'), id: 'w-proof-ask' }] }
       for (const speaker of people) {
         expect(turn(open, [], people, speaker).current.assets.map(a => a.name)).toEqual(['proof.png'])
+      }
+    })
+  })
+
+  describe('a Card in a Group that supports one AI and also feeds another AI', () => {
+    const third: DebateParticipant = { ...primary, id: 'wire:w-third', noteId: 'third' }
+    const people = [left, right, third]
+    const packBoard = (cards: Card[] = [], wires: Connection[] = [], mode: 'full' | 'compress' = 'full') => scene([
+      card('left', 'Left only'), card('right', 'Right only', { title: 'RIGHT TITLE' }), card('third', 'Third only'),
+      card('pack', '', { kind: 'group', title: 'PACK TITLE' }), card('fact', 'Pack fact', { groupId: 'pack' }),
+      card('proof', 'Proof body', { groupId: 'pack', title: 'PROOF TITLE' }), ...cards,
+    ], [feed('left'), feed('right'), feed('third'), feed('pack', 'left', { meta: { groupMode: mode } }), ...wires])
+    const feeding = {
+      directly: packBoard([], [feed('proof', 'right')]),
+      'through another Card': packBoard([card('step', 'Step')], [feed('proof', 'step'), feed('step', 'right')]),
+      'from a Compacted Group': packBoard([], [feed('proof', 'right')], 'compress'),
+    }
+    const sent = (scenario: SavedBoard, speaker: DebateParticipant, roster = people) => text(turn(scenario, [], roster, speaker).current)
+
+    for (const [how, scenario] of Object.entries(feeding)) {
+      it(`reaches both AIs, and no one else, when it feeds the other AI ${how}`, () => {
+        for (const speaker of [left, right]) {
+          expect(sent(scenario, speaker).split('Proof body')).toHaveLength(2)
+          expect(sent(scenario, speaker)).toContain('PROOF TITLE')
+        }
+        expect(sent(scenario, left)).not.toMatch(/Right only|RIGHT TITLE/)
+        expect(sent(scenario, right)).not.toMatch(/Pack fact|PACK TITLE|Left only/)
+        expect(sent(scenario, third)).not.toMatch(/Proof body|PROOF TITLE|Pack fact|PACK TITLE/)
+      })
+    }
+
+    it('keeps the session when the Card starts to feed the other AI, and starts over when it becomes that AI', () => {
+      const first = turn(packBoard(), [], people, left)
+      const next = turn(feeding.directly, [answer(first.receipt, left)], people, left)
+      expect(next.reset).toBe(false)
+      expect(next.changedIds).toEqual([])
+      const seated = { ...primary, id: 'seat-proof', noteId: 'proof' }
+      const taken = turn(feeding.directly, [answer(next.receipt, left)], [...people, seated], left)
+      expect(taken.reset).toBe(true)
+      expect(text(taken.current)).not.toMatch(/Proof body|PROOF TITLE/)
+    })
+
+    it('keeps the answer of an Ask AI Card in that Group when its Result Card feeds the other AI', () => {
+      const scenario: SavedBoard = {
+        ...packBoard([card('asked', '', { kind: 'askAi', groupId: 'pack' }), card('reply', '', { kind: 'result', title: 'REPLY TITLE' })],
+          [feed('asked', 'reply'), feed('reply', 'right')]),
+        outputs: [{ id: 'out', resultCardId: 'reply', chosenVersionId: 'v', versions: [{ id: 'v', number: 1, text: 'Earlier answer', fromRunId: 'run', createdAt }] }],
+      }
+      for (const speaker of [left, right]) expect(sent(scenario, speaker)).toContain('Earlier answer')
+      expect(sent(scenario, third)).not.toMatch(/Earlier answer|REPLY TITLE/)
+      expect(turn(scenario, [], people, left).receipt.sourceIds).toContain('reply')
+    })
+
+    it('brings its Mods to both AIs, naming only Cards that each one reads', () => {
+      const tone = (id: string, extra: Partial<Card> = {}) => card(id, '', { kind: 'mod', modV2: { ...createSeedMod('switch'), title: id }, ...extra })
+      const scenario = packBoard([tone('proof-mod'), tone('split'), tone('pack-mod', { groupId: 'pack' })], [feed('proof', 'right'),
+        feed('proof-mod', 'proof', { role: 'modifies' }), feed('split', 'proof', { role: 'modifies' }), { ...feed('split', 'fact', { role: 'modifies' }), id: 'w-split-fact' }])
+      const headings = (speaker: DebateParticipant) => turn(scenario, [], people, speaker).current.mods?.match(/^### .*$/gm) ?? []
+      expect(headings(left)).toEqual(['### proof-mod (only for how you use "PROOF TITLE")', '### split (only for how you use "PROOF TITLE" and "fact")', '### pack-mod (only for how you use "PACK TITLE")'])
+      expect(headings(right)).toEqual(['### proof-mod (only for how you use "PROOF TITLE")', '### split (only for how you use "PROOF TITLE")'])
+      expect(headings(third)).toEqual([])
+    })
+
+    it('stays with its owner alone when the other AI reads the whole Group too', () => {
+      const scenario = packBoard([], [feed('proof', 'right'), { ...feed('pack', 'right'), id: 'w-pack-right' }])
+      expect(sent(scenario, left)).toContain('Pack fact')
+      expect(sent(scenario, left)).not.toMatch(/Proof body|PROOF TITLE/)
+      expect(sent(scenario, right)).toContain('Proof body')
+    })
+
+    it('stays away from everyone else when the Group is shared too', () => {
+      for (const mode of ['full', 'compress'] as const) {
+        const scenario = packBoard([], [feed('proof', 'right'), { ...feed('pack', 'ask', { meta: { groupMode: mode } }), id: 'w-pack-ask' }])
+        for (const speaker of people) expect(sent(scenario, speaker)).toContain('Pack fact')
+        for (const speaker of [left, right]) expect(sent(scenario, speaker)).toContain('Proof body')
+        expect(sent(scenario, third)).not.toMatch(/Proof body|PROOF TITLE/)
       }
     })
   })
