@@ -63,6 +63,7 @@ import { connectionArrowGeometry } from './connections/connectionArrow'
 import type { MarqueeSelectionState } from './marqueeSelectionState'
 import { paintTitleCardText } from './titleCardCanvasText'
 import { createOverviewPanCache, outsideOverview } from './overviewPan'
+import { createOverviewDrawLoop, type OverviewDrawLoop } from './overviewDrawLoop'
 
 declare global {
   interface Window {
@@ -184,7 +185,10 @@ export function createLabelFontRevisionTracker(markDirty: () => void): LabelFont
   }
 }
 
-export function createOverviewDrawScheduler(drawPrePaint: () => void): OverviewDrawScheduler {
+export function createOverviewDrawScheduler(
+  drawPrePaint: () => void,
+  requestDraw: () => void = () => undefined,
+): OverviewDrawScheduler {
   let previousSuppressedCardIds: ReadonlySet<string> | null = null
   let previousSuppressedConnectionIds: ReadonlySet<string> | null = null
   let previousReactCardIds: ReadonlySet<string> | null = null
@@ -213,9 +217,11 @@ export function createOverviewDrawScheduler(drawPrePaint: () => void): OverviewD
       if (suppressionChanged || connectionSuppressionChanged || reactMembershipChanged || paintIdentityChanged) {
         drawPrePaint()
       }
+      requestDraw()
     },
     markDirty() {
       dirty = true
+      requestDraw()
     },
     isDirty() {
       return dirty
@@ -465,9 +471,13 @@ export function BoardOverviewLayer({
     marqueeSelectionState?.effectiveCardIds(selectedCardIds) ?? selectedCardIds
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const scheduleDrawRef = useRef<(() => void) | null>(null)
+  const drawLoopRef = useRef<OverviewDrawLoop | null>(null)
   const schedulerRef = useRef<OverviewDrawScheduler | null>(null)
   if (schedulerRef.current === null) {
-    schedulerRef.current = createOverviewDrawScheduler(() => scheduleDrawRef.current?.())
+    schedulerRef.current = createOverviewDrawScheduler(
+      () => scheduleDrawRef.current?.(),
+      () => drawLoopRef.current?.wake(),
+    )
   }
   const scheduler = schedulerRef.current
   const labelFontRevisionRef = useRef<LabelFontRevisionTracker | null>(null)
@@ -555,7 +565,6 @@ export function BoardOverviewLayer({
     const canvas = canvasRef.current
     if (!canvas) return
 
-    let scheduledFrame = 0
     let lastFrameKey = ''
     let disposed = false
     let drawCount = 0
@@ -1090,22 +1099,13 @@ export function BoardOverviewLayer({
     const forceDrawCurrentViewport = () => drawCurrentViewport(true)
     window.__EIDO_FORCE_OVERVIEW_DRAW__ = forceDrawCurrentViewport
 
-    let viewportElement: HTMLElement | null = null
-    let lastTransform = ''
-
-    const loop = () => {
-      if (disposed) return
-      if (!viewportElement || !viewportElement.isConnected) {
-        viewportElement = canvas.closest('.react-flow')?.querySelector('.react-flow__viewport') ?? null
-      }
-      const transform = viewportElement?.style.transform ?? ''
-      if (scheduler.isDirty() || transform !== lastTransform) {
-        lastTransform = transform
-        drawCurrentViewport()
-      }
-      scheduledFrame = requestAnimationFrame(loop)
-    }
-    loop()
+    const drawLoop = createOverviewDrawLoop({
+      canvas,
+      isDirty: scheduler.isDirty,
+      markDirty: scheduler.markDirty,
+      draw: drawCurrentViewport,
+    })
+    drawLoopRef.current = drawLoop
 
     const sizeObserver = new ResizeObserver(() => {
       scheduler.markDirty()
@@ -1154,7 +1154,8 @@ export function BoardOverviewLayer({
       panCache.reset()
       if (window.__EIDO_FORCE_OVERVIEW_DRAW__ === forceDrawCurrentViewport) delete window.__EIDO_FORCE_OVERVIEW_DRAW__
       delete window.__EIDO_OVERVIEW_CARD_IDS__
-      if (scheduledFrame) cancelAnimationFrame(scheduledFrame)
+      drawLoop.dispose()
+      drawLoopRef.current = null
       for (const disconnect of observers) disconnect()
       clearActiveResizePlan()
       scheduleDrawRef.current = null
