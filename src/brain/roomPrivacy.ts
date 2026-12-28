@@ -39,7 +39,7 @@ export function debateTaintedGroupIds(
 ): Set<string> {
   const groupIds = new Set<string>()
   for (const card of board.cards) {
-    if (card.groupId && privateIds.has(card.id)) groupIds.add(card.groupId)
+    if (card.groupId && card.kind !== 'mod' && privateIds.has(card.id)) groupIds.add(card.groupId)
   }
   return groupIds
 }
@@ -49,7 +49,24 @@ export function debateSharedBoard(
   participants: readonly DebateParticipant[],
   askAiCardId: string,
 ): SavedBoard {
-  const privateIds = debatePrivateCardIds(board, participants, askAiCardId)
+  return withoutPrivateCards(board, debatePrivateCardIds(board, participants, askAiCardId))
+}
+
+export function debateSeatBoard(
+  board: SavedBoard,
+  participants: readonly DebateParticipant[],
+  participant: DebateParticipant,
+  askAiCardId: string | undefined,
+): SavedBoard {
+  const others = participants.filter((other) => other.id !== participant.id)
+  const { hiddenIds } = debateSpeakerSeat(participant, board, participants, askAiCardId)
+  const privateIds = debatePrivateCardIds(board, others, askAiCardId ?? '')
+  return withoutPrivateCards(board, new Set(board.cards
+    .filter((card) => privateIds.has(card.id) && (card.kind === 'mod' || hiddenIds.has(card.id)))
+    .map((card) => card.id)))
+}
+
+function withoutPrivateCards(board: SavedBoard, privateIds: ReadonlySet<string>): SavedBoard {
   if (!privateIds.size) return board
   const taintedGroupIds = debateTaintedGroupIds(board, privateIds)
   const touchesPrivate = (connection: Connection) =>
@@ -118,6 +135,7 @@ export type DebateSpeakerSeat = Readonly<{
   privateNotes: Card[]
   mods: Card[]
   readableIds: ReadonlySet<string>
+  hiddenIds: ReadonlySet<string>
 }>
 
 type SeatBoard = Pick<SavedBoard, 'cards' | 'connections'>
@@ -127,10 +145,10 @@ function seatReading(participant: DebateParticipant, board: SeatBoard, participa
     ? board.cards.find((card) => card.id === participant.noteId)
     : undefined
   const blocked = assignedSeatNoteIds(participants)
+  if (note) blocked.delete(note.id)
   if (!note || note.kind === 'askAi' || note.kind === 'result') {
     return { note, privateNotes: [], blocked, read: new Set<string>() }
   }
-  blocked.delete(note.id)
   const visited = new Set<string>()
   const privateNotes = gatherUpstreamNotes(note.id, board.cards, board.connections, blocked, visited)
   if (note.kind === 'group') {
@@ -154,10 +172,9 @@ export function debateSpeakerSeat(
   askAiCardId = roomAskId(participant, board, participants),
 ): DebateSpeakerSeat {
   const { note, privateNotes, blocked, read } = seatReading(participant, board, participants)
-  if (!read.size) return { note, privateNotes, mods: [], readableIds: read }
-  const wiredToAsk = new Set(board.connections
-    .filter((wire) => wire.to.cardId === askAiCardId)
-    .map((wire) => wire.from.cardId))
+  const askWires = board.connections.filter((wire) => wire.to.cardId === askAiCardId)
+  const wiredToAsk = new Set(askWires.map((wire) => wire.from.cardId))
+  const helpsAsk = new Set(askWires.filter((wire) => wire.polarity === 'helps').map((wire) => wire.from.cardId))
   const seatIds = assignedSeatNoteIds([participant, ...participants])
   const shared = (id: string) => wiredToAsk.has(id) && !seatIds.has(id)
   const othersRead = new Set(participants
@@ -165,19 +182,37 @@ export function debateSpeakerSeat(
     .flatMap((other) => [...seatReading(other, board, participants).read]))
   const hidden = (card: Card) => !read.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
     || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId)))
-  const visible = board.cards.filter((card) => card.kind !== 'askAi' && card.kind !== 'result' && !hidden(card))
+  const hiddenIds = new Set(board.cards.filter(hidden).map((card) => card.id))
+  if (!read.size) return { note, privateNotes, mods: [], readableIds: read, hiddenIds }
+
+  const visible = board.cards.filter((card) => card.kind !== 'askAi' && card.kind !== 'result' && !hiddenIds.has(card.id))
   const inReach = (ids: (id: string) => boolean) => visible
     .filter((card) => ids(card.id) || (card.groupId !== undefined && ids(card.groupId)))
     .map((card) => card.id)
   const tuned = new Set(inReach((id) => read.has(id)))
-  const hiddenIds = new Set(board.cards.filter(hidden).map((card) => card.id))
+
+  const readByAny = (id: string | undefined) => id !== undefined && (seatIds.has(id) || read.has(id) || othersRead.has(id))
+  const owned = (id: string | undefined) => id !== undefined && readByAny(id) && !shared(id)
+  const sentToAll = (card: Card) => !owned(card.id) && !owned(card.groupId)
+    && (helpsAsk.has(card.id) || (card.groupId !== undefined && helpsAsk.has(card.groupId)))
+  const openToAll = (mod: Card, targets: readonly Card[]) => !owned(mod.groupId) && targets.some(sentToAll)
+    && targets.every((card) => sentToAll(card) || !(readByAny(card.id) || readByAny(card.groupId)))
+
   const mods = board.cards.filter((card) => {
     if (!isV2ModCard(card) || wiredToAsk.has(card.id)) return false
-    const targets = board.connections
+    const targetIds = new Set(board.connections
       .filter((wire) => wire.from.cardId === card.id && wire.role === 'modifies' && wire.polarity === 'helps')
-      .map((wire) => wire.to.cardId)
-    return targets.some((id) => tuned.has(id)) || (card.groupId !== undefined && read.has(card.groupId)
-      && !shared(card.groupId) && !targets.some((id) => hiddenIds.has(id)))
+      .map((wire) => wire.to.cardId))
+    const targets = board.cards.filter((target) => targetIds.has(target.id))
+    if (openToAll(card, targets)) return false
+    return targets.some((target) => tuned.has(target.id)) || (card.groupId !== undefined && read.has(card.groupId)
+      && !(shared(card.groupId) && helpsAsk.has(card.groupId)) && !targets.some((target) => hiddenIds.has(target.id)))
   })
-  return { note, privateNotes, mods, readableIds: new Set([...tuned, ...inReach(shared)]) }
+  const upstreamOfAsk = new Set(askAiCardId
+    ? gatherUpstreamNotes(askAiCardId, board.cards, board.connections).map((card) => card.id)
+    : [])
+  return {
+    note, privateNotes, mods, hiddenIds,
+    readableIds: new Set([...tuned, ...inReach((id) => shared(id) || upstreamOfAsk.has(id))]),
+  }
 }

@@ -325,6 +325,84 @@ describe('Native room privacy', () => {
       }
     })
 
+    it('sends the content of a Group both AIs read, but not a Card in it that only one of them owns', () => {
+      const cards = [files, card('fact', 'Shared proof', { groupId: 'files' }), card('own', 'Right proof', { groupId: 'files' }), card('right', 'Right only'),
+        card('reply', 'Earlier answer', { groupId: 'files', kind: 'result' })]
+      const wires = [feed('files', 'left'), { ...feed('files', 'right'), id: 'w-files-right' }, feed('own', 'right')]
+      const brief = (speaker: DebateParticipant) => turn(scene([...base, ...cards], [...board.connections, ...wires]), [], seats, speaker).current.lead
+      expect(brief(left)).toContain('Shared proof')
+      expect(brief(left)).not.toContain('Right proof')
+      expect(brief(right)).toContain('Shared proof')
+      expect(brief(right)).toContain('Right proof')
+    })
+
+    it('leaves a shared Group Compacted when only a Mod inside it is private', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('left-tuning', 'files'), card('right', 'Right only')]
+      const wires = [{ ...feed('files', 'ask', { meta: { groupMode: 'compress' } }), id: 'w-files-ask' }, feed('left-tuning', 'left', { role: 'modifies' })]
+      const shared = compileDebateSharedContext(scene([...base, ...cards], [...board.connections, ...wires]), 'ask', seats, budget)
+      expect(shared.preview.context.find(entry => entry.cardId === 'files')?.groupMode).toBe('compress')
+      expect(headings(cards, wires, left)).toEqual(['### left-tuning'])
+      expect(headings(cards, wires, right)).toEqual([])
+    })
+
+    it('gives everyone a Mod on a shared Card, even when that Card also supports one AI', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('pack-mod'), tone('fact-mod', 'files'), card('right', 'Right only')]
+      const wires = [{ ...feed('files'), id: 'w-files-ask' }, feed('files', 'left'),
+        feed('pack-mod', 'files', { role: 'modifies' }), feed('fact-mod', 'fact', { role: 'modifies' })]
+      for (const speaker of seats) {
+        expect(headings(cards, wires, speaker).sort()).toEqual(['### fact-mod (only for how you use "fact")', '### pack-mod (only for how you use "files")'])
+      }
+    })
+
+    it('keeps a Mod with the AI that owns its Group, even when the Mod is wired to a shared Card', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('pack-mod', 'files'), card('right', 'Right only')]
+      const wires = [feed('files', 'left'), feed('pack-mod', 'common', { role: 'modifies' })]
+      expect(headings(cards, wires, left)).toEqual(['### pack-mod (only for how you use "common")'])
+      expect(headings(cards, wires, right)).toEqual([])
+    })
+
+    it('still gives an AI the Mod in its Group when the Group is an Avoid for everyone else', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('pack-mod', 'files'), tone('split', 'files'), card('right', 'Right only')]
+      const wires = [{ ...feed('files', 'ask', { polarity: 'pushesAgainst' as const }), id: 'w-files-ask' }, feed('files', 'left'),
+        feed('split', 'files', { role: 'modifies' }), { ...feed('split', 'common', { role: 'modifies' }), id: 'w-split-common' }]
+      expect(headings(cards, wires, left)).toEqual(['### pack-mod (only for how you use "files")', '### split (only for how you use "files" and "common")'])
+      expect(headings(cards, wires, right)).toEqual([])
+    })
+
+    it('names a shared Card that reaches the Ask AI Card through another Card', () => {
+      const cards = [card('right', 'Right only'), card('deep', 'Deep facts'), tone('two')]
+      const wires = [feed('deep', 'common'), feed('two', 'upstream', { role: 'modifies' }), { ...feed('two', 'deep', { role: 'modifies' }), id: 'w-two-deep' }]
+      expect(headings(cards, wires, left)).toEqual(['### two (only for how you use "upstream" and "deep")'])
+    })
+
+    it('keeps a Mod away when it sits on another AI that is itself an Ask AI Card', () => {
+      const cards = [files, card('right', 'Right only', { kind: 'askAi' }), tone('pack-mod', 'files')]
+      const wires = [feed('files', 'left'), feed('pack-mod', 'right', { role: 'modifies' })]
+      expect(headings(cards, wires, left)).toEqual([])
+    })
+
+    it('keeps a Mod away when it sits on a Card inside a Group only another AI reads', () => {
+      const cards = [files, card('vault', '', { kind: 'group' }), card('secret', 'Secret', { groupId: 'vault', title: 'SECRET CARD' }),
+        tone('pack-mod', 'files'), card('right', 'Right only')]
+      const wires = [feed('files', 'left'), feed('vault', 'right'), feed('pack-mod', 'secret', { role: 'modifies' })]
+      expect(headings(cards, wires, left)).toEqual([])
+    })
+
+    it('does not record a Mod tuned to another AI as something this AI received', () => {
+      const lead = { ...left, id: 'group-seat', noteId: 'files' }
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('right-tuning', 'files'), card('right', 'Right only')]
+      const { receipt } = turn(scene([...base, ...cards], [...board.connections, feed('files'), feed('right-tuning', 'right', { role: 'modifies' })]), [], [lead, right], lead)
+      expect(receipt.sourceIds).toContain('fact')
+      expect(receipt.sourceIds).not.toContain('right-tuning')
+    })
+
+    it('names a shared Card that another AI also reads', () => {
+      const cards = [card('right', 'Right only'), tone('two')]
+      const wires = [{ ...feed('common', 'right'), id: 'w-common-right' }, feed('two', 'upstream', { role: 'modifies' }),
+        { ...feed('two', 'common', { role: 'modifies' }), id: 'w-two-common' }]
+      expect(headings(cards, wires, left)).toEqual(['### two (only for how you use "upstream" and "common")'])
+    })
+
     it('names both the private and the shared Card a Mod is wired to', () => {
       const cards = [card('right', 'Right only'), tone('two')]
       const wires = [feed('two', 'upstream', { role: 'modifies' }), { ...feed('two', 'common', { role: 'modifies' }), id: 'w-two-common' }]

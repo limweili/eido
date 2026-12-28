@@ -61,6 +61,15 @@ describe('strongChainCardIds', () => {
     expect(strongIn(saved)).toEqual([])
   })
 
+  it('does not count a path into a Group whose own sources are not read', () => {
+    const cards = [card('pack', 'group'), { ...card('inside', 'note'), groupId: 'pack' }]
+    const saved = (meta?: Connection['meta']) => chain('weak', [conn('c8', 'pack', 'ask', { meta }), conn('c9', 'far', 'pack')], cards)
+    expect(strongIn(saved())).toEqual([])
+    expect(strongIn(saved({ aiParticipant: true } as never))).toEqual(['far', 'farthest'])
+    const member = chain('weak', [conn('c8', 'pack', 'ask'), conn('c9', 'far', 'inside')], cards)
+    expect(strongIn(member)).toEqual([])
+  })
+
   it('does not change how a chain is recorded', () => {
     expect(gatherContext(chain('strong'), 'ask').entries.map((entry) => entry.relation))
       .toEqual(['feeds-strong', 'feeds-weak', 'feeds-weak'])

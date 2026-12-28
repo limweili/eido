@@ -211,11 +211,14 @@ export function strongChainCardIds(
     const card = resolveCard(id)
     return card !== undefined && contractFor(card.kind).traversal.through
   }
+  const perspectives = new Set(board.connections.filter((wire) => wire.meta?.aiParticipant).map((wire) => wire.id))
   const pending = selection.entries
     .filter((entry) => entry.hop === 1 && entry.relation === 'feeds-strong')
-    .flatMap((entry) => (entry.groupMode
-      ? [entry.cardId, ...resolveMembers(entry.cardId).map((member) => member.id).filter(readable)]
-      : [entry.cardId].filter(readable)))
+    .flatMap((entry) => {
+      if (!entry.groupMode) return [entry.cardId].filter(readable)
+      if (!perspectives.has(entry.connectionId)) return []
+      return [entry.cardId, ...resolveMembers(entry.cardId).map((member) => member.id).filter(readable)]
+    })
   const visited = new Set<string>()
   while (pending.length > 0) {
     const id = pending.pop()!

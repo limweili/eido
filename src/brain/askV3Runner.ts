@@ -47,6 +47,7 @@ import {
   compileChatContext,
   compileDebateSharedContext,
   debatePrivateCardIds,
+  debateSeatBoard,
   debateSharedBoard,
   debateSpeakerPrompt,
   debateSpeakerPublicLabel,
@@ -700,8 +701,8 @@ async function executeRoom(
         if (participant.noteId && useGraph.getState().graph().cardById(participant.noteId)?.kind === 'group') {
           await ensureCompactedGroups(() => {
             const live = roster()
-            const safe = debateSharedBoard(livePromptBoard(), live.filter(p => p.id !== participant.id), id)
             const owner = live.find(p => p.id === participant.id)
+            const safe = debateSeatBoard(livePromptBoard(), live, owner ?? participant, id)
             return { ...safe, connections: safe.connections.filter(c =>
               c.from.cardId === owner?.noteId && c.to.cardId === id && 'wire:' + c.id === owner.id) }
           }, id, signal, guard, selected)

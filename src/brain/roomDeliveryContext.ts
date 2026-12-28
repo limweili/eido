@@ -3,7 +3,7 @@ import type { Card, SavedBoard } from '../graph/types'
 import { stableContentHash } from '../shared/stableHash'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import {
-  debateSharedBoard, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
+  debateSeatBoard, debateSharedBoard, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
   type MessageParts,
 } from './askV3Prompt'
 import { CARDS_HEADING, renderCardsBlock } from './cardBlock'
@@ -49,7 +49,7 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
   }
   if (note) {
     for (const upstream of privateNotes) sources.add(upstream.id)
-    const own = debateSharedBoard(board, participants.filter(p => p.id !== speaker.id), cardId)
+    const own = debateSeatBoard(board, participants, speaker, cardId)
     if (note.kind === 'group') trackMembers(own, note)
     const compact = note.kind === 'group'
       && own.connections.some(c => 'wire:' + c.id === speaker.id && c.meta?.groupMode === 'compress')

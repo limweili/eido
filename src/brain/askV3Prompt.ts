@@ -207,7 +207,7 @@ export function chatPrompt(
 }
 
 export * from './roomPrivacy'
-import { debateSharedBoard, debateSpeakerSeat } from './roomPrivacy'
+import { debateSeatBoard, debateSharedBoard, debateSpeakerSeat } from './roomPrivacy'
 
 export function compileDebateSharedContext(
   board: SavedBoard,
@@ -249,9 +249,8 @@ export function privateBriefText(
   owner: DebateParticipant,
 ): string {
   if (!('outputs' in board) || card.kind === 'note') return withLeftOut(cardTextFromBlocks(card.blocks), leftOutLine(card))
-  const others = participants.filter((p) => p.id !== owner.id)
   const wire = board.connections.find((c) => c.from.cardId === card.id && 'wire:' + c.id === owner.id)
-  const safe = debateSharedBoard(board as SavedBoard, others, wire?.to.cardId ?? '')
+  const safe = debateSeatBoard(board as SavedBoard, participants, owner, wire?.to.cardId)
   const groupMode = safe.connections.find((c) => c.id === wire?.id)?.meta?.groupMode
   return contextEntryForCard(withoutUnsettledGroupDigests(safe), { card, groupMode }).text
 }
