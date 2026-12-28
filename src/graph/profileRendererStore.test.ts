@@ -504,15 +504,7 @@ describe('installed Profile store wiring', () => {
         'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame',
       ],
     })
-    let releaseBoundaryPassed = false
-    const schedule = vi.fn<ProfileRendererPersistence['schedule']>(() => {
-      if (!releaseBoundaryPassed) {
-        const startedAt = performance.now()
-        while (performance.now() - startedAt < 60) {
-        }
-      }
-      return 1
-    })
+    const schedule = vi.fn<ProfileRendererPersistence['schedule']>(() => 1)
     configure(fakePersistence({ schedule }))
 
     const fixture = createCompleteProfileFixture()
@@ -521,11 +513,20 @@ describe('installed Profile store wiring', () => {
     const resultOutput = structuredClone(
       fixtureBoard.outputs.find((output) => output.resultCardId === resultCard.id)!,
     )
-    resultOutput.versions[0]!.text = 'x'.repeat(1_000_000)
+    const longText = 'x'.repeat(1_000_000)
+    let longTextReads = 0
+    Object.defineProperty(resultOutput.versions[0]!, 'text', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        longTextReads += 1
+        return longText
+      },
+    })
     useGraph.setState({ cards: [resultCard], outputs: [resultOutput] })
 
     const firstStart = structuredClone(useGraph.getState().cards)
-    const releaseStartedAt = performance.now()
+    longTextReads = 0
     useGraph.getState().moveCard(resultCard.id, { x: 180, y: 210 }, { recordHistory: false })
     const firstEnd = structuredClone(useGraph.getState().cards)
     useGraph.getState().recordCardStructuralChange('moveCard', firstStart, firstEnd)
@@ -538,9 +539,7 @@ describe('installed Profile store wiring', () => {
       useGraph.getState().cards,
     )
 
-    expect(performance.now() - releaseStartedAt).toBeLessThan(50)
-    releaseBoundaryPassed = true
-
+    expect(longTextReads).toBe(0)
     expect(schedule).not.toHaveBeenCalled()
 
     await vi.advanceTimersToNextFrame()
@@ -11630,16 +11629,20 @@ describe('installed Profile store wiring', () => {
     await useGraph.getState().loadIdea(boardAIdea.id)
     const commitsBeforeBurst = commitCount
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let expectedText = ''
     for (let i = 1; i <= 50; i += 1) {
       const piece = `c${i} `
       expectedText += piece
       useGraph.getState().appendVersionText(begunBg.versionId, piece, boardBIdea.id)
-      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      await vi.advanceTimersByTimeAsync(16)
     }
+    const commitsDuringBurst = commitCount - commitsBeforeBurst
     await useGraph.getState().flushBackgroundIdeaWrites(boardBIdea.id)
+    vi.useRealTimers()
 
     const burstCommits = commitCount - commitsBeforeBurst
+    expect(commitsDuringBurst).toBeGreaterThan(0)
     expect(burstCommits).toBeLessThanOrEqual(5)
     const persistedBurstVersion = currentSnapshot.boards[boardBIdea.id]!.outputs
       .flatMap((o) => o.versions)
