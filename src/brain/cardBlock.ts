@@ -7,7 +7,7 @@ export type CardSections = Pick<CompiledInstruction['sections'], 'buildOn' | 'in
 
 export const CARDS_HEADING = '## CARDS'
 
-export const cardBody = (value: string) => value.trim().replace(/<(?=\s*\/?\s*card\b)/gi, '&lt;')
+const cardBody = (value: string) => value.trim().replace(/<(?=\s*\/?\s*card\b)/gi, '&lt;')
 
 export function renderCard(
   entry: Pick<ContextEntry, 'label' | 'text'> & Partial<Pick<ContextEntry, 'assets' | 'reason' | 'compacted' | 'groupMode'>>,

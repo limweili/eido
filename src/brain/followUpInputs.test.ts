@@ -223,6 +223,37 @@ describe('explicit follow-up context snapshots', () => {
       expect(suggested(swap(before, { ...member, blocks: [{ id: 'new', text: 'New fact' }] })).sort()).toEqual(['group', 'member'])
     })
 
+    it.each<[string, Connection, Partial<Connection>]>([
+      ['a Strong Group and Avoid', connection('group'), { polarity: 'pushesAgainst' }],
+      ['a Strong Group and Light', connection('group'), { strength: 'weak' }],
+      ['an Avoid Group and Strong', avoid, {}],
+    ])('are suggested after they get their own Connection: %s', (_name, link, own) => {
+      const before = frozenBoard([group, member], [link])
+      const live = { ...before, connections: [link, connection('member', 'ask', own)] }
+      expect(suggested(live)).toEqual(['member'])
+      expect(materializeFollowUpInput(live, 'version', 'member')).toMatchObject({ ok: true })
+    })
+
+    it.each([['shortened', 'compactedCardIds', 'summarized'], ['left out', 'droppedCardIds', 'available']] as const)(
+      'can be added in full when their Group was %s', (_name, list, expected) => {
+        const before = frozenBoard([group, member], [connection('group')])
+        const run = { ...before.runs[0], contextBudget: { compactedCardIds: [], droppedCardIds: [], [list]: ['group'] } as unknown as RunRecord['contextBudget'] }
+        expect(state({ ...before, runs: [run] }, 'member')?.state).toBe(expected)
+      })
+
+    it('do not count a Mod as shortened with its Group', () => {
+      const before = frozenBoard([group, member, tone], [connection('group')])
+      const run = { ...before.runs[0], contextBudget: { compactedCardIds: ['group'], droppedCardIds: [] } as unknown as RunRecord['contextBudget'] }
+      const live = swap({ ...before, runs: [run] }, { ...tone, modV2: createSeedMod('slider') })
+      expect(state(live, 'tone')?.state).toBe('changed')
+    })
+
+    it('are changed when an old answer kept no record of what it used', () => {
+      const before = frozenBoard([group, member], [connection('group')])
+      const old = { ...before, outputs: before.outputs.map((output) => ({ ...output, versions: output.versions.map(({ sourceContext: _sources, ...version }) => version) })) }
+      expect(state(swap(old, { ...member, blocks: [{ id: 'new', text: 'New fact' }] }), 'member')?.state).toBe('changed')
+    })
+
     it('take the strength of their Group when a person adds one', () => {
       const board = frozenBoard([group, member], [connection('group', 'ask', { strength: 'weak' })])
       expect(state(board, 'member')?.role).toBe('light')

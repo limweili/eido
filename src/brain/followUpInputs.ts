@@ -7,7 +7,7 @@ import { FOLLOW_UP_INPUT_LIMITS } from '../shared/followUpInputLimits'
 import { noteLinkPreviews } from '../shared/linkPreview'
 import { stableContentHash } from '../shared/stableHash'
 import { snapshotModValues } from '../mods/snapshot'
-import { cardBody, renderCard } from './cardBlock'
+import { renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
 import { groupContentMembers, groupMemberCompressionText, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
 import { membersOf } from '../graph/graphHelpers'
@@ -183,12 +183,16 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const prior = context.previous.get(card.id)
   const originallySelected = context.run.askAiCardId === card.id
     || context.run.modIds.includes(card.id) || (role !== 'mod' && context.run.usedCardIds.includes(card.id))
-  const originallyDropped = context.run.contextBudget?.droppedCardIds.includes(card.id) === true
-  const originallySummarized = context.run.contextBudget?.compactedCardIds.includes(card.id) === true
+  const groupId = role !== 'mod' && !context.connections.has(card.id) ? card.groupId : undefined
+  const wasSentAs = (cardIds: readonly string[] | undefined) =>
+    cardIds !== undefined && (cardIds.includes(card.id) || (groupId !== undefined && cardIds.includes(groupId)))
+  const originallyDropped = wasSentAs(context.run.contextBudget?.droppedCardIds)
+  const originallySummarized = wasSentAs(context.run.contextBudget?.compactedCardIds)
   const sawOriginal = originallySelected && !originallyDropped
   const originalMatches = sawOriginal && (original ? original.hash === sourceHash : assets.length === 0)
   const originalFull = originalMatches && links.length === 0
-    && originalContains(context, card, entry, body, role)
+    && ((groupId !== undefined && original !== undefined && !originallySummarized)
+      || originalContains(context, card, entry, body, role))
   const onlyMods = groupMods !== '' && !groupContentMembers(context.graph.membersOf(card.id)).length
   const needsSummary = groupMode === 'compress' && !isGroupDigestCurrent(context.board, card)
     && groupContentMembers(context.graph.membersOf(card.id)).length > 0
@@ -287,8 +291,6 @@ function originalContains({ run, board, graph }: InputContext, card: Card, entry
   const strength = role === 'direct' ? 'strong' : role
   const legacy = legacySection(sent, role)
   if (sent.includes(renderCard(entry, strength)) || legacy.includes(legacyBullet(entry, role))) return true
-  const inGroupText = card.groupId ? cardBody(groupMemberCompressionText(board, card)) : ''
-  if (inGroupText && sent.includes(inGroupText)) return true
   const members = entry.groupMode === 'full' ? graph.membersOf(card.id) : []
   const content = groupContentMembers(members)
   return content.length > 0 && content.length < members.length && legacy !== ''
