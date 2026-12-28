@@ -402,6 +402,7 @@ export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, 
     if (!isTopmost || narrow) return
     const outside = (event: MouseEvent) => {
       if (!(event.target instanceof Element) || surfaceRef.current?.contains(event.target)
+        || event.target.contains(surfaceRef.current)
         || event.target.closest('#eido-overlay-root, a[download]')
         || (!thread && event.target.closest('.cli-work, .ask-composer, a[href^="#ai-file="]'))
         || event.target.closest('.cli-skill-menu, .e-picker__listbox')) return

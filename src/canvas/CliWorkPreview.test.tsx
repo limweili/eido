@@ -36,6 +36,14 @@ async function openPreview(path: string, document: object | null, openFile = vi.
   return openFile
 }
 
+it('stays open when a text drag ends outside it, and closes on a click outside', async () => {
+  await openPreview('notes.txt', { kind: 'text', name: 'notes.txt', content: 'words to select' })
+  fireEvent.click(document.body)
+  expect(screen.getByRole('button', { name: 'Close preview' })).toBeInTheDocument()
+  fireEvent.click(document.body.appendChild(document.createElement('main')))
+  expect(screen.queryByRole('button', { name: 'Close preview' })).toBeNull()
+})
+
 describe('opening a previewed file outside Eido', () => {
   it('offers a page to the browser and its folder, and says when neither worked', async () => {
     const openFile = await openPreview('report.html', { kind: 'html', name: 'report.html', content: '<h1>Report</h1>' })
