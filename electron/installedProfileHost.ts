@@ -1,4 +1,4 @@
-import type { ProfileGuiSaveIdentity } from '../src/persistence/profileGuiSaveScheduler'
+import type { CreateProfileSaveIdentity } from './profileSaveIdentity'
 import type { ProfileServiceResult } from '../src/persistence/profileServiceContract'
 import type {
   ProfileGatewaySessionService,
@@ -61,7 +61,7 @@ export type InstalledProfileHostOptions = Readonly<{
   initialize: ProfileUtilityActiveInitializePayload
   trustedActorId: string
   createRequestId: () => string
-  createIdentity: (notBefore?: string) => ProfileGuiSaveIdentity
+  createIdentity: CreateProfileSaveIdentity
   createHydrationEpoch: () => string
   acquireRendererAgentMutationBarrier?: () => Promise<InstalledProfileAgentMutationBarrier>
   onRendererAgentMutationBarrierFailure?: (error: Error) => void

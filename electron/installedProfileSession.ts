@@ -1,5 +1,5 @@
 import path from 'node:path'
-import type { ProfileGuiSaveIdentity } from '../src/persistence/profileGuiSaveScheduler'
+import type { CreateProfileSaveIdentity } from './profileSaveIdentity'
 import type {
   ProfileBridgeIdeaClosureExportRequest,
   ProfileBridgeImportIdeaClosureRequest,
@@ -28,7 +28,7 @@ export const EIDO_PROFILE_PORTABLE_TEMP_RELATIVE_PATH = path.join(
 
 export type InstalledProfileActiveSessionOptions = Readonly<{
   trustedActorId: string
-  createIdentity: (notBefore?: string) => ProfileGuiSaveIdentity
+  createIdentity: CreateProfileSaveIdentity
   createHydrationEpoch: () => string
   acquireRendererAgentMutationBarrier?: () => Promise<InstalledProfileAgentMutationBarrier>
   onRendererAgentMutationBarrierFailure?: (error: Error) => void

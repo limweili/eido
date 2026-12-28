@@ -292,6 +292,64 @@ describe('installed Profile router', () => {
     expect(generationOf(afterCreateFlush)).toBeGreaterThanOrEqual(generationOf(newIdeaSave))
   })
 
+  it('limits the time of a save only by the new Boards that it holds', async () => {
+    const limits: unknown[] = []
+    const router = await createInstalledProfileRouter({
+      client: fakeClient(async (operation, payload) => {
+        switch (operation) {
+          case 'hydrate':
+            return ok(profileSnapshot(8 + limits.length))
+          case 'confirm-revision':
+            return ok({ revision: 8 + limits.length, durable: true, dirty: false })
+          case 'authorize-ordinary-idea-create': {
+            const day = payload.ideaId === 'idea-unused' ? 19 : 18
+            return ok({
+              authorizationId: `authorization-${payload.ideaId as string}`,
+              profileId: 'profile-default',
+              baseRevision: 8,
+              ideaId: payload.ideaId as string,
+              boardId: `board:${payload.ideaId as string}`,
+              createdAt: `2026-07-${day}T00:00:00.000Z`,
+              expiresAt: `2026-07-${day}T00:05:00.000Z`,
+            })
+          }
+          default:
+            return ok({
+              revision: 8 + limits.length,
+              generation: payload.generation as number,
+              authorizationIds: (payload.context as {
+                ordinaryNewIdeas: readonly { authorizationId: string }[]
+              }).ordinaryNewIdeas.map(({ authorizationId }) => authorizationId),
+            })
+        }
+      }, readyAt(8)),
+      trustedActorId: 'desktop-owner',
+      createHydrationEpoch: createSequentialHydrationEpoch(),
+      createIdentity: (limit) => {
+        limits.push(limit)
+        return {
+          clientTxnId: `gui-client-${limits.length}`,
+          idempotencyKey: `gui-idempotency-${limits.length}`,
+          committedAt: `2026-07-18T00:0${limits.length}:30.000Z`,
+        }
+      },
+    })
+    const create = (ideaId: string) => router.route(bridgeRequest('create-ordinary-idea', { ideaId }, `create-${ideaId}`))
+    const commit = (ideaId: string) => router.route(bridgeRequest(
+      'commit-gui-projection', { projection: projectionAt(ideaId, [ideaSummary(ideaId)]) }, `commit-${ideaId}-${limits.length}`,
+    ))
+
+    await create('idea-unused')
+    await create('idea-new')
+    expect(await commit('idea-new')).toMatchObject({ ok: true })
+    expect(await commit('idea-new')).toMatchObject({ ok: true })
+
+    expect(limits).toEqual([
+      { notBefore: '2026-07-18T00:00:00.000Z', before: '2026-07-18T00:05:00.000Z' },
+      { notBefore: '', before: undefined },
+    ])
+  })
+
   it('serializes concurrent renderer commits through exact per-generation confirmation', async () => {
     const calls: string[] = []
     const firstCommit = deferred<ProfileServiceResult<unknown>>()

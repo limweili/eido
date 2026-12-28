@@ -5,9 +5,9 @@ import type {
 import {
   createProfileGuiSaveScheduler,
   type ProfileGuiSaveFlushResult,
-  type ProfileGuiSaveIdentity,
   type ProfileGuiSaveScheduler,
 } from '../src/persistence/profileGuiSaveScheduler'
+import type { CreateProfileSaveIdentity } from './profileSaveIdentity'
 import {
   INSTALLED_PROFILE_AGENT_COMMAND_CAPABILITY,
   INSTALLED_PROFILE_AGENT_COMMAND_NAMES,
@@ -46,7 +46,7 @@ import type { InstalledProfileAgentMutationBarrier } from './profileRendererAgen
 export type InstalledProfileRouterOptions = Readonly<{
   client: ProfileUtilityClient
   trustedActorId: string
-  createIdentity: (notBefore?: string) => ProfileGuiSaveIdentity
+  createIdentity: CreateProfileSaveIdentity
   createHydrationEpoch: () => string
   acquireRendererAgentMutationBarrier?: () => Promise<InstalledProfileAgentMutationBarrier>
   onRendererAgentMutationBarrierFailure?: (error: Error) => void
@@ -181,7 +181,10 @@ export async function createInstalledProfileRouter(
     return createProfileGuiSaveScheduler({
       initialRevision,
       initialGeneration: scheduler?.inspect().latestGeneration ?? 0,
-      createIdentity: () => options.createIdentity(latestTemplateAt),
+      createIdentity: ({ ordinaryNewIdeas }) => options.createIdentity({
+        notBefore: [latestTemplateAt, ...ordinaryNewIdeas.map(({ createdAt }) => createdAt)].sort().at(-1),
+        before: ordinaryNewIdeas.map(({ expiresAt }) => expiresAt).sort().at(0),
+      }),
       async submit(request) {
         const result = await options.client.request(
           'commit-gui-projection',

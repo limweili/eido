@@ -35,4 +35,16 @@ describe('installed Profile save identity', () => {
     expect(new Set(saves.flatMap((save) => [save.clientTxnId, save.idempotencyKey])).size).toBe(6)
     expect(saves.every(Object.isFrozen)).toBe(true)
   })
+
+  it('keeps the time of a save inside its limits and goes back to the wall clock after it', () => {
+    const at = (ms: number) => new Date(1_750_000_000_000 + ms).toISOString()
+    const limits = { notBefore: at(0), before: at(300_000) }
+    const saveAt = (ms: number) => createMonotonicProfileSaveIdentityFactory(() => 1_750_000_000_000 + ms)
+
+    expect(saveAt(-3_600_000)(limits).committedAt).toBe(at(0))
+    expect(saveAt(60_000)(limits).committedAt).toBe(at(60_000))
+    const late = saveAt(3_600_000)
+    expect(late(limits).committedAt).toBe(at(299_999))
+    expect(late().committedAt).toBe(at(3_600_000))
+  })
 })
