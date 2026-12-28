@@ -152,7 +152,7 @@ describe('the shared Count mode change', () => {
     expect(setCountMode(mod, 'ratio')).toBe(true)
     expect(mod.state).toMatchObject({ mode: 'ratio', steps: 4 })
     expect(mod.state.items.map(({ n }) => n)).toEqual([1, 0])
-    expect(sentence(mod)).toBe('WORKED EXAMPLES: 1 of 4.')
+    expect(sentence(mod)).toBe('WORKED EXAMPLES: 1 out of 4.')
 
     expect(setCountMode(mod, 'number')).toBe(true)
     expect(mod.state).toMatchObject({ mode: 'number', steps: 4 })
@@ -200,10 +200,10 @@ describe('the shared Count mode change', () => {
     ratio.state.mode = 'ratio'
     ratio.state.items[0].n = 3
     setCountScale(ratio, 10)
-    expect(sentence(ratio)).toBe('WORKED EXAMPLES: 3 of 10.')
+    expect(sentence(ratio)).toBe('WORKED EXAMPLES: 3 out of 10.')
     setCountScale(ratio, 2)
     expect(ratio.state.items.map(({ n }) => n)).toEqual([2, 1])
-    expect(sentence(ratio)).toBe('WORKED EXAMPLES: 2 of 2.')
+    expect(sentence(ratio)).toBe('WORKED EXAMPLES: 2 out of 2.')
 
     const number = countSeed()
     setCountScale(number, 9)

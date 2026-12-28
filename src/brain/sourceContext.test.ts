@@ -515,12 +515,15 @@ describe('source change status in generated versions', () => {
     const before = board([group, member, tone('One')])
     const after = board([group, member, tone('Two')])
     const summary = createSourceContextSnapshot(before, [{ cardId: group.id }], { groupContentOnly: true })
-    expect(sourceChangeStatus(after, versionWith(summary))).toBeNull()
-    expect(sourceChangeStatus(board([group, { ...member, blocks: [{ id: 'b', text: 'B' }] }, tone('One')]), versionWith(summary))?.changes[0].cardId).toBe(group.id)
-    for (const groupMode of ['full', 'compress'] as const) {
+    const digest = { ...versionWith(summary), digestKey: 'digest:one' }
+    expect(sourceChangeStatus(after, digest)).toBeNull()
+    expect(sourceChangeStatus(board([group, { ...member, blocks: [{ id: 'b', text: 'B' }] }, tone('One')]), digest)?.changes[0].cardId).toBe(group.id)
+    for (const groupMode of ['full', 'compress', undefined] as const) {
       const answer = createSourceContextSnapshot(before, [{ cardId: group.id, groupMode }])
       expect(sourceChangeStatus(before, versionWith(answer)), groupMode).toBeNull()
       expect(sourceChangeStatus(after, versionWith(answer))?.changes[0].cardId, groupMode).toBe(group.id)
+      const withoutMod = createSourceContextSnapshot(board([group, member]), [{ cardId: group.id, groupMode }])
+      expect(sourceChangeStatus(before, versionWith(withoutMod))?.changes[0].cardId, `${groupMode} added`).toBe(group.id)
     }
   })
 

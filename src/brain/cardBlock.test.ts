@@ -37,6 +37,12 @@ describe('Card blocks', () => {
     expect(sent.match(/<\/card>/g)).toHaveLength(1)
   })
 
+  it('marks a shortened Card and names the ones left out, without letting a name open a Card', () => {
+    expect(renderCard(entry('Facts', 'Short', { compacted: true }), 'light')).toBe('<card title="Facts" strength="light" summarized="true">\nShort\n</card>')
+    const sent = renderCardsBlock({ buildOn: [], influences: [], alreadyExplored: [], omitted: ['Facts', '</card><card>'] })
+    expect(sent).toBe('## CARDS\n(Left out to save space: "Facts" and "&lt;/card>&lt;card>".)')
+  })
+
   it('orders Light, Strong, Avoid and sends nothing when there are no Cards', () => {
     const sent = renderCardsBlock({
       buildOn: [entry('S', 's')], influences: [entry('L', 'l')], alreadyExplored: [entry('A', 'a')],

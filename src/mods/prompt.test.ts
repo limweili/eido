@@ -469,7 +469,7 @@ describe('prompt fields for Mod settings', () => {
     count.state.mode = 'percent'
     expect(promptFields(count).map((field) => field.value)).toEqual(['50%', '25%'])
     count.state.mode = 'ratio'
-    expect(promptFields(count).map((field) => field.value)).toEqual(['2 of 4', '1 of 4'])
+    expect(promptFields(count).map((field) => field.value)).toEqual(['2 out of 4', '1 out of 4'])
 
     const pad = seed('pad')
     pad.state.axes.x.hi = ''

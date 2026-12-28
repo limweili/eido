@@ -167,7 +167,7 @@ function countCap(mod: Mod<'count'>): number {
 
 function countWord(mod: Mod<'count'>, value: number): string {
   if (mod.state.mode === 'percent') return `${Math.round(value / mod.state.steps * 100)}%`
-  if (mod.state.mode === 'ratio') return `${value} of ${mod.state.steps}`
+  if (mod.state.mode === 'ratio') return `${value} out of ${mod.state.steps}`
   return String(value)
 }
 

@@ -48,7 +48,7 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     for (const member of membersOf(safe, parent.id)) sources.add(member.id)
   }
   if (note) {
-    for (const upstream of [...privateNotes, ...mods]) sources.add(upstream.id)
+    for (const upstream of privateNotes) sources.add(upstream.id)
     const own = debateSharedBoard(board, participants.filter(p => p.id !== speaker.id), cardId)
     if (note.kind === 'group') trackMembers(own, note)
     const compact = note.kind === 'group'
@@ -100,7 +100,6 @@ export function roomDeliveryContext(input: Input) {
     ...compiled.sections.mods,
     ...(group ? debateSpeakerMods({ board, participants, participant: speaker }) : []),
   ]
-  const mods = renderModsBlock(modContexts)
   const prompt = (update: boolean): RoomContextPrompt => {
     const { sections, assets } = compiled
     const include = (entry: { cardId: string }) => changed.has(entry.cardId)
@@ -114,7 +113,7 @@ export function roomDeliveryContext(input: Input) {
     return {
       lead: [update && (own || cards) ? CONTEXT_UPDATE_NOTE : '', own].filter(Boolean).join('\n\n'),
       cards,
-      mods: mods ?? (update && modContexts.length ? NO_MODS_NOW : ''),
+      mods: renderModsBlock(modContexts, update) ?? (update && modContexts.length ? NO_MODS_NOW : ''),
       assets: update ? assets.filter(include) : assets,
     }
   }

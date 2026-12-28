@@ -48,7 +48,7 @@ export const CHAT_TRANSCRIPT_HEADING = '## CONVERSATION'
 
 export const SHARED_CARDS_HEADING = '## CARDS (shared with everyone in this chat)'
 
-export const DEBATE_TURN_DIRECTIVE = 'Give your response, engaging directly with the points above.'
+export const DEBATE_TURN_DIRECTIVE = 'Give your response, engaging directly with the points in the conversation.'
 
 export type AskPrompt = Readonly<{
   instruction: string
@@ -278,13 +278,11 @@ export function debateSpeakerBrief({ participant, participants, board, addressed
 }
 
 export function debateSpeakerMods({ participant, participants, board }: SpeakerBrief): ModContext[] {
-  const { note, privateNotes, mods } = debateSpeakerSeat(participant, board, participants)
+  const { note, mods, readableIds } = debateSpeakerSeat(participant, board, participants)
   if (!note || !mods.length) return []
-  const labels = new Map(board.cards
-    .filter((card) => card.groupId && privateNotes.some((source) => source.id === card.groupId))
-    .map((card) => [card.id, cardLabel(card)] as const))
-  for (const source of privateNotes) labels.set(source.id, cardLabel(source))
-  const wholeIds = new Set([note.id, ...board.cards.filter((card) => card.groupId === note.id).map((card) => card.id)])
+  const readable = board.cards.filter((card) => readableIds.has(card.id))
+  const labels = new Map(readable.map((card) => [card.id, cardLabel(card)] as const))
+  const wholeIds = new Set([note.id, ...readable.filter((card) => card.groupId === note.id).map((card) => card.id)])
   return mods.flatMap((mod) => {
     if (!isV2ModCard(mod)) return []
     const scope = modScope(board, mod, wholeIds, labels)

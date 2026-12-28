@@ -67,6 +67,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('starts native sessions under the Mods-first rules, so an older session is not resumed', async () => {
+  await runInlineAnswer('ask', 'Draft a story.', model)
+  expect(JSON.parse(request(0).conversation!.context!)[0]).toBe('eido-mods-first-v1')
+})
+
 describe('live messages to a native Ask turn', () => {
   async function open() {
     let finish!: (value: Awaited<ReturnType<InstalledAiHarnessBridge['run']>>) => void

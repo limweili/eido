@@ -56,6 +56,11 @@ describe('strongChainCardIds', () => {
     expect(strongIn(saved)).toEqual(['far', 'farthest'])
   })
 
+  it('does not count a path through an answer, whose own sources are not read', () => {
+    const saved = chain('weak', [conn('c6', 'answer', 'ask'), conn('c7', 'far', 'answer')], [card('answer', 'result')])
+    expect(strongIn(saved)).toEqual([])
+  })
+
   it('does not change how a chain is recorded', () => {
     expect(gatherContext(chain('strong'), 'ask').entries.map((entry) => entry.relation))
       .toEqual(['feeds-strong', 'feeds-weak', 'feeds-weak'])

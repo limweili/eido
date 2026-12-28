@@ -113,7 +113,7 @@ export function sourceChangeStatus(
       })
       continue
     }
-    if (current.hash !== previous.hash && !(previous.kind === 'group' && previous.groupMode === undefined
+    if (current.hash !== previous.hash && !(previous.kind === 'group' && version.digestKey !== undefined
       && fingerprintSource(board, previous, ownerCardId, true)?.hash === previous.hash)) {
       changes.push({
         cardId: previous.cardId,

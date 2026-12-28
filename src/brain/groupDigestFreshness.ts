@@ -206,7 +206,6 @@ export function groupDigestCompatibleCacheKeys(
   return {
     *[Symbol.iterator]() {
       yield groupDigestCacheKey(board, group, members, model)
-      if (members.some((member) => member.kind === 'mod')) return
       const systemPrompt = boardAiSettingsOf(board)?.systemPrompt ?? ''
       for (const wording of LEGACY_DIGEST_WORDINGS) {
         for (const prompt of legacyCompressionPrompts(group)) {

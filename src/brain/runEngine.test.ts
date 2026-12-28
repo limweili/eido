@@ -6,6 +6,7 @@ import { PROFILE_REVIEW_MODEL } from '../shared/profileReviewPolicy'
 import { planAiExecution, planAskRun, planChainRun } from './executionPlan'
 import { researchJobOf } from './researchJobMeta'
 import { createSeedMod } from '../mods/seeds'
+import { sourceChangeStatus } from './sourceContext'
 import { snapshotModValues } from '../mods/snapshot'
 import {
   cancelAiRun,
@@ -270,6 +271,16 @@ describe('Group summaries and Mods', () => {
     expect(calls[1]!.text).toContain('### SWITCHES (only for how you use "Research")')
     const digest = useGraph.getState().runs.find((run) => run.kind === 'groupDigest')!
     expect(digest.usedCardIds).toEqual(['note'])
+
+    const retuned = createSeedMod('switch', { title: 'Retuned' })
+    useGraph.setState({ cards: useGraph.getState().cards.map((item) => item.id === 'tone' ? { ...item, modV2: retuned } : item) })
+    const board = useGraph.getState().snapshot()
+    const version = board.outputs.find((output) => output.resultCardId === 'group')!.versions[0]!
+    expect(sourceChangeStatus(board, version)).toBeNull()
+    calls.length = 0
+    await runCard('ask', { stream })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.text).toContain('### Retuned (only for how you use "Research")')
   })
 
   it('makes no summary call for a Group that holds only Mods', async () => {

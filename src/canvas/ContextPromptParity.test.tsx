@@ -518,6 +518,8 @@ describe('Answer parity', () => {
   })
 })
 
+const RESUMED_SWITCH_MODS = SWITCH_MODS.replace('## MODS', '## MODS\nThese replace all earlier Mods.')
+
 describe('Native Ask parity', () => {
   it('previews the first prompt, the automatic updates and a plain continuation', async () => {
     const initial = ask({}, '', { model: 'default' })
@@ -527,7 +529,7 @@ describe('Native Ask parity', () => {
     await runInlineAnswer('ask', 'Launch?', 'default')
     expect(captured[0]?.instruction).toBe(start.text)
     const followUp = await previewPrompt('Make it shorter')
-    expect(followUp.text).toBe(`${SWITCH_MODS}\n\n## TASK\nMake it shorter`)
+    expect(followUp.text).toBe(`${RESUMED_SWITCH_MODS}\n\n## TASK\nMake it shorter`)
     await runInlineChat('ask', 'Make it shorter', 'default')
     expect(captured[1]?.instruction).toBe(followUp.text)
     expect(captured[1]?.assetNames).toEqual([])
@@ -540,7 +542,7 @@ describe('Native Ask parity', () => {
     expect(captured).toHaveLength(2)
     await runInlineChat('ask', 'Try again', 'default')
     expect(captured[2]?.instruction).toBe(updated.text)
-    expect((await previewPrompt('Continue')).text).toBe(`${SWITCH_MODS}\n\n## TASK\nContinue`)
+    expect((await previewPrompt('Continue')).text).toBe(`${RESUMED_SWITCH_MODS}\n\n## TASK\nContinue`)
     expectNoNetwork()
   })
 })
@@ -849,14 +851,14 @@ describe('Native group parity', () => {
     expect(captured[0]!.sent).toBe(first.text)
 
     const resumed = await previewPrompt('@Codex Shorter')
-    expect(resumed.text).toBe(`${SWITCH_MODS}\n\n## TASK\nAddressed to you now\nUser: @Codex Shorter`)
+    expect(resumed.text).toBe(`${RESUMED_SWITCH_MODS}\n\n## TASK\nAddressed to you now\nUser: @Codex Shorter`)
     await send('@Codex Shorter')
     expect(captured[1]!.instruction).toBe(resumed.text)
 
     await send('@Claude Your view?')
     const between = await previewPrompt('@Codex Do you agree?')
     expect(between.text).toBe('## CONVERSATION\nUser: @Claude Your view?\n\n@Claude: Synthetic reply 3.\n\n'
-      + `${SWITCH_MODS}\n\n## TASK\nAddressed to you now\nUser: @Codex Do you agree?`)
+      + `${RESUMED_SWITCH_MODS}\n\n## TASK\nAddressed to you now\nUser: @Codex Do you agree?`)
     await send('@Codex Do you agree?')
     expect(captured[3]!.instruction).toBe(between.text)
 

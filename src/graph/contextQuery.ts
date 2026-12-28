@@ -215,7 +215,7 @@ export function strongChainCardIds(
     .filter((entry) => entry.hop === 1 && entry.relation === 'feeds-strong')
     .flatMap((entry) => (entry.groupMode
       ? [entry.cardId, ...resolveMembers(entry.cardId).map((member) => member.id).filter(readable)]
-      : [entry.cardId]))
+      : [entry.cardId].filter(readable)))
   const visited = new Set<string>()
   while (pending.length > 0) {
     const id = pending.pop()!

@@ -1495,7 +1495,7 @@ describe('Mod settings: Count', () => {
     await user.click(within(root).getByRole('radio', { name: 'Ratio' }))
     await flush()
     expect(last(commits).mod.state.items.map(({ n }) => n)).toEqual([1, 0])
-    expect(pills(prose(root, 'Worked examples prompt'))).toEqual(['1 of 4'])
+    expect(pills(prose(root, 'Worked examples prompt'))).toEqual(['1 out of 4'])
     await user.click(within(root).getByRole('button', { name: 'AI guide' }))
     expect(within(root).getByRole('textbox', { name: 'AI guide' })).toHaveValue(defaultTreatment(last(commits).mod))
   })

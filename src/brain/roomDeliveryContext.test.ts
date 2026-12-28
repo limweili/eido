@@ -82,8 +82,7 @@ describe('Context delivered to a native AI', () => {
     const next = turn(board, [answer(first.receipt)])
     expect(next.reset).toBe(false)
     expect(next.changedIds).toEqual([])
-    expect(next.delta).toEqual({ lead: '', cards: '', mods: first.current.mods, assets: [] })
-    expect(next.delta.mods).toContain('## MODS')
+    expect(next.delta).toEqual({ lead: '', cards: '', mods: first.current.mods!.replace('## MODS', '## MODS\nThese replace all earlier Mods.'), assets: [] })
     expect(next.current).toEqual(first.current)
   })
 
@@ -92,13 +91,47 @@ describe('Context delivered to a native AI', () => {
     const board = scene([card('strong', 'Alpha'), tone])
     const first = turn(board)
     const history = [answer(first.receipt)]
-    expect(text(turn(board, history).delta)).toBe(first.current.mods)
+    expect(text(turn(board, history).delta)).toBe(first.current.mods!.replace('## MODS', '## MODS\nThese replace all earlier Mods.'))
     expect(first.current.mods).toContain('- CITE SOURCES.')
 
     const muted = { ...tone.modV2!, state: { items: (tone.modV2!.state as { items: { on: boolean }[] }).items.map(item => ({ ...item, on: false })) } }
     const off = scene([card('strong', 'Alpha'), { ...tone, modV2: muted as never }])
     expect(text(turn(off, history).delta)).toBe('## MODS\nNone are set now. Earlier Mods no longer apply.')
     expect(turn(off).current.mods).toBe('')
+  })
+
+  it('says the Mods it sends replace the earlier ones, so a Mod that went quiet stops applying', () => {
+    const tone = (id: string, on: boolean) => {
+      const seed = createSeedMod('switch')
+      const items = (seed.state as { items: { on: boolean }[] }).items.map(item => ({ ...item, on }))
+      return card(id, '', { kind: 'mod', modV2: { ...seed, title: id, state: { items } } as never })
+    }
+    const first = turn(scene([tone('VOICE', true), tone('RULES', true)]))
+    const next = turn(scene([tone('VOICE', false), tone('RULES', true)]), [answer(first.receipt)])
+    expect(next.reset).toBe(false)
+    expect(next.delta.mods).toMatch(/^## MODS\nThese replace all earlier Mods\.\n\n### RULES\n/)
+    expect(next.delta.mods).not.toContain('VOICE')
+    expect(next.current.mods).not.toContain('These replace')
+  })
+
+  it('names Cards left out for space only in a message that carries Cards', () => {
+    const board = scene([card('long', 'Source '.repeat(300)), card('short', 'Kept')],
+      [feed('long', 'ask', { strength: 'weak' }), feed('short')])
+    const compiled = gatherConnectedThought(board, 'ask', { budgetTokens: 60, mode: 'never', summaries: new Map() })
+    expect(compiled.sections.omitted).toEqual(['long'])
+    const input = { board, cardId: 'ask', speaker: primary, participants: [primary], compiled }
+    const first = roomDeliveryContext({ ...input, history: [answer(turn(scene([])).receipt)] })
+    expect(first.delta.cards).toContain('(Left out to save space: "long".)')
+    expect(roomDeliveryContext({ ...input, history: [answer(first.receipt)] }).delta.cards).toBe('')
+  })
+
+  it('does not list a Compacted Group that holds only Mods as a Card', () => {
+    const board = scene([card('pack', '', { kind: 'group' }), card('tone', '', { kind: 'mod', groupId: 'pack', modV2: createSeedMod('switch') })],
+      [feed('pack', 'ask', { meta: { groupMode: 'compress' } })])
+    const first = turn(board)
+    expect(first.changedIds).toEqual(['tone'])
+    expect(first.current.cards).toBe('')
+    expect(first.current.mods).toContain('CITE SOURCES')
   })
 
   it('delivers new and edited material once, drops removals, and includes reconnected material', () => {
@@ -230,11 +263,12 @@ describe('Native room privacy', () => {
 
   it('ties a Mod to the private supporting Card it sits on, not to the whole answer', () => {
     const tone = (id: string) => ({ ...card(id, '', { kind: 'mod' as const, modV2: { ...createSeedMod('switch'), title: id } }) })
-    const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), tone('own-mod'), tone('detail-mod')], [
+    const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), tone('own-mod'), tone('detail-mod'), tone('both-mod')], [
       ...board.connections, feed('own-mod', 'left', { role: 'modifies' }), feed('detail-mod', 'upstream', { role: 'modifies' }),
+      feed('both-mod', 'left', { role: 'modifies' }), { ...feed('both-mod', 'upstream', { role: 'modifies' }), id: 'w-both-upstream' },
     ])
     const { mods } = turn(tuned, [], seats, left).current
-    expect(mods?.match(/^### .*$/gm)).toEqual(['### own-mod', '### detail-mod (only for how you use "upstream")'])
+    expect(mods?.match(/^### .*$/gm)).toEqual(['### own-mod', '### detail-mod (only for how you use "upstream")', '### both-mod'])
   })
 
   it('keeps a Mod inside a private Group with its owner, and frees it when that Group is the perspective', () => {
@@ -249,6 +283,67 @@ describe('Native room privacy', () => {
     expect(own.mods?.match(/^### .*$/gm)).toEqual(['### crew-mod', '### notes-mod (only for how you use "notes")'])
     expect(own.lead).not.toContain('crew-mod')
     expect(text(turn(tuned, [], people, right).current)).not.toMatch(/crew-mod|notes-mod|Crew/)
+  })
+
+  describe('a Mod or Card that belongs to someone else', () => {
+    const tone = (id: string, groupId?: string) => ({ ...card(id, '', { kind: 'mod' as const, ...(groupId ? { groupId } : {}), modV2: { ...createSeedMod('switch'), title: id } }) })
+    const files = card('files', '', { kind: 'group' })
+    const base = board.cards.filter(c => c.id !== 'ask' && c.id !== 'right')
+    const headings = (cards: Card[], wires: Connection[], speaker: DebateParticipant) =>
+      turn(scene([...base, ...cards], [...board.connections, ...wires]), [], seats, speaker).current.mods?.match(/^### .*$/gm) ?? []
+    const rightIn = card('right', 'Right only', { groupId: 'files', title: 'SECRET PERSONA' })
+
+    it('keeps a Mod tuned to another AI away from an AI that reads its Group', () => {
+      const cards = [files, rightIn, tone('right-tuning', 'files')]
+      const wires = [feed('files', 'left'), feed('right-tuning', 'right', { role: 'modifies' })]
+      expect(headings(cards, wires, left)).toEqual([])
+      expect(headings(cards, wires, right)).toEqual(['### right-tuning'])
+    })
+
+    it('never names another AI\'s private Cards in a Mod', () => {
+      const evidence = card('evidence', 'Private proof', { groupId: 'files', title: 'SECRET EVIDENCE' })
+      const wires = [feed('files', 'left'), feed('evidence', 'right'), feed('split', 'right', { role: 'modifies' }),
+        { ...feed('split', 'open', { role: 'modifies' }), id: 'w-split-open' }, { ...feed('split', 'evidence', { role: 'modifies' }), id: 'w-split-evidence' }]
+      const cards = [files, rightIn, evidence, card('open', 'Open', { groupId: 'files' }), tone('split')]
+      expect(headings(cards, wires, left)).toEqual(['### split (only for how you use "open")'])
+      expect(text(turn(scene([...base, ...cards], [...board.connections, ...wires]), [], seats, left).current)).not.toContain('SECRET')
+    })
+
+    it('shares a Mod in a shared Compacted Group with everyone, and leaves the Group Compacted', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('pack-mod', 'files'), card('right', 'Right only')]
+      const wires = [{ ...feed('files', 'ask', { meta: { groupMode: 'compress' } }), id: 'w-files-ask' }, feed('files', 'left')]
+      for (const speaker of seats) expect(headings(cards, wires, speaker)).toEqual(['### pack-mod (only for how you use "files")'])
+      const shared = compileDebateSharedContext(scene([...base, ...cards], [...board.connections, ...wires]), 'ask', seats, budget)
+      expect(shared.preview.context.find(entry => entry.cardId === 'files')?.groupMode).toBe('compress')
+    })
+
+    it('gives a Mod in a Group both AIs read to both of them', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('pack-mod', 'files'), tone('fact-mod'), card('right', 'Right only')]
+      const wires = [feed('files', 'left'), { ...feed('files', 'right'), id: 'w-files-right' }, feed('fact-mod', 'fact', { role: 'modifies' })]
+      for (const speaker of seats) {
+        expect(headings(cards, wires, speaker)).toEqual(['### pack-mod (only for how you use "files")', '### fact-mod (only for how you use "fact")'])
+      }
+    })
+
+    it('names both the private and the shared Card a Mod is wired to', () => {
+      const cards = [card('right', 'Right only'), tone('two')]
+      const wires = [feed('two', 'upstream', { role: 'modifies' }), { ...feed('two', 'common', { role: 'modifies' }), id: 'w-two-common' }]
+      expect(headings(cards, wires, left)).toEqual(['### two (only for how you use "upstream" and "common")'])
+    })
+
+    it('sends a Mod in a private Group once when it is also wired to the Ask AI Card', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), tone('pack-mod', 'files'), card('right', 'Right only')]
+      const wires = [feed('files', 'left'), feed('pack-mod', 'ask', { role: 'modifies' })]
+      for (const speaker of seats) expect(headings(cards, wires, speaker)).toEqual(['### pack-mod'])
+    })
+
+    it('restarts the session when a private Mod is taken away', () => {
+      const cards = [card('right', 'Right only'), tone('mine')]
+      const withMod = scene([...base, ...cards], [...board.connections, feed('mine', 'left', { role: 'modifies' })])
+      const first = turn(withMod, [], seats, left)
+      expect(first.receipt.sourceIds).toContain('mine')
+      expect(turn({ ...withMod, connections: board.connections }, [answer(first.receipt, left)], seats, left).reset).toBe(true)
+    })
   })
 
   it('gives a Mod on an AI Card to that AI alone, and a Mod on a shared Note to everyone', () => {

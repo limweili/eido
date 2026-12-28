@@ -41,7 +41,7 @@ const board: SavedBoard = {
 describe('Group summary keys and Mods', () => {
   it('accepts no summary that was written with a Mod inside it', () => {
     const keys = [...groupDigestCompatibleCacheKeys(board, groupCard, [member], 'test-model')]
-    expect(keys).toEqual([groupDigestCacheKey(board, groupCard, [member], 'test-model')])
+    expect(keys[0]).toBe(groupDigestCacheKey(board, groupCard, [member], 'test-model'))
     for (const older of ['digest:tdtnml', 'digest:1wr0fcg', 'digest:h091hz']) expect(keys).not.toContain(older)
   })
 

@@ -1,5 +1,7 @@
 import { sentSentences, type ModContext } from '../mods/prompt'
 
+export const MODS_REPLACE_EARLIER = 'These replace all earlier Mods.'
+
 export function renderModBlockEntry(context: ModContext): string {
   const sentences = sentSentences(context)
   if (!sentences.length) return ''
@@ -10,7 +12,7 @@ export function renderModBlockEntry(context: ModContext): string {
   ].join('\n')
 }
 
-export function renderModsBlock(contexts: readonly ModContext[]): string | undefined {
+export function renderModsBlock(contexts: readonly ModContext[], replacesEarlier = false): string | undefined {
   const entries = contexts.map(renderModBlockEntry).filter(Boolean)
-  return entries.length ? ['## MODS', ...entries].join('\n\n') : undefined
+  return entries.length ? [replacesEarlier ? `## MODS\n${MODS_REPLACE_EARLIER}` : '## MODS', ...entries].join('\n\n') : undefined
 }

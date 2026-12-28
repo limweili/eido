@@ -91,7 +91,7 @@ describe('the strict ergonomic Mod adapter', () => {
         steps: 4,
         items: [{ id: 'item-0', label: 'EXAMPLES', n: 3, frame: 'Give {value} examples.' }],
       },
-      valueSentences: ['Give 3 of 4 examples.'],
+      valueSentences: ['Give 3 out of 4 examples.'],
     },
     {
       kind: 'switch',
