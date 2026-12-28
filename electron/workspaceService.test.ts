@@ -323,6 +323,33 @@ describe('native workspace binding and preview', () => {
       expect(answers).toHaveLength(2)
     })
 
+    it.each(['remove first', 'switch first'])('never skips the question when the overlap is removed at the same time (%s)', async (order) => {
+      const confirmEditing = vi.fn(async () => false)
+      const instance = open(confirmEditing)
+      const parent = (await instance.addBoardFolder('board-a', true)).folders[0]!
+      workspace = path.join(workspace, 'inside')
+      await mkdir(workspace)
+      const inside = (await instance.addBoardFolder('board-a', true)).folders.find(folder => folder.id !== parent.id)!
+      const remove = () => instance.removeBoardFolder('board-a', inside.id)
+      const change = () => instance.setBoardFolderAccess('board-a', parent.id, false)
+      await Promise.all((order === 'remove first' ? [remove, change] : [change, remove]).map(start => start()))
+      await expect(instance.boardFolders('board-a')).resolves.toMatchObject({ folders: [{ id: parent.id, readOnly: true }] })
+    })
+
+    it('adds no other folder while the user is asked, so the answer covers the folders they saw', async () => {
+      const overlapping = vi.fn()
+      const instance = open(async () => { await overlapping(); return true })
+      const parent = (await instance.addBoardFolder('board-a', true)).folders[0]!
+      overlapping.mockImplementation(async () => {
+        workspace = path.join(workspace, 'inside')
+        await mkdir(workspace)
+        await instance.addBoardFolder('board-a', true)
+      })
+      const changed = await instance.setBoardFolderAccess('board-a', parent.id, false)
+      expect(overlapping).toHaveBeenCalledOnce()
+      expect(changed.folders).toEqual([{ id: parent.id, name: 'chosen-project' }])
+    })
+
     it('grants nothing if another folder takes its place while the user is asked', async () => {
       const instance = open(async () => {
         await rename(workspace, `${workspace}-old`)

@@ -28,6 +28,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
   workspaceRoots?: readonly string[]
   readableRoots?: readonly string[]
   skill?: Readonly<{ name: string; args: string }>
+  needsStrictSandbox?: boolean
   write(message: JsonRecord): void
   onDelta(text: string): void
   onWriting?(text: string): void
@@ -168,6 +169,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
       const result = record(frame.result)
       if (!result) return fail()
       if (state === 'initializing') {
+        if (options.needsStrictSandbox && !supportsStrictSandbox(result.userAgent)) return fail()
         options.write({ method: 'initialized' })
         if (options.skill) {
           state = 'discovering'
@@ -297,6 +299,11 @@ export function createCodexHarnessProtocol(options: Readonly<{
     },
     receive,
   })
+}
+
+function supportsStrictSandbox(userAgent: unknown): boolean {
+  const version = typeof userAgent === 'string' ? /^[^/]+\/(\d+)\.(\d+)\.\d+/.exec(userAgent) : null
+  return version !== null && (Number(version[1]) > 0 || Number(version[2]) >= 162)
 }
 
 function record(value: unknown): JsonRecord | undefined {

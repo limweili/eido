@@ -941,7 +941,7 @@ describe('installed AI harness main session', () => {
       let launched: { args: string[]; cwd: string } | undefined
       child.stdin.on('data', (chunk) => {
         input += String(chunk)
-        for (const [id, result] of [[1, {}], [2, { thread: { id: 's' } }]] as const) {
+        for (const [id, result] of [[1, { userAgent: 'eido/0.178.0 (Windows)' }], [2, { thread: { id: 's' } }]] as const) {
           if (harness === 'codex' && String(chunk).includes(`"id":${id},`)) child.stdout.write(JSON.stringify({ id, result }) + '\n')
         }
         if (String(chunk).includes('"id":3,')) child.emit('close', 1)

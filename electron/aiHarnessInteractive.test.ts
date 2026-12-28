@@ -46,8 +46,8 @@ function childProcess() {
       agentCapabilities: { sessionCapabilities: { resume: {} } } } })
     rpc({ id: 2, result: { sessionId: 's', modes: { currentModeId: 'default' } } })
   }
-  const startCodex = () => {
-    reply({ id: 1, result: {} })
+  const startCodex = (userAgent = 'eido/0.162.0 (Windows)') => {
+    reply({ id: 1, result: { userAgent } })
     reply({ id: 2, result: { thread: { id: 's' } } })
     reply({ id: 3, result: { turn: { id: 'turn' } } })
   }
@@ -107,6 +107,22 @@ describe('interactive CLI transport', () => {
       child.emit('close', 1)
       await expect(running).resolves.toEqual({ ok: false, error: wrote ? 'failed' : 'read-only-unsupported' })
     }
+  })
+
+  it.each([
+    ['eido/0.161.0 (Windows)', false], ['eido/unknown', false], ['', false], ['eido/0.162.0 (Windows)', true], ['eido/1.0.0', true],
+  ])('sends nothing to a Codex too old to protect a read-only folder on Windows (%s)', async (userAgent, starts) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    onTestFinished(() => { Object.defineProperty(process, 'platform', platform) })
+    const f = fixture()
+    f.resolveWorkspaceRoots.mockResolvedValue({ editable: [], readOnly: ['C:\\reference'] })
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    const running = f.run({ ...request('codex'), workspaceId })
+    const { startCodex, frames, child } = await f.launched()
+    startCodex(userAgent)
+    expect(frames.some(frame => frame.method === 'turn/start')).toBe(starts)
+    child.emit('close', 1)
+    await expect(running).resolves.toEqual({ ok: false, error: 'read-only-unsupported' })
   })
 
   it('only permits scoped text follow-ups, with no change of harness, folder or skill', () => {

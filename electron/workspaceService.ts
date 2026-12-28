@@ -265,7 +265,9 @@ export function createWorkspaceService(options: Readonly<{
     const { readOnly: _access, ...editable } = folder
     const change: FolderChange = (folders) => folders.includes(folder)
       ? withFolder(folders, readOnly ? { ...editable, readOnly } : editable) : folders
-    if (readOnly || change(before) instanceof WorkspaceFolderRefused) return change
+    if (readOnly) return change
+    const refusal = change(before)
+    if (refusal instanceof WorkspaceFolderRefused) return yield* refusal
     const directory = yield* resolveBinding(folder)
     return (yield* host(() => options.confirmEditing?.(directory) ?? false)) ? change : undefined
   }))

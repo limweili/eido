@@ -410,6 +410,7 @@ const runHarness = (
         persistSession: Boolean(conversation),
         ignoreProjectInstructions: !granted.editable.length,
         skill: request.skill,
+        needsStrictSandbox: usesReadOnlySandbox(request.harness, granted.readOnly),
         onWriting: (text) => {
           codexWrote = true
           watchWriting(text)
