@@ -115,7 +115,7 @@ export type ProfileGuiSaveScheduler<Projection, Context> = Readonly<{
 export type ProfileGuiSaveSchedulerOptions<Projection, Context> = Readonly<{
   initialRevision: number
   initialGeneration?: number
-  createIdentity(): ProfileGuiSaveIdentity
+  createIdentity(context: Context): ProfileGuiSaveIdentity
   submit(request: ProfileGuiSaveRequest<Projection, Context>): Promise<ProfileGuiSaveSubmitResult>
   classifySubmitError?(error: unknown): ProfileServiceFailure | undefined
   confirmRevision(expectedRevision: number): Promise<ProfileGuiRevisionConfirmation>
@@ -333,7 +333,7 @@ export function createProfileGuiSaveScheduler<Projection, Context>(
     const next = queued
     let identity: ProfileGuiSaveIdentity
     try {
-      identity = options.createIdentity()
+      identity = options.createIdentity(next.context)
       if (!nonEmptyString(identity.clientTxnId)
         || !nonEmptyString(identity.idempotencyKey)
         || !canonicalTimestamp(identity.committedAt)) {
