@@ -513,10 +513,11 @@ LIMIT 1
   }, 30_000)
 
   it('also keeps a copy that already held the current Boards when the first of many restores began', async () => {
-    const { coordinator, save } = datedCopies()
+    const { coordinator, save, setClock } = datedCopies()
     const first = await save('2026-03-10T12:00:00.000Z')
     const current = await save('2026-03-10T12:10:00.000Z')
-    for (let restore = 0; restore < 5; restore += 1) {
+    for (const minute of ['11', '12', '13', '14', '15']) {
+      setClock(`2026-03-10T12:${minute}:00.000Z`)
       expect(await coordinator.recover({
         mode: 'restore', candidateId: first, expectedRevision: coordinator.recoveryHighWaterRevision(),
       })).toMatchObject({ ok: true })
@@ -1553,7 +1554,8 @@ function datedCopies(
     return point.value.id
   }
   const breakNextCopy = (problem: 'throw' | 'damage') => { nextCopy = problem }
-  return { coordinator, databasePath, save, breakNextCopy }
+  const setClock = (at: string) => { now = at }
+  return { coordinator, databasePath, save, breakNextCopy, setClock }
 }
 
 async function copyIds(coordinator: SqliteProfileOwnerCoordinator): Promise<string[]> {
