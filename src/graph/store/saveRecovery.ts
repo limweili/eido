@@ -29,6 +29,7 @@ export function createSaveRecoveryActions(
     retrySave: async () => {
       const profilePersistence = packagedProfilePersistence()
       if (profilePersistence) {
+        while (shared.activeCandidateCommitCount > 0) await shared.candidateCommitQueue
         if (get().profileStartupState !== 'ready') return
         if (shared.packagedCatalogReconcileRequired || packagedDeletingIds.size > 0 || shared.activePackagedReconcilePromise) {
           await reconcilePackagedProfileAuthority(profilePersistence)
