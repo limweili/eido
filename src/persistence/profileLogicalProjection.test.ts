@@ -24,6 +24,7 @@ import {
   enumerateProfileAssetDigests,
   enumerateProfileLogicalAssetIds,
   hydrateProfileLogicalDocument,
+  isReservedForBoardRecord,
   projectProfileSnapshot,
   ProfileLogicalProjectionError,
   stampProfileCardAuthorship,
@@ -35,6 +36,17 @@ import { PROFILE_CONTRACT_VERSIONS } from './profileServiceContract'
 import { toProfileLogicalAssetPayload } from './profileAssetKernel'
 
 describe('Profile logical projection', () => {
+  it('reserves the IDs that it builds for the settings and the summaries of a Board, and no others', () => {
+    const fixture = createCompleteProfileFixture()
+    const { records } = projectProfileSnapshot(fixture.snapshot, fixture.projectAsset)
+
+    const reservedKinds = records.filter(({ recordId }) => isReservedForBoardRecord(recordId)).map(({ kind }) => kind)
+    const builtKinds = records.map(({ kind }) => kind)
+      .filter((kind) => kind === 'board-settings' || kind === 'compaction-summary')
+    expect(new Set(builtKinds)).toEqual(new Set(['board-settings', 'compaction-summary']))
+    expect(reservedKinds).toEqual(builtKinds)
+  })
+
   it('accepts shuffled rows while rejecting gaps and duplicates in an ordinal collection', () => {
     const fixture = createCompleteProfileFixture()
     const projected = projectProfileSnapshot(fixture.snapshot, fixture.projectAsset)

@@ -590,16 +590,20 @@ function withOriginsOfKeptMods(
   savedOrigins: Readonly<Record<string, GuiNewModOrigin>>,
   knownOrigins: Readonly<Record<string, GuiNewModOrigin>>,
 ): ReturnType<typeof mergeLiveProfileAuthority> {
-  const keptOrigins = Object.values(merged.boards).flatMap((board) => board.cards.flatMap((card) => {
-    const origin = card.modV2 && !savedOrigins[card.id] ? knownOrigins[card.id] : undefined
-    return origin ? [[card.id, origin] as const] : []
-  }))
-  if (keptOrigins.length === 0) return merged
+  const mods = Object.values(merged.boards).flatMap((board) => board.cards.filter((card) => card.modV2))
+  const modIds = new Set(mods.map((mod) => mod.id))
+  const stagedOrigins = Object.entries(merged.projection.newModOrigins)
+  const neededOrigins = stagedOrigins.filter(([id]) => modIds.has(id))
+  const keptOrigins = mods.flatMap((mod) => {
+    const origin = savedOrigins[mod.id] ? undefined : knownOrigins[mod.id]
+    return origin ? [[mod.id, origin] as const] : []
+  })
+  if (keptOrigins.length === 0 && neededOrigins.length === stagedOrigins.length) return merged
   return Object.freeze({
     ...merged,
     projection: captureProfileGuiInertJson({
       ...merged.projection,
-      newModOrigins: { ...Object.fromEntries(keptOrigins), ...merged.projection.newModOrigins },
+      newModOrigins: Object.fromEntries([...keptOrigins, ...neededOrigins]),
     }, '$rendererProfileProjection'),
   })
 }

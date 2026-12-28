@@ -26,6 +26,9 @@ import {
   type ProfileLogicalAssetPayload,
 } from './profileAssetKernel'
 import {
+  boardRecordId,
+  boardSettingsRecordId,
+  compactionSummaryRecordId,
   hydrateProfileLogicalDocument,
   projectProfileSnapshot,
   type ProfileAssetProjector,
@@ -1299,18 +1302,6 @@ function sourceContextKey(cardId: string, groupMode: string | undefined): string
 
 function isLogicalRecordIdentity(kind: ProfileIdeaIdentityKind): boolean {
   return !['board', 'board-settings', 'mod-control', 'execution-step', 'compaction-summary'].includes(kind)
-}
-
-function boardRecordId(ideaId: string): string {
-  return `board:${ideaId}`
-}
-
-function boardSettingsRecordId(boardId: string): string {
-  return `board-settings:${boardId}`
-}
-
-function compactionSummaryRecordId(boardId: string, cardId: string): string {
-  return `compaction-summary:${boardId}:${cardId}`
 }
 
 function assertInertJson(
