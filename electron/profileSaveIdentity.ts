@@ -4,14 +4,14 @@ import type { ProfileGuiSaveIdentity } from '../src/persistence/profileGuiSaveSc
 export function createMonotonicProfileSaveIdentityFactory(
   now: () => number = Date.now,
   createId: () => string = randomUUID,
-): () => ProfileGuiSaveIdentity {
+): (notBefore?: string) => ProfileGuiSaveIdentity {
   let lastCommittedAt = -1
-  return () => {
+  return (notBefore) => {
     const wallClock = now()
     if (!Number.isSafeInteger(wallClock) || wallClock < 0) {
       throw new Error('Installed Profile clock was invalid')
     }
-    const committedAt = Math.max(wallClock, lastCommittedAt + 1)
+    const committedAt = Math.max(wallClock, lastCommittedAt + 1, notBefore ? Date.parse(notBefore) : 0)
     if (!Number.isSafeInteger(committedAt)) {
       throw new Error('Installed Profile clock could not advance safely')
     }

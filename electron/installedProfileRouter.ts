@@ -15,6 +15,7 @@ import {
 } from '../src/persistence/profileAgentCommandInstallation'
 import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgentCommandPlan'
 import type { ProfileGatewaySessionService } from '../src/persistence/profileAgentGateway'
+import { latestModTemplateTime } from '../src/persistence/profileModRecords'
 import {
   profileServiceFailure,
   type ProfileDuplicateIdeaRequest,
@@ -45,7 +46,7 @@ import type { InstalledProfileAgentMutationBarrier } from './profileRendererAgen
 export type InstalledProfileRouterOptions = Readonly<{
   client: ProfileUtilityClient
   trustedActorId: string
-  createIdentity: () => ProfileGuiSaveIdentity
+  createIdentity: (notBefore?: string) => ProfileGuiSaveIdentity
   createHydrationEpoch: () => string
   acquireRendererAgentMutationBarrier?: () => Promise<InstalledProfileAgentMutationBarrier>
   onRendererAgentMutationBarrierFailure?: (error: Error) => void
@@ -152,6 +153,7 @@ export async function createInstalledProfileRouter(
   let fifo: Promise<void> = Promise.resolve()
   let agentMutationFifo: Promise<void> = Promise.resolve()
   let agentAdmissionPaused = false
+  let latestTemplateAt = ''
   let shutdownPromise: Promise<InstalledProfileShutdownReceipt> | undefined
   let shutdownCheckpoint: InstalledProfileRendererCheckpoint | undefined
   let terminalTerminationPromise: Promise<ProfileUtilityExit> | undefined
@@ -179,7 +181,7 @@ export async function createInstalledProfileRouter(
     return createProfileGuiSaveScheduler({
       initialRevision,
       initialGeneration: scheduler?.inspect().latestGeneration ?? 0,
-      createIdentity: options.createIdentity,
+      createIdentity: () => options.createIdentity(latestTemplateAt),
       async submit(request) {
         const result = await options.client.request(
           'commit-gui-projection',
@@ -244,6 +246,7 @@ export async function createInstalledProfileRouter(
       protocolCorruption('Profile utility hydration revision did not match native high-water')
     }
     authoritativeProfileId ??= hydrated.value.profileId
+    latestTemplateAt = latestModTemplateTime(hydrated.value.modTemplates)
     return hydrated
   }
 

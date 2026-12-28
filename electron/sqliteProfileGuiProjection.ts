@@ -19,9 +19,11 @@ import {
   createDirectProfileModInstance,
   createUserProfileModTemplate,
   decodeProfileModRecord,
+  latestModTemplateTime,
   PROFILE_MOD_RECORD_VERSION,
   stampProfileModTemplate,
   updateProfileModTemplate,
+  type ProfileModTemplateRecord,
 } from '../src/persistence/profileModRecords'
 import type { ProfileLogicalDocument } from '../src/persistence/profileLogicalProjection'
 import { canonicalProfileJson } from '../src/persistence/profileRevisionKernel'
@@ -100,12 +102,17 @@ export function createSqliteProfileGuiProjectionAdapter(options: Readonly<{
   return Object.freeze({
     async authorizeOrdinaryIdeaCreate(ideaId) {
       if (!nonEmptyString(ideaId)) return profileServiceFailure('invalid')
+      const store = options.store()
+      const logicalDocument = await store.logicalDocument()
+      if (!logicalDocument.ok) return logicalDocument
+      const latestTemplateAt = latestModTemplateTime(logicalDocument.value.records.filter((record) => (
+        record.kind === 'mod-template'
+      )) as unknown as ProfileModTemplateRecord[])
       let createdAt: string
       let expiresAt: string
       let authorizationId: string
       try {
-        const wallClock = now()
-        createdAt = latestCommittedAt > wallClock ? latestCommittedAt : wallClock
+        createdAt = [now(), latestCommittedAt, latestTemplateAt].sort().at(-1)!
         const createdMilliseconds = Date.parse(createdAt)
         authorizationId = createAuthorizationId()
         if (!canonicalTimestamp(createdAt) || !nonEmptyString(authorizationId)) {
@@ -117,7 +124,6 @@ export function createSqliteProfileGuiProjectionAdapter(options: Readonly<{
       } catch {
         return profileServiceFailure('internal')
       }
-      const store = options.store()
       const identity = store.currentProfileIdentity()
       return store.issueGuiOrdinaryIdeaAuthorization(Object.freeze({
         authorizationId,

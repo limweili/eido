@@ -298,6 +298,7 @@ export function createBackgroundWrites(
   ): Promise<void> => {
     const profilePersistence = packagedProfilePersistence()
     if (profilePersistence) {
+      while (shared.activeCandidateCommitCount > 0) await shared.candidateCommitQueue
       if (!get().hydrated || !get().currentIdeaId) {
         throw new Error('Profile persistence is not ready for durable acknowledgement')
       }

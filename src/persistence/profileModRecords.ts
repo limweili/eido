@@ -209,6 +209,12 @@ export function createDirectProfileModInstance(
   }) as ProfileModResult<ProfileModDirectInstanceRecord>
 }
 
+export function latestModTemplateTime(templates: readonly ProfileModTemplateRecord[]): string {
+  return templates.reduce((latest, { payload }) => (
+    payload.updatedAt > latest ? payload.updatedAt : latest
+  ), '')
+}
+
 export function stampProfileModTemplate(
   record: ProfileModTemplateRecord,
   input: StampProfileModTemplateInput,

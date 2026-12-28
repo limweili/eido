@@ -28,7 +28,7 @@ export const EIDO_PROFILE_PORTABLE_TEMP_RELATIVE_PATH = path.join(
 
 export type InstalledProfileActiveSessionOptions = Readonly<{
   trustedActorId: string
-  createIdentity: () => ProfileGuiSaveIdentity
+  createIdentity: (notBefore?: string) => ProfileGuiSaveIdentity
   createHydrationEpoch: () => string
   acquireRendererAgentMutationBarrier?: () => Promise<InstalledProfileAgentMutationBarrier>
   onRendererAgentMutationBarrierFailure?: (error: Error) => void
