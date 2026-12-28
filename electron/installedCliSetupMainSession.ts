@@ -1,6 +1,6 @@
 import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import type { listCliModels, runCliSetup } from './cliSetupProcess'
-import { assertCliSetupRequest, type CliModel, type CliSetupAction, type CliSetupResult } from './cliSetupBridgeContract'
+import { assertCliSetupRequest, CLI_SETUP_STOPPING_CHANNEL, type CliModel, type CliSetupAction, type CliSetupResult } from './cliSetupBridgeContract'
 import { isTrustedAppUrl, type RendererBridgeEvent, type RendererBridgeWebContents } from './security'
 import { hasProfileReviewPolicyMarker } from '../src/shared/profileReviewPolicy'
 
@@ -20,7 +20,7 @@ export type InstalledCliSetupMainSession = Readonly<{
 }>
 
 export function createInstalledCliSetupMainSession({ target, run, models, confirmInstall }: {
-  target: RendererBridgeWebContents
+  target: RendererBridgeWebContents & { send(channel: string, provider: LocalHarnessId): void }
   run: typeof runCliSetup
   models: typeof listCliModels
   confirmInstall: (provider: LocalHarnessId) => Promise<boolean>
@@ -29,6 +29,10 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
   const listing = new Map<LocalHarnessId, Promise<readonly CliModel[]>>()
   const shutdown = new AbortController()
   let closed = false
+
+  function reportStopping(provider: LocalHarnessId) {
+    try { target.send(CLI_SETUP_STOPPING_CHANNEL, provider) } catch { }
+  }
 
   async function perform(
     provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal,
@@ -40,7 +44,7 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
       if (!await confirmInstall(provider) || signal.aborted) return 'cancelled'
     } else if (before !== 'signed-out') return before
 
-    const result = await run(provider, action, signal)
+    const result = await run(provider, action, signal, () => reportStopping(provider))
     if (signal.aborted || (result !== 'installed' && result !== 'ready')) return answerAfterStop(result, signal)
     const after = await run(provider, 'status', signal)
     return result === 'installed' && after === 'missing' ? 'installed' : after

@@ -4,14 +4,16 @@ import { createInstalledCliSetupMainSession } from './installedCliSetupMainSessi
 import type { listCliModels, runCliSetup } from './cliSetupProcess'
 
 function fixture() {
-  const target = { mainFrame: { url: 'eido://app/' } }
+  let receive!: (candidate: unknown) => void
+  const send = vi.fn((_channel: string, provider: unknown) => receive(provider))
+  const target = { mainFrame: { url: 'eido://app/' }, send }
   const event = { sender: target, senderFrame: target.mainFrame }
   const run = vi.fn<typeof runCliSetup>()
   const confirmInstall = vi.fn(async () => true)
   const models = vi.fn<typeof listCliModels>(async () => [{ id: 'opus', name: 'Opus' }])
   const session = createInstalledCliSetupMainSession({ target, run, confirmInstall, models })
-  const bridge = createInstalledCliSetupBridge(request => session.route(event, [request]))
-  return { run, models, confirmInstall, bridge, event, session }
+  const bridge = createInstalledCliSetupBridge(request => session.route(event, [request]), listener => { receive = listener })
+  return { run, models, confirmInstall, bridge, event, session, send }
 }
 
 describe('desktop AI setup', () => {
@@ -28,7 +30,7 @@ describe('desktop AI setup', () => {
     event.senderFrame.url = 'eido://app/?profile-review-policy=v1'
     await expect(session.route(event, [request])).rejects.toThrow('denied')
     expect(run).not.toHaveBeenCalled()
-    const bridge = createInstalledCliSetupBridge(async () => ({ result: 'ready', output: 'private' }))
+    const bridge = createInstalledCliSetupBridge(async () => ({ result: 'ready', output: 'private' }), () => undefined)
     await expect(bridge.request('codex', 'status')).rejects.toThrow('Unexpected AI setup response')
   })
 
@@ -96,6 +98,45 @@ describe('desktop AI setup', () => {
     expect(run.mock.calls[1]![2].aborted).toBe(false)
     session.close()
     await expect(second).resolves.toBe('cancelled')
+  })
+
+  it('tells only the row of a sign-in that Eido stops it after its time limit', async () => {
+    const { bridge, run, send } = fixture()
+    const other = vi.fn()
+    const stopping = vi.fn()
+    const limits = new Map<string, () => void>()
+    const answers = new Map<string, (result: CliSetupResult) => void>()
+    run.mockImplementation((provider, action, _signal, onStopping) => action === 'status' ? Promise.resolve('signed-out')
+      : new Promise(resolve => { limits.set(provider, onStopping!); answers.set(provider, resolve) }))
+    const first = bridge.request('codex', 'login', stopping)
+    const second = bridge.request('antigravity', 'login', other)
+    await vi.waitFor(() => expect(answers.size).toBe(2))
+    limits.get('codex')!()
+    expect(stopping).toHaveBeenCalledOnce()
+    expect(other).not.toHaveBeenCalled()
+    send.mockImplementation(() => { throw new Error('window closed') })
+    expect(limits.get('antigravity')!).not.toThrow()
+    answers.get('codex')!('timeout')
+    answers.get('antigravity')!('timeout')
+    await expect(Promise.all([first, second])).resolves.toEqual(['timeout', 'timeout'])
+    send.mockReset()
+    expect(run.mock.calls.filter(call => call[1] === 'status').every(call => call[3] === undefined)).toBe(true)
+  })
+
+  it('forgets a row when its request has ended and keeps it while a cancel runs', async () => {
+    let receive!: (candidate: unknown) => void
+    let answer!: (result: CliSetupResult) => void
+    const bridge = createInstalledCliSetupBridge(request => request.operation === 'cancel' ? Promise.resolve('cancelled')
+      : new Promise(resolve => { answer = resolve }), listener => { receive = listener })
+    const stopping = vi.fn()
+    const login = bridge.request('codex', 'login', stopping)
+    await bridge.request('codex', 'cancel')
+    receive('codex')
+    expect(stopping).toHaveBeenCalledOnce()
+    answer('timeout')
+    await login
+    receive('codex')
+    expect(stopping).toHaveBeenCalledOnce()
   })
 
   it.each(['status', 'login', 'install'] as const)('does not call a tool cancelled when its %s did not stop', async (stuck) => {

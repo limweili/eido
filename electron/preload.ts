@@ -7,7 +7,7 @@ import {
 } from './aiHarnessBridgeContract'
 import { createInstalledKeychainBridge } from './keychainBridgeContract'
 import { createInstalledWorkspacesBridge, WORKSPACE_BRIDGE_CHANNEL } from './workspaceBridgeContract'
-import { createInstalledCliSetupBridge, CLI_SETUP_CHANNEL } from './cliSetupBridgeContract'
+import { createInstalledCliSetupBridge, CLI_SETUP_CHANNEL, CLI_SETUP_STOPPING_CHANNEL } from './cliSetupBridgeContract'
 import { createInstalledEidoCliMcpBridge } from './eidoCliMcpBridgeContract'
 import {
   assertProfileAgentBarrierWireAck,
@@ -74,7 +74,10 @@ contextBridge.exposeInMainWorld(
 )
 if (!hasProfileReviewPolicyMarker(window.location?.href ?? '')) {
   contextBridge.exposeInMainWorld('eidoCliSetup',
-    createInstalledCliSetupBridge((request) => ipcRenderer.invoke(CLI_SETUP_CHANNEL, request)))
+    createInstalledCliSetupBridge(
+      (request) => ipcRenderer.invoke(CLI_SETUP_CHANNEL, request),
+      (listener) => { ipcRenderer.on(CLI_SETUP_STOPPING_CHANNEL, (_event, provider: unknown) => listener(provider)) },
+    ))
 }
 contextBridge.exposeInMainWorld(
   'eidoCliMcp',
