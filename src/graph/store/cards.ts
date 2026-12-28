@@ -47,6 +47,7 @@ import { canJoinGroup, placeCreatedCard, reconcileGroupMembership } from '../car
 import { captureDirectProfileModOrigin } from '../profileModOrigins'
 import type { DuplicateCardsOptions, SetGraph, GetGraph, GraphCore } from './types'
 import { shared } from './sharedState'
+import { flushLiveText } from './profileTransitions'
 import { pinInheritedAiSelection } from './aiSettings'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -57,7 +58,6 @@ import {
   applyContextOrderNormalization,
 } from './contextOrders'
 import { packagedProfilePersistence, stageProfileModOrigin } from './profileSession'
-import { flushLiveText } from './profileTransitions'
 
 export type CardActions = {
   addCard: (kind: CardKind, position: { x: number; y: number }) => string
