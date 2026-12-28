@@ -33,6 +33,7 @@ import {
   toProfileLogicalAssetPayload,
   type ProfileLogicalAssetPayload,
 } from './profileAssetKernel'
+import { isPlainlyInertJson } from './profileInertJson'
 import {
   createDirectProfileModInstance,
   decodeProfileModRecord,
@@ -3250,7 +3251,11 @@ function sortJson(value: unknown): unknown {
   return result
 }
 
-function assertInertJson(value: unknown, path: string, ancestors = new WeakSet<object>()): void {
+function assertInertJson(value: unknown, path: string): void {
+  if (!isPlainlyInertJson(value)) assertInertJsonExactly(value, path)
+}
+
+function assertInertJsonExactly(value: unknown, path: string, ancestors = new WeakSet<object>()): void {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || Object.is(value, -0)) fail(`${path} contains a lossy JSON number`)
@@ -3271,7 +3276,7 @@ function assertInertJson(value: unknown, path: string, ancestors = new WeakSet<o
     for (let index = 0; index < value.length; index += 1) {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
       if (!descriptor || !('value' in descriptor)) fail(`${path}[${index}] is executable`)
-      assertInertJson(descriptor.value, `${path}[${index}]`, ancestors)
+      assertInertJsonExactly(descriptor.value, `${path}[${index}]`, ancestors)
     }
     ancestors.delete(value)
     return
@@ -3280,7 +3285,7 @@ function assertInertJson(value: unknown, path: string, ancestors = new WeakSet<o
   if (Object.getOwnPropertySymbols(value).length > 0) fail(`${path} contains a symbol key`)
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
     if (!descriptor.enumerable || !('value' in descriptor)) fail(`${path}.${key} is not inert JSON data`)
-    assertInertJson(descriptor.value, `${path}.${key}`, ancestors)
+    assertInertJsonExactly(descriptor.value, `${path}.${key}`, ancestors)
   }
   ancestors.delete(value)
 }
