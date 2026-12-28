@@ -309,6 +309,9 @@ export function createRunSettlement(
         board.connections = board.connections.filter(
           (c) => !emptyResultCardIds.has(c.from.cardId) && !emptyResultCardIds.has(c.to.cardId),
         )
+        if (board.highlights) {
+          board.highlights = board.highlights.filter((h) => !emptyResultCardIds.has(h.cardId))
+        }
       }
     } else if (status === 'canceled' || status === 'failed') {
       visitOutputVersions(board, run.producedVersionId, (version) => {
@@ -439,6 +442,7 @@ export function createRunSettlement(
                 draft.connections = draft.connections.filter(
                   (c) => !emptyResultCardIds.has(c.from.cardId) && !emptyResultCardIds.has(c.to.cardId),
                 )
+                draft.highlights = draft.highlights.filter((h) => !emptyResultCardIds.has(h.cardId))
               }
             } else if (status === 'canceled' || status === 'failed') {
               visitOutputVersions(draft, run.producedVersionId, (version) => {
