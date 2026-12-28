@@ -100,6 +100,41 @@ describe('what a page may still read while it is drawn', () => {
     expect(sizes).toEqual([5, null])
   })
 
+  it('may read a folder the Board can only read, until that folder is switched, and never makes it editable', async () => {
+    const reads: (string | null)[] = []
+    const reference = path.join(root, 'reference')
+    await mkdir(reference)
+    await writeFile(path.join(reference, 'logo.png'), 'reference')
+    let choice = folder
+    const switchTo: { readOnly?: boolean } = {}
+    const service = createWorkspaceService({
+      root: path.join(root, 'state'), filesRoot: path.join(root, 'files'), homeDirectory: path.join(root, 'home'),
+      chooseDirectory: async () => choice, confirmEditing: async () => true,
+      renderPage: async (_html, source) => {
+        expect(Object.keys(source!).sort()).toEqual(['path', 'read'])
+        const read = async () => reads.push((await source!.read(path.join(reference, 'logo.png'), 100))?.bytes.toString() ?? null)
+        await read()
+        if (switchTo.readOnly !== undefined) await service.setBoardFolderAccess('board', readOnlyId, switchTo.readOnly)
+        await read()
+        return '<p>Drawn</p>'
+      },
+    })
+    await service.addBoardFolder('board')
+    choice = reference
+    const { workspaceId, folders } = await service.addBoardFolder('board', true)
+    const readOnlyId = folders.find(entry => entry.readOnly)!.id
+    await writeFile(path.join((await service.boardFilesDirectory('board'))!, 'page.html'), '<script></script>')
+    await writeFile(path.join(reference, 'page.html'), '<script></script>')
+    await expect(service.previewBoardFile('board', 'page.html')).resolves.toHaveProperty('rendered')
+    await expect(service.preview(workspaceId!, 'page.html', readOnlyId)).resolves.toHaveProperty('rendered')
+    expect(reads.splice(0)).toEqual(['reference', 'reference', 'reference', 'reference'])
+    await expect(service.resolveWorkspaceRoots(workspaceId, 'board')).resolves.toEqual({ editable: [folder], readOnly: [reference] })
+
+    switchTo.readOnly = false
+    await expect(service.previewBoardFile('board', 'page.html')).resolves.not.toHaveProperty('rendered')
+    expect(reads).toEqual(['reference', null])
+  })
+
   it('stops reading and drops the drawing once a folder is taken off the Board', async () => {
     const reads: boolean[] = []
     const service = createWorkspaceService({
