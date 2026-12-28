@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RoomMessage } from './askMode'
-import { plainWords, readingOrder, replyExcerpt, replySelection, roomThreads, withReplyContext } from './roomReplies'
+import { firstMatch, plainWords, readingOrder, replyExcerpt, replySelection, roomThreads, withReplyContext } from './roomReplies'
 
 const root: RoomMessage = { id: 'a', role: 'user', text: '@all Plan a show', createdAt: '' }
 const answer: RoomMessage = { id: 'b', role: 'speaker', text: 'A **good** time for the show.', createdAt: '', replyTo: { id: root.id } }
@@ -25,6 +25,44 @@ describe('flat thread references', () => {
       .toBe('Replying to this excerpt (context only)\n> A **good** time\n\n@Claude rewrite')
     expect(replySelection(answer, 'unknown')).toBeUndefined()
     expect(sent.text).toBe('@Claude rewrite')
+  })
+
+  it('selects whole words only, and without stalling when a word repeats', () => {
+    const near = { ...answer, text: 'A **good** timer, some good. A **good** time' }
+    expect(replySelection(near, 'good time')).toEqual({ id: near.id, range: [33, 44] })
+    expect(replySelection({ ...near, text: 'a **b** a **b**' }, 'a b')).toEqual({ id: near.id, range: [0, 5] })
+    expect(replySelection(near, 'ood time')).toBeUndefined()
+    expect(replySelection(near, 'good tim')).toBeUndefined()
+    const repeated = { ...answer, text: '**a** '.repeat(60_000) }
+    const start = performance.now()
+    expect(replySelection(repeated, 'a '.repeat(30_000) + 'b')).toBeUndefined()
+    const plain = { ...answer, text: 'a '.repeat(200_000) }
+    expect(replySelection(plain, 'a '.repeat(50_000) + 'b ' + 'a '.repeat(50_000))).toBeUndefined()
+    const table = { ...answer, text: '0\n'.repeat(120_000) + 'Total\n' + '0\n'.repeat(80_000) }
+    expect(replySelection(table, '0 '.repeat(10) + 'Total ' + '0 '.repeat(80_000))?.range).toEqual([239_980, 400_005])
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
+  it('finds the first match in every short text', () => {
+    const texts = Array.from({ length: 2 ** 9 - 1 }, (_, i) => (i + 1).toString(2).slice(1))
+    const wrong = texts.flatMap(text => texts.filter(wanted => wanted && firstMatch(text, wanted) !== text.indexOf(wanted)))
+    expect(wrong).toEqual([])
+    expect(firstMatch('00100010000', '0010000')).toBe(4)
+  })
+
+  it.each([
+    ['one odd word near its start', 10, 5_990],
+    ['one odd word in its middle', 3_000, 3_000],
+    ['one odd word at its end', 6_000, 0],
+  ])('finds repeated words with %s in few steps', (_, before, after) => {
+    const row = (length: number) => Array<string>(length).fill('0')
+    const wanted = [...row(before), 'Total', ...row(after)]
+    for (const [source, found] of [[[...row(12_000), ...wanted], 12_000], [row(20_000), -1]] as const) {
+      let steps = 0
+      const counted = new Proxy(source, { get: (words, key) => { steps++; return Reflect.get(words, key) } })
+      expect(firstMatch(counted, wanted)).toBe(found)
+      expect(steps).toBeLessThan(6 * source.length)
+    }
   })
 
   it('shortens a long parent without leaving half a link', () => {

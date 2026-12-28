@@ -6,15 +6,30 @@ export function canReply(message: RoomMessage) {
   return !message.streaming && !message.provisional && !message.error && !!message.text.trim()
 }
 
+export function firstMatch(source: ArrayLike<string>, wanted: ArrayLike<string>): number {
+  const restart = [0]
+  for (let i = 1, matched = 0; i < wanted.length; i++) {
+    while (matched && wanted[i] !== wanted[matched]) matched = restart[matched - 1]
+    if (wanted[i] === wanted[matched]) matched++
+    restart.push(matched)
+  }
+  for (let i = 0, matched = 0; i < source.length; i++) {
+    while (matched && source[i] !== wanted[matched]) matched = restart[matched - 1]
+    if (source[i] === wanted[matched]) matched++
+    if (matched === wanted.length) return i - matched + 1
+  }
+  return -1
+}
+
 export function replySelection(message: RoomMessage, selected: string): RoomReply | undefined {
   const value = selected.trim()
   if (!value || !canReply(message)) return
-  const start = message.text.indexOf(value)
+  const start = firstMatch(message.text, value)
   if (start >= 0) return { id: message.id, range: [start, start + value.length] }
   const words = value.match(/[\p{L}\p{N}]+/gu)
   if (!words?.length) return
   const source = [...message.text.matchAll(/[\p{L}\p{N}]+/gu)]
-  const first = source.findIndex((m, i) => m[0] === words[0] && words.every((w, n) => source[i + n]?.[0] === w))
+  const first = firstMatch(source.map(m => m[0]), words)
   if (first < 0) return
   const last = source[first + words.length - 1]
   return { id: message.id, range: [source[first].index!, last.index! + last[0].length] }

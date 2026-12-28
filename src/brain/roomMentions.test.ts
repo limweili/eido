@@ -125,6 +125,8 @@ describe('flat mentions', () => {
     ['[<!--](x) @Codex', 'a'],
     ['<x @Codex\ny>', 'a'],
     ['[] @Codex](x)', 'a'],
+    ['] [one](@Codex)', ''],
+    ['[a) b](c @Codex)', ''],
     ['http://a.test/x,@Codex', ''],
     ['HTTPS://a.test/x,@Codex', ''],
     ['`one\n@Codex ` x', ''],
@@ -148,6 +150,40 @@ describe('flat mentions', () => {
 
   it.each(['“', '‘', '<'])('reads no name that runs into an unclosed %s', mark => {
     expect([...roomMentions(`@Nobody${mark}`, team).unknown]).toEqual([])
+  })
+
+  const accents = '\u0301'.repeat(40)
+
+  it.each([
+    [`a${'\u0301'.repeat(31)} @Codex`, 'a'],
+    ['\uff20Codex hi', ''],
+    [`<${accents} @Codex>`, ''],
+    [`<${accents}\u0338 @Codex >`, 'a'],
+    [`<${accents}${accents}\u0338 @Codex >`, 'a'],
+    [`<${accents}\u0591\u0338 @Codex >`, 'a'],
+    [`<${accents}\u302e\u0338 @Codex >`, 'a'],
+    [`<${accents}\u{1d185}\u{1d186}\u0338 @Codex >`, 'a'],
+    [`<\u0338\u0334${accents}\u0338 @Codex >`, 'a'],
+    [`<\u0334\u0338${accents} @Codex >`, ''],
+    [`<\u20d2\u0338${accents} @Codex >`, ''],
+  ])('reads a mark with a long run of accents as before (%j)', (text, targets) => {
+    expect([...roomMentions(text, team).targets].join('')).toBe(targets)
+  })
+
+  it('reads names with accents, but not a name with accents left over', () => {
+    expect([...roomMentions('@Rene\u0301 hi', [{ id: 'r', name: 'Ren\u00e9' }]).targets]).toEqual(['r'])
+    expect([...roomMentions('@a\u0323\u0302 hi', team).unknown]).toEqual(['\u1ead'])
+    expect(roomMentions(`@Nobody${accents} @a${'\u0302'.repeat(40)} hi`, team).unknown.size).toBe(0)
+  })
+
+  it.each(['\u0301\u0316', '\u0591\u05b0'])('reads a long run of the accents %j without stalling', pair => {
+    const start = performance.now()
+    expect([...roomMentions(`a${accents} a${pair.repeat(50_000)} @Codex`, team).targets]).toEqual(['a'])
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
+  it('reads millions of accents in one run without an error', () => {
+    expect([...roomMentions(`@Codex a${'\u0301'.repeat(6_000_000)}`, team).targets]).toEqual(['a'])
   })
 
   it('reads many opening quotes of one kind before a closing quote of the other', () => {
