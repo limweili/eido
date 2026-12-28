@@ -83,6 +83,7 @@ export function createBoardCatalogActions(
     applyVersionChunkBatchToSaved,
     flushBufferedBackgroundChunksForIdea,
     boardRoomUsed,
+    profileIsFull,
     admitNewContent,
   }: BoardSaving & ProfileRoomChecks & FollowUpDestinations & ProfileAuthority & BackgroundWrites & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
 ): BoardCatalogActions {
@@ -598,7 +599,7 @@ export function createBoardCatalogActions(
                 const activeNow = id === get().currentIdeaId
                 flushDeferredPackagedProfileState(profilePersistence)
                 deleteSubmitted = true
-                const hydration = await profilePersistence.deleteIdea(id)
+                const hydration = await profilePersistence.deleteIdea(id, { inOneSave: profileIsFull() })
                 if (typeof window !== 'undefined' && !hydration.ideas.some(idea => idea.id === id)) {
                   void window.eidoWorkspaces?.forgetBoardFolders?.(id).catch(() => undefined)
                 }

@@ -38,6 +38,7 @@ const deletedCard = (id: string, size: number) => ({
 }) as unknown as IntentLogEvent
 
 const duplicateIdea = vi.fn()
+const deleteIdea = vi.fn(async () => { throw new Error('not deleted') })
 const importIdeaClosure = vi.fn()
 const restoreRecovery = vi.fn()
 
@@ -59,6 +60,7 @@ function openProfile(boards: { open: SavedBoard; other: SavedBoard }) {
       captureAuthoritativeMutationProgress: () => false,
       flush: async () => ({ generation: 1, nativeGeneration: 1, revision: 2 }),
       duplicateIdea,
+      deleteIdea,
       importIdeaClosure,
       restoreRecovery,
     } as unknown as ProfileRendererPersistence,
@@ -277,4 +279,10 @@ it('counts the files of replies when an undo brings an Answer back', async () =>
   expect(store().profileRoomNotice?.kind).toBe('full')
   expect(profileRoomUsed(store().snapshot()) + 100_000).toBeLessThan(950_000 + 5_000)
   expect(store().undoStack.length).toBeGreaterThan(0)
+})
+
+it.each([[430_000, false], [460_000, true]])('with %i bytes of files, deletes a Board in one save: %s', async (size, inOneSave) => {
+  openProfile({ open: board([card('note')]), other: board([card('far', file('old', size))]) })
+  await store().deleteIdea('other')
+  expect(deleteIdea).toHaveBeenCalledWith('other', { inOneSave })
 })

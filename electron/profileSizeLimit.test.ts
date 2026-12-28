@@ -4,19 +4,22 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Card, CardAsset, FollowUpThread, IntentLogEvent, SavedBoard } from '../src/graph/types'
+import { unavailableAssetUrl } from '../src/graph/unreadable'
 import { createSeedMod } from '../src/mods'
 import { createCompleteProfileFixture } from '../src/persistence/fixtures/profileLogicalProjectionFixture'
+import { hydrateProfileLogicalDocument, projectProfileSnapshot } from '../src/persistence/profileLogicalProjection'
 import { createDirectProfileModInstance } from '../src/persistence/profileModRecords'
 import { PROFILE_ROOM_BYTES, profileRoomUsed } from '../src/persistence/profileRoom'
 import { useProfile020, type OpenedProfile } from './fixtures/profile020'
 import { acquireSqliteProfileOwner } from './sqliteProfileOwnerCoordinator'
-import { keepProfileOpenable, measureProfileRoom } from './sqliteProfileRoom'
+import { keepProfileOpenable, measureProfileRoom, profileOpenedBytes } from './sqliteProfileRoom'
 import { openSqliteRuntime } from './sqliteRuntime'
 
 vi.mock('../src/persistence/profileRoom', async (original) => ({
   ...await original<typeof import('../src/persistence/profileRoom')>(),
   PROFILE_ROOM_BYTES: { largeSave: 0, anySave: 0, opens: 0 },
   PROFILE_LARGE_SAVE_BYTES: 50_000,
+  PROFILE_OPENING_MARGIN_BYTES: 0,
 }))
 
 const disk = vi.hoisted(() => ({ locked: false }))
@@ -171,6 +174,37 @@ it('lets only the app use the spare room past the last limit', async () => {
     .rejects.toThrow('idea-remap-too-large')
   await eido.saveBoard(adding(note('typed', 'typed')))
   expect((await eido.board()).cards.some(({ id }) => id === 'typed')).toBe(true)
+})
+
+it('counts files in the size that opens, but not files that are missing from the disk', async () => {
+  const { root } = await measured((eido) => eido.saveBoard(adding(note('file', 'x', [pdf('file', 1_000_001)]))))
+  setLimits(0, 0, 1_000_000)
+  const withFiles = await open(root)
+  await expect(withFiles.saveBoard(adding(note('typed', 'typed')))).rejects.toThrow('idea-remap-too-large')
+  await withFiles.close()
+  rmSync(path.join(root, 'profile.sqlite.blobs', 'sha256'), { recursive: true })
+  const eido = await open(root)
+  await eido.saveBoard(adding(note('typed', 'typed')))
+  expect((await eido.board()).cards.some(({ id }) => id === 'typed')).toBe(true)
+})
+
+it('counts the exact size that opens, with and without missing files', () => {
+  const { snapshot, projectAsset, hydrateAsset } = createCompleteProfileFixture()
+  const ideas = snapshot.ideas.map((idea) => ({ ...idea, name: 'caf\u00e9 \u677f \u{1f600}'.repeat(20) }))
+  const document = projectProfileSnapshot({ ...snapshot, ideas }, projectAsset)
+  const sizeOpened = (hydrate: typeof hydrateAsset) => Buffer.byteLength(JSON.stringify(
+    hydrateProfileLogicalDocument(document, hydrate),
+  ))
+  const missing = new Set<string>()
+  const opened = sizeOpened((file) => {
+    missing.add(`${file.sha256}:${file.size}`)
+    return hydrateAsset(file)
+  })
+  expect(missing.size).toBeGreaterThan(0)
+  expect(profileOpenedBytes(document, new Set())).toBe(opened)
+  expect(profileOpenedBytes(document, missing)).toBe(sizeOpened((file) => ({
+    ...hydrateAsset(file), dataUrl: unavailableAssetUrl(file.sha256),
+  })))
 })
 
 const deletedNote = (id: string, file: CardAsset): IntentLogEvent => ({

@@ -3,11 +3,18 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
-import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
-import { flushDeferredPackagedProfileState } from '../src/graph/store/profileCapture'
+import {
+  captureCurrentProfileRendererCommitState,
+  configureGraphPersistence,
+  resetGraphPersistenceForTests,
+  useGraph,
+} from '../src/graph/store'
+import { flushDeferredPackagedProfileState, profileRendererCheckpointPersistence } from '../src/graph/store/profileCapture'
+import { ASK_V3_META_KEY } from '../src/brain/askMode'
 import type { Card, SavedBoard } from '../src/graph/types'
-import { PROFILE_ROOM_BYTES } from '../src/persistence/profileRoom'
+import { PROFILE_OPENING_MARGIN_BYTES, PROFILE_ROOM_BYTES } from '../src/persistence/profileRoom'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
+import { noteLinkPreviews } from '../src/shared/linkPreview'
 import { createInstalledProfileRouter } from './installedProfileRouter'
 import { createInstalledProfileBridge, type ProfileBridgeRequest } from './profileBridgeContract'
 import type { ProfileUtilityClient } from './profileUtilityClient'
@@ -22,9 +29,12 @@ vi.mock('../src/persistence/profileRoom', async (original) => ({
   PROFILE_ROOM_BYTES: { warning: 1e9, newFiles: 1e9, undo: 1e9, largeSave: 1e9, anySave: 1e9, opens: 1e9 },
   PROFILE_LARGE_SAVE_BYTES: 20_000,
   PROFILE_SPARE_ROOM_BYTES: 20_000,
+  PROFILE_SMALL_SPARE_ROOM_BYTES: 8_000,
+  PROFILE_SMALL_SAVES_ONLY_BYTES: 30_000,
+  PROFILE_OPENING_MARGIN_BYTES: 5_000,
 }))
 
-const limits = PROFILE_ROOM_BYTES as Record<'largeSave' | 'anySave' | 'opens', number>
+const limits = PROFILE_ROOM_BYTES as Record<'newFiles' | 'largeSave' | 'anySave' | 'opens', number>
 const AT = '2026-07-19T00:00:00.000Z'
 const roots: string[] = []
 const owners: SqliteProfileOwnerCoordinator[] = []
@@ -61,7 +71,7 @@ const answering = board([
 
 afterEach(async () => {
   resetGraphPersistenceForTests()
-  Object.assign(limits, { largeSave: 1e9, anySave: 1e9, opens: 1e9 })
+  Object.assign(limits, { newFiles: 1e9, largeSave: 1e9, anySave: 1e9, opens: 1e9 })
   for (const owner of owners.splice(0)) await owner.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -125,6 +135,18 @@ async function start(root: string, boards: Record<string, SavedBoard>) {
   }
   return {
     save,
+    agentEdit: async (edit = () => {}) => {
+      await persistence.beginAuthoritativeMutation(captureCurrentProfileRendererCommitState())
+      edit()
+      await persistence.sealAuthoritativeMutation(captureCurrentProfileRendererCommitState())
+      await persistence.finishAuthoritativeMutation()
+    },
+    quit: async () => {
+      await profileRendererCheckpointPersistence().runSerializedCheckpoint!(captureCurrentProfileRendererCommitState)
+      resetGraphPersistenceForTests()
+      await owner.close()
+      return roomUsed(root)
+    },
     saved: async () => {
       const snapshot = await owner.snapshot()
       if (!snapshot.ok) throw new Error(snapshot.message)
@@ -148,7 +170,21 @@ async function savedProfile(boards: Record<string, SavedBoard>, edit = () => {})
 }
 
 function limitTo(room: number) {
-  Object.assign(limits, { largeSave: room, anySave: room, opens: room + 100_000 })
+  Object.assign(limits, { newFiles: room - 10_000, largeSave: room, anySave: room, opens: room + 100_000 })
+}
+
+async function openedBytes(root: string, boards: Record<string, SavedBoard>) {
+  const eido = await start(root, boards)
+  const bytes = Buffer.byteLength(JSON.stringify(await eido.saved()))
+  await eido.close()
+  return bytes
+}
+
+function writeAutomaticMarks() {
+  store().growCardForAttachmentPanels('picture', ['images'], 'already-there')
+  store().ensureNoteLinkPreview('picture', 'https://example.com/page')
+  store().setLinkPreview('picture', { url: 'https://example.com/page', status: 'fallback' })
+  store().failLocalHtmlPreview('page', 'source')
 }
 
 async function typeUntilRefused(eido: Awaited<ReturnType<typeof start>>, id: string) {
@@ -159,30 +195,111 @@ async function typeUntilRefused(eido: Awaited<ReturnType<typeof start>>, id: str
   throw new Error('Expected a refused save')
 }
 
-it.each([-8_000, 0, 60])('starts again and again with %i bytes of room, and can delete a Board', async (room) => {
-  const cards = [
+const boardsWithMarksToWrite = () => ({
+  open: board([
     note('picture', 'https://example.com/page'),
     note('page', 'x', { localHtmlPreview: { sourceId: 'source', name: 'page.html', status: 'loading' } }),
-  ]
-  const boards = { open: board(cards), other: board([note('long', 'w'.repeat(5_000))]) }
+  ]),
+  other: board([note('long', 'w'.repeat(100_000))]),
+})
+
+it.each([
+  ['past the save limit', -8_000],
+  ['at the save limit', 0],
+  ['60 bytes below the save limit', 60],
+])('starts again and again %s, and can delete a Board', async (_where, room) => {
+  const boards = boardsWithMarksToWrite()
   const { root, used } = await savedProfile(boards, () => store().addCardAssets('picture', [picture()]))
   limitTo(used + room)
-
   for (let restart = 0; restart < 3; restart += 1) {
     const eido = await start(root, boards)
-    store().growCardForAttachmentPanels('picture', ['images'], 'already-there')
-    store().ensureNoteLinkPreview('picture', 'https://example.com/page')
-    store().failLocalHtmlPreview('page', 'source')
+    writeAutomaticMarks()
     expect(await eido.save()).toBeNull()
-    expect(store()).toMatchObject({ profileStartupState: 'ready', saveState: 'saved' })
-    await eido.close()
+    await store().loadIdea('other')
+    await store().loadIdea('open')
+    await eido.agentEdit(writeAutomaticMarks)
+    expect(noteLinkPreviews(store().cards.find(({ id }) => id === 'picture'))).toMatchObject([{ status: 'fallback' }])
+    expect(store().profileStartupState).toBe('ready')
+    await eido.quit()
   }
 
   const eido = await start(root, boards)
   await store().deleteIdea('other')
   expect(await eido.save()).toBeNull()
   expect(Object.keys((await eido.saved()).boards)).toEqual(['open'])
+  expect(await eido.quit()).toBeLessThan(used)
+}, 60_000)
+
+const askWithStoppedReply = (): Card => ({
+  id: 'ask', kind: 'askAi', blocks: [{ id: 'ask-text', text: 'Question' }], position: { x: 0, y: 0 },
+  meta: { [ASK_V3_META_KEY]: {
+    versions: [{ id: 'version', messages: [{ id: 'reply', role: 'assistant', text: 'Part', streaming: true }] }],
+  } },
+})
+
+it.each([
+  ['marks to write', () => boardsWithMarksToWrite().open],
+  ['no saved AI settings', () => board([note('plain', 'x')])],
+  ['a reply that was cut off', () => board([askWithStoppedReply()])],
+  ['old highlighted text', () => board([note('old', 'some ==marked== text')])],
+])('starts, takes agent edits and closes after changes were refused, on a Board with %s', async (_what, make) => {
+  const boards = { first: board([note('typed', 'x')]), untouched: make() }
+  const { root, used } = await savedProfile(boards)
+  const opens = 40_000 + await openedBytes(root, boards)
+  limitTo(used - 8_000)
+  limits.opens = opens
+  for (let restart = 0; restart < 5; restart += 1) {
+    const full = await start(root, boards)
+    store().addCard('note', { x: 0, y: 0 })
+    await typeUntilRefused(full, store().cards.at(-1)!.id)
+    await full.close()
+  }
+  for (let restart = 0; restart < 3; restart += 1) {
+    const eido = await start(root, boards)
+    await store().loadIdea('untouched')
+    writeAutomaticMarks()
+    expect(await eido.save()).toBeNull()
+    await eido.agentEdit(writeAutomaticMarks)
+    await eido.quit()
+  }
+  const eido = await start(root, boards)
+  store().addCard('note', { x: 0, y: 0 })
+  expect(await eido.save()).toBeNull()
+  await eido.quit()
+}, 60_000)
+
+it('can delete the only Board at the exact size that opens', async () => {
+  const boards = { only: board([note('long', 'w'.repeat(5_000))]) }
+  const { root, used } = await savedProfile(boards)
+  const opens = await openedBytes(root, boards)
+  limitTo(used - 1_000)
+  limits.opens = opens
+  const eido = await start(root, boards)
+  await store().deleteIdea('only')
+  expect(await eido.save()).toBeNull()
+  const saved = await eido.saved()
+  expect(saved.ideas).toMatchObject([{ id: saved.activeIdeaId, name: 'Untitled idea' }])
+  expect(store()).toMatchObject({ currentIdeaId: saved.activeIdeaId, cards: [], profileStartupState: 'ready' })
+  store().addCard('note', { x: 0, y: 0 })
+  expect(await eido.save()).toBeNull()
   expect(await eido.close()).toBeLessThan(used)
+}, 60_000)
+
+it('takes small edits close to the size that opens, also with much text', async () => {
+  const boards = { open: board([note('typed', 'x')]), other: board([note('long', 'w'.repeat(200_000))]) }
+  const { root, used } = await savedProfile(boards)
+  const opens = 9_000 + await openedBytes(root, boards)
+  limitTo(used - 8_000)
+  limits.opens = opens
+  const eido = await start(root, boards)
+  store().setCardTitle('typed', 'typed when full')
+  expect(await eido.save()).toBeNull()
+  store().setCardTitle('typed', 't'.repeat(4_000))
+  expect(await eido.save()).toBe('too-large')
+  await eido.close()
+  expect(await openedBytes(root, boards)).toBeLessThanOrEqual(opens)
+  await start(root, boards)
+  expect(store().cards[0]!.title).toBe('typed when full')
 }, 60_000)
 
 it('can delete the only Board after a change was refused', async () => {
@@ -226,10 +343,11 @@ it('keeps the saved part of an AI answer when the rest is refused, and starts ag
 it('never grows past the size that opens, however often Eido starts again', async () => {
   const boards = { only: board([note('typed', 'x')]) }
   const { root, used } = await savedProfile(boards)
+  const opens = 37_000 + await openedBytes(root, boards)
   limitTo(used)
-  limits.opens = used + 30_000
+  limits.opens = opens
   let previous = used
-  for (let restart = 0; restart < 5; restart += 1) {
+  for (let restart = 0; restart < 16; restart += 1) {
     const eido = await start(root, boards)
     store().addCard('note', { x: 0, y: 0 })
     await typeUntilRefused(eido, store().cards.at(-1)!.id)
@@ -237,8 +355,13 @@ it('never grows past the size that opens, however often Eido starts again', asyn
     expect(now).toBeGreaterThanOrEqual(previous)
     previous = now
   }
+  for (let restart = 0; restart < 2; restart += 1) {
+    const refusedBefore = await start(root, boards)
+    await refusedBefore.agentEdit()
+    await refusedBefore.quit()
+  }
   const eido = await start(root, boards)
   const opened = Buffer.byteLength(JSON.stringify(await eido.saved()))
-  expect(opened).toBeGreaterThan(used)
-  expect(opened).toBeLessThanOrEqual(limits.opens)
+  expect(opened).toBeGreaterThan(opens - PROFILE_OPENING_MARGIN_BYTES - 2_000)
+  expect(opened).toBeLessThanOrEqual(limits.opens - PROFILE_OPENING_MARGIN_BYTES)
 }, 60_000)

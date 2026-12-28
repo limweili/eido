@@ -452,7 +452,7 @@ export function moveProfileHead(runtime: SqliteRuntime, move: Readonly<{
   revision: number
   activeIdeaId: string
   updatedAt: string
-  mayUseSpareRoom?: boolean
+  openedBytes?: (missing: ReadonlySet<string>) => number
 }>): boolean {
   keepProfileOpenable(runtime, move)
   const result = runtime.prepare(`

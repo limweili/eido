@@ -1,9 +1,14 @@
 import { statSync } from 'node:fs'
 import { Data } from 'effect'
+import { unavailableAssetUrl } from '../src/graph/unreadable'
+import { hydrateProfileLogicalAsset } from '../src/persistence/profileAssetKernel'
+import { hydrateProfileLogicalDocument, type ProfileLogicalDocument } from '../src/persistence/profileLogicalProjection'
 import {
   PROFILE_LARGE_SAVE_BYTES,
-  PROFILE_OPENED_TEXT_WEIGHT,
+  PROFILE_OPENING_MARGIN_BYTES,
   PROFILE_ROOM_BYTES,
+  PROFILE_SMALL_SAVES_ONLY_BYTES,
+  PROFILE_SMALL_SPARE_ROOM_BYTES,
   PROFILE_SPARE_ROOM_BYTES,
   PROFILE_TEXT_WEIGHT,
 } from '../src/persistence/profileRoom'
@@ -25,12 +30,12 @@ const fileBytes = (file: string) => `CASE
   ELSE 4 * ((MIN(CAST(json_extract(${file}, '$.size') AS INTEGER), ${LARGEST_FILE_BYTES}) + 2) / 3)
 END`
 
-const roomUsedSql = (textWeight: number) => `
+const ROOM_USED_SQL = `
 WITH missing_files(keys) AS (SELECT ?)
 SELECT CAST(COALESCE(SUM(
-  (${textWeight} * octet_length(payload_json) - CASE
+  (${PROFILE_TEXT_WEIGHT} * octet_length(payload_json) - CASE
     WHEN instr(payload_json, '"data:') > 0 AND json_valid(payload_json) THEN (
-      SELECT COALESCE(SUM(octet_length(atom)), 0) * ${textWeight - 1}
+      SELECT COALESCE(SUM(octet_length(atom)), 0) * ${PROFILE_TEXT_WEIGHT - 1}
       FROM json_tree(payload_json)
       WHERE type = 'text' AND substr(atom, 1, 5) = 'data:'
     )
@@ -49,9 +54,6 @@ SELECT CAST(COALESCE(SUM(
 ), 0) AS INTEGER) AS used
 FROM profile_records
 WHERE profile_id = ?`
-
-const ROOM_USED_SQL = roomUsedSql(PROFILE_TEXT_WEIGHT)
-const OPENED_SIZE_SQL = roomUsedSql(PROFILE_OPENED_TEXT_WEIGHT)
 
 const SAVED_FILES_SQL = `
 SELECT DISTINCT ${fileKey('file')} AS file_key
@@ -119,13 +121,25 @@ export function measureProfileRoom(runtime: SqliteRuntime, databasePath: string)
   return room.used
 }
 
+export function profileOpenedBytes(document: ProfileLogicalDocument, missing: ReadonlySet<string>): number {
+  let fileContentBytes = 0
+  const opened = hydrateProfileLogicalDocument(document, (file) => {
+    if (missing.has(`${file.sha256}:${file.size}`)) {
+      return hydrateProfileLogicalAsset(file, unavailableAssetUrl(file.sha256))
+    }
+    fileContentBytes += 4 * Math.ceil(file.size / 3)
+    return hydrateProfileLogicalAsset(file, `data:${file.mimeType};base64,`)
+  }, { validateLocalAssetBytes: false, roundTrip: false })
+  return fileContentBytes + Buffer.byteLength(JSON.stringify(opened))
+}
+
 export function keepProfileOpenable(
   runtime: SqliteRuntime,
-  { profileId, fromRevision, revision, mayUseSpareRoom }: Readonly<{
+  { profileId, fromRevision, revision, openedBytes }: Readonly<{
     profileId: string
     fromRevision: number
     revision: number
-    mayUseSpareRoom?: boolean
+    openedBytes?: (missing: ReadonlySet<string>) => number
   }>,
 ): void {
   const measured = measuredRooms.get(runtime)
@@ -144,9 +158,12 @@ export function keepProfileOpenable(
     room = measureSavedRecords(runtime, profileId, missing)
     const added = room.used - before.used
     const limit = added > PROFILE_LARGE_SAVE_BYTES ? PROFILE_ROOM_BYTES.largeSave : PROFILE_ROOM_BYTES.anySave
-    const fitsInSpareRoom = () => mayUseSpareRoom === true
-      && room.used - measured.whenOpened.used <= PROFILE_SPARE_ROOM_BYTES
-      && readInteger(runtime.prepare(OPENED_SIZE_SQL).get(missing, profileId), 'used') <= PROFILE_ROOM_BYTES.opens
+    const addedSinceOpened = room.used - measured.whenOpened.used
+    const keptForSmallSaves = addedSinceOpened <= PROFILE_SMALL_SPARE_ROOM_BYTES ? 0 : PROFILE_SMALL_SAVES_ONLY_BYTES
+    const fitsInSpareRoom = () => openedBytes !== undefined
+      && addedSinceOpened <= PROFILE_SPARE_ROOM_BYTES
+      && openedBytes(new Set(JSON.parse(missing) as string[]))
+        <= PROFILE_ROOM_BYTES.opens - PROFILE_OPENING_MARGIN_BYTES - keptForSmallSaves
     if (added > 0 && room.used > limit && !fitsInSpareRoom()) {
       throw new ProfileTooLarge({ message: 'SQLite Profile would become too large to open again' })
     }

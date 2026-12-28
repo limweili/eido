@@ -1,8 +1,10 @@
 import { expect, it } from 'vitest'
 import { PROFILE_GUI_CAPTURE_MAX_BYTES } from './profileGuiSaveScheduler'
 import {
-  PROFILE_OPENED_TEXT_WEIGHT,
+  PROFILE_OPENING_MARGIN_BYTES,
   PROFILE_ROOM_BYTES,
+  PROFILE_SMALL_SAVES_ONLY_BYTES,
+  PROFILE_SMALL_SPARE_ROOM_BYTES,
   PROFILE_SPARE_ROOM_BYTES,
   PROFILE_TEXT_WEIGHT,
   profileRoomUsed,
@@ -18,7 +20,9 @@ it('refuses growth before Eido can no longer open the Boards, and never for a Pr
 it('keeps spare room for the app below the size that opens', () => {
   expect(PROFILE_ROOM_BYTES.opens).toBe(PROFILE_GUI_CAPTURE_MAX_BYTES)
   expect(PROFILE_SPARE_ROOM_BYTES).toBe(1024 * 1024)
-  expect(PROFILE_OPENED_TEXT_WEIGHT).toBeGreaterThanOrEqual(1.27)
+  expect(PROFILE_OPENING_MARGIN_BYTES).toBe(64 * 1024)
+  expect(PROFILE_SMALL_SPARE_ROOM_BYTES).toBe(512 * 1024)
+  expect(PROFILE_ROOM_BYTES.opens - PROFILE_SMALL_SAVES_ONLY_BYTES).toBe(368 * 1024 * 1024)
 })
 
 it('measures at least the saved size, and wide text by its saved bytes', () => {

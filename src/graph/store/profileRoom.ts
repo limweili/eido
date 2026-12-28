@@ -52,6 +52,7 @@ export function createProfileRoom(set: SetGraph, get: GetGraph) {
       if (get().profileRoomNotice || !packagedProfilePersistence()) return
       if (allRoomUsed() >= PROFILE_ROOM_BYTES.warning) tellProfileRoom('nearly-full')
     },
+    profileIsFull: () => allRoomUsed() >= PROFILE_ROOM_BYTES.newFiles,
     admitNewContent: (bytes: number) => admit(bytes, PROFILE_ROOM_BYTES.newFiles),
     admitUndo: (bytes: number) => admit(bytes, PROFILE_ROOM_BYTES.undo),
   }

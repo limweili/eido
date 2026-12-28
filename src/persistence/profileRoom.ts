@@ -4,7 +4,6 @@ import { jsonStringUtf8Bytes } from './profileGuiSaveScheduler'
 const MIB = 1024 * 1024
 
 export const PROFILE_TEXT_WEIGHT = 2.5
-export const PROFILE_OPENED_TEXT_WEIGHT = 1.3
 export const PROFILE_ROOM_BYTES = Object.freeze({
   warning: 260 * MIB,
   newFiles: 310 * MIB,
@@ -15,6 +14,9 @@ export const PROFILE_ROOM_BYTES = Object.freeze({
 })
 export const PROFILE_LARGE_SAVE_BYTES = MIB
 export const PROFILE_SPARE_ROOM_BYTES = MIB
+export const PROFILE_SMALL_SPARE_ROOM_BYTES = MIB / 2
+export const PROFILE_SMALL_SAVES_ONLY_BYTES = 16 * MIB
+export const PROFILE_OPENING_MARGIN_BYTES = MIB / 16
 
 const knownRoom = new WeakMap<object, number>()
 
