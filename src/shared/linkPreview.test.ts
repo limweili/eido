@@ -83,12 +83,14 @@ describe('shared link preview URL parsing', () => {
     expect(webUrlsInText('[a](b[c)[d](https://d.test)')).toEqual(['https://d.test'])
     expect(webUrlsInText('[https://a.test/label](https://b.test)')).toEqual(['https://b.test'])
     expect(webUrlsInText('[a\n[https://a.test](https://b.test)')).toEqual(['https://b.test'])
+    expect(webUrlsInText('[a] [https://a.test](https://b.test)')).toEqual(['https://b.test'])
     expect(webUrlsInText('HTTPS://a.test')).toEqual(['HTTPS://a.test'])
   })
 
   it('reads a long run of brackets without stalling', () => {
     const start = performance.now()
     expect(webUrlsInText(`https://a.test\n${'['.repeat(60_000)}`)).toEqual(['https://a.test'])
+    expect(webUrlsInText(`https://a.test\n${']'.repeat(60_000)}${'['.repeat(60_000)}`)).toEqual(['https://a.test'])
     expect(performance.now() - start).toBeLessThan(1_000)
   })
 

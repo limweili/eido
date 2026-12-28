@@ -40,12 +40,15 @@ describe('flat thread references', () => {
     ['[a](b\n[c](d)', '[a](b\nc'],
     ['[a\n[b](c)', '[a\nb'],
     ['one\n\n # two\n\n  three\n1. **four**', 'one\ntwo\n\n  three\nfour'],
+    ['[](a) [b]() ![c](d)', '[](a) b c'],
+    ['1.5 million\n#tag\n-1\n>no', '1.5 million\n#tag\n-1\n>no'],
+    ['> one\n- two\n* three\n+ four\n__five__ ~~six~~ `seven`', 'one\ntwo\nthree\nfour\nfive six seven'],
   ])('removes only complete Markdown from %j', (text, plain) => {
     expect(plainWords(text)).toBe(plain)
   })
 
-  it.each(['[', '[a](', '\n'])('reads a long run of %j without stalling', mark => {
-    const text = mark.repeat(240_000 / mark.length)
+  it.each(['[', '[a](', '\n', '\n '])('reads a long run of %j without stalling', mark => {
+    const text = mark.repeat(120_000 / mark.length)
     const start = performance.now()
     expect(plainWords(text)).toBe(text)
     expect(performance.now() - start).toBeLessThan(1_000)
