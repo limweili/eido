@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createProfileCapabilities,
   PROFILE_CONTRACT_VERSIONS,
@@ -1866,6 +1866,41 @@ describe('installed Profile router', () => {
     await closeEntered.promise
     controlled.exit(0)
     await expect(shutdown).resolves.toEqual({ state: 'flushed', generation: 0, revision: 4 })
+  })
+
+  it.each(['while it waits for the window', 'while it waits behind another change'])('drops a change that is not saved yet when its Agent session closes %s', async (moment) => {
+    const waiting = deferred<void>()
+    const release = deferred<void>()
+    const operations: string[] = []
+    const cancel = vi.fn(async () => undefined)
+    const router = await createInstalledProfileRouter({
+      client: fakeClient(async (operation, payload) => {
+        operations.push(operation)
+        if (operation === 'hydrate') return ok(profileSnapshot(4))
+        if (operation === 'confirm-revision') return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+        throw new Error(`Unexpected operation ${operation}`)
+      }, readyAt(4)),
+      trustedActorId: 'desktop-owner',
+      createHydrationEpoch: createSequentialHydrationEpoch(),
+      async acquireRendererAgentMutationBarrier() {
+        waiting.resolve()
+        await release.promise
+        const checkpoint = { generation: 0, nativeGeneration: 0, revision: 4 }
+        return { checkpoint, async sealForTerminalDrain() { return checkpoint }, async complete() { throw new Error('nothing was saved') }, cancel }
+      },
+      createIdentity: () => ({ clientTxnId: 'unused-client', idempotencyKey: 'unused-idempotency', committedAt: '2026-07-18T00:00:00.000Z' }),
+    })
+    const opened = router.openAgentService({ client: 'codex', sessionId: 'stopped' })
+    if (!opened.ok) throw new Error(opened.message)
+    const change = (idempotencyKey: string) => opened.value.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision: 4, idempotencyKey, dryRun: false, commands: [] })
+    const changes = [change('first'), ...(moment.includes('behind') ? [change('second')] : [])]
+    await waiting.promise
+    const closed = opened.value.close()
+    release.resolve()
+    for (const outcome of await Promise.all(changes)) expect(outcome).toMatchObject({ ok: false, code: 'busy' })
+    await closed
+    expect(operations).not.toContain('apply-agent-command-batch')
+    expect(cancel).toHaveBeenCalledTimes(1)
   })
 
   it('closes an Agent session only after the work it accepted has finished', async () => {

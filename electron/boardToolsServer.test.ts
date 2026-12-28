@@ -171,6 +171,24 @@ describe('Board tools server', () => {
     expect(asked.map(({ detail }) => detail!.split('\n')[0])).toEqual(['Plan the launch', 'Plan the launch (now: My new text)'])
   })
 
+  it('keeps a Card that the person rewrites while the question waits', async () => {
+    let rewrite = async () => undefined as unknown
+    const { profile, tools, asked } = await openBoard(async () => { await rewrite(); return true })
+    const { call } = await connect(tools)
+    const status = await profile.service.status()
+    if (!status.ok) throw new Error('Synthetic Profile is not ready')
+    const { revision } = status.value
+    rewrite = () => profile.service.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision: revision, idempotencyKey: 'person', dryRun: false,
+      commands: [{ version: 1, id: 'person', name: 'card.update-content', payload: { ideaId: 'idea-main', cardId: 'main-1', body: 'My new text' } }] })
+    const remove = (expectedRevision: number) => call('command_batch', { version: 1, schemaVersion: 1, expectedRevision, idempotencyKey: `delete-${expectedRevision}`, dryRun: false,
+      commands: [{ version: 1, id: 'command-0', ...deleteCard('idea-main', 'main-1') }] })
+    expect(await remove(revision + 1)).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    expect(asked).toHaveLength(0)
+    expect(await remove(revision)).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    expect(asked).toHaveLength(1)
+    expect(await profile.cards('idea-main')).toEqual(['main-1', 'main-2'])
+  })
+
   it('shows the name a Card had before the agent renamed it', async () => {
     const { tools, asked } = await openBoard(false)
     const { change } = await connect(tools)

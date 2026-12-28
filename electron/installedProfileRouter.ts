@@ -1027,6 +1027,7 @@ export async function createInstalledProfileRouter(
         }))
       }
       const run = async (): Promise<ProfileServiceResult<ProfileAgentCommandBatchReceipt>> => {
+        if (!sessionAdmitting) return profileServiceFailure('busy')
         const acquireBarrier = options.acquireRendererAgentMutationBarrier
         if (!acquireBarrier) return profileServiceFailure('internal')
         let barrier: InstalledProfileAgentMutationBarrier
@@ -1050,6 +1051,7 @@ export async function createInstalledProfileRouter(
               || barrier.checkpoint.revision !== flushed.value.revision) {
               protocolCorruption('Renderer Agent barrier did not match active Profile authority')
             }
+            if (!sessionAdmitting) return { outcome: profileServiceFailure('busy') }
             mutationDispatched = true
             const applied = await options.client.request(
               'apply-agent-command-batch',

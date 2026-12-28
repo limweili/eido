@@ -14,7 +14,7 @@ export function createHarnessPermissions(show: (permissions: readonly AiHarnessP
     if (closed || withdrawn?.aborted) return resolve(false)
     const id = randomUUID()
     const detail = permissionDetail(question.detail)
-    if (detail && Buffer.byteLength(detail) > AI_HARNESS_PERMISSION_DETAIL_MAX) return resolve(false)
+    if (isTooLongToShow(question)) return resolve(false)
     const settle = (allowed: boolean) => {
       if (!waiting.delete(id)) return
       withdrawn?.removeEventListener('abort', withdraw)
@@ -35,6 +35,10 @@ export function createHarnessPermissions(show: (permissions: readonly AiHarnessP
       for (const { settle } of [...waiting.values()]) settle(false)
     },
   }
+}
+
+export function isTooLongToShow({ detail }: HarnessPermissionQuestion): boolean {
+  return Buffer.byteLength(permissionDetail(detail) ?? '') > AI_HARNESS_PERMISSION_DETAIL_MAX
 }
 
 const UNREMARKABLE_INPUT = /^(description|timeout|waitmsbeforeasync|toolsummary|toolaction|safetoautorun)$/i

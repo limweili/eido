@@ -624,7 +624,7 @@ describe('interactive CLI transport', () => {
       await f.run
     })
 
-    it.each(['stop', 'failure', 'answer', 'exit'] as const)('ends Board access and closes the question on %s, before the tool has closed', async (ending) => {
+    it.each(['stop', 'failure', 'answer', 'exit', 'crash with a helper left'] as const)('ends Board access and closes the question on %s, before the tool has closed', async (ending) => {
       const close = vi.fn(async () => undefined)
       const f = await waiting('codex', { openBoardTools: async () => ({ ...await openBoardTools(), close }) })
       f.child.kill.mockImplementation(() => true)
@@ -640,9 +640,20 @@ describe('interactive CLI transport', () => {
         f.reply({ method: 'turn/completed', params: { ...about, turn: { id: 'turn', status: 'completed' } } })
       }
       if (ending === 'exit') f.child.emit('close', 1)
+      if (ending === 'crash with a helper left') f.child.emit('exit', 1)
       await vi.waitFor(() => expect(close).toHaveBeenCalled())
       expect(f.shown.at(-1)).toEqual([])
       if (ending !== 'exit') f.child.emit('close', 0)
+      await f.run
+    })
+
+    it('ends Board access when Claude finishes its answer, before the tool has closed', async () => {
+      const close = vi.fn(async () => undefined)
+      const f = await waiting('claude-code', { openBoardTools: async () => ({ ...await openBoardTools(), close }) })
+      f.child.kill.mockImplementation(() => true)
+      f.reply({ type: 'result', subtype: 'success', result: 'Done', session_id: 's' })
+      await vi.waitFor(() => expect(close).toHaveBeenCalled())
+      f.child.emit('close', 0)
       await f.run
     })
 

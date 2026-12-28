@@ -322,7 +322,7 @@ const runHarness = (
       if (!started.pid) Deferred.doneUnsafe(closed, Effect.succeed({ code: null, unavailable }))
       else if (!unavailable) fail()
     })
-    started.once('exit', terminate)
+    started.once('exit', () => { endAccess(); terminate() })
     started.once('close', (code) => { Deferred.doneUnsafe(closed, Effect.succeed({ code, unavailable })) })
   }
 

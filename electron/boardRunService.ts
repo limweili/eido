@@ -3,18 +3,21 @@ import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgent
 import {
   profileServiceFailure,
   type NormalizedProfileQuery,
+  type ProfileServiceFailure,
   type ProfileJsonValue,
   type ProfileQueryableRecordKind,
   type ProfileQueryItem,
   type ProfileServiceResult,
 } from '../src/persistence/profileServiceContract'
-import type { AskHarnessPermission } from './aiHarnessPermissions'
+import { isTooLongToShow, type AskHarnessPermission } from './aiHarnessPermissions'
 
 export const BOARD_RUN_OPERATIONS = [
   'profile.status', 'idea.list', 'graph.query', 'record.get', 'mod-template.list', 'command.batch',
   'agent.capabilities', 'graph.neighbors', 'graph.bounds', 'result.inspect',
 ] as const satisfies readonly ProfileGatewayOperationName[]
 
+const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
+const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
 
 type Described = Readonly<{ key: string; line: string; content?: string }>
@@ -88,14 +91,20 @@ export function createBoardRunService(
     }))
   }
 
-  async function mayDelete(request: ProfileAgentCommandRequest): Promise<boolean> {
+  const refuse = (message: string): ProfileServiceFailure => ({ ...profileServiceFailure('capability-denied'), message })
+
+  async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
+    if (!request.commands.some(({ name }) => name.endsWith('.delete'))) return undefined
+    const status = await base.status()
+    if (!status.ok) return status
+    if (request.expectedRevision > status.value.revision) return profileServiceFailure('conflict', { currentRevision: status.value.revision })
     const cards = new Set<string>()
     const connections = new Set<string>()
     for (const { name, payload } of request.commands) {
       if (!name.endsWith('.delete')) continue
       if ('cardId' in payload && typeof payload.cardId === 'string') cards.add(payload.cardId)
       else if ('connectionId' in payload) connections.add(payload.connectionId)
-      else return false
+      else return refuse(DELETE_REFUSED)
     }
     const unapproved = ({ key, content }: Described) => content === undefined || memory.approvedDeletes.get(key) !== content
     const [askedCards, askedConnections] = await Promise.all([
@@ -103,17 +112,18 @@ export function createBoardRunService(
       Promise.all([...connections].map(describeConnection)).then(items => items.filter(unapproved)),
     ])
     const asked = [...askedCards, ...askedConnections]
-    if (!asked.length) return true
-    const allowed = await ask({
+    if (!asked.length) return undefined
+    const question = {
       title: `Delete ${[count(askedCards.length, 'Card'), count(askedConnections.length, 'Connection')].filter(Boolean).join(' and ')}`,
       detail: [
         ...asked.map(({ line }) => line),
         ...(askedCards.length ? ['', `This also deletes the Connections, results and highlights of ${askedCards.length === 1 ? 'this Card' : 'these Cards'}.`] : []),
       ].join('\n'),
-    })
-    if (!allowed) return false
+    }
+    if (isTooLongToShow(question)) return refuse(DELETE_TOO_LONG)
+    if (!await ask(question)) return refuse(DELETE_REFUSED)
     for (const { key, content } of asked) if (content !== undefined) memory.approvedDeletes.set(key, content)
-    return true
+    return undefined
   }
 
   return Object.freeze({
@@ -130,10 +140,11 @@ export function createBoardRunService(
       if (!base.applyAgentCommandBatch || !request.commands.every(({ payload }) => (
         'ideaId' in payload && payload.ideaId === ideaId
       )) || request.commands.some(({ name }) => name === 'idea.activate')) return profileServiceFailure('capability-denied')
-      if (!request.dryRun && !await mayDelete(request)) {
-        return { ...profileServiceFailure('capability-denied'), message: 'Eido did not allow this delete: the person said no, or the list was too long to show. Do not try it again unless they ask for it.' }
+      if (!request.dryRun) {
+        const refusal = await refusalToDelete(request)
+        if (refusal) return refusal
+        await rememberNames(request)
       }
-      if (!request.dryRun) await rememberNames(request)
       const applied = await base.applyAgentCommandBatch(request)
       if (applied.ok && !request.dryRun) memory.approvedDeletes.clear()
       return applied
