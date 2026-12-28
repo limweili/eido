@@ -642,6 +642,8 @@ describe('requests that are refused', () => {
   it('asks to wait, not to add credit, when running requests fill the budget', async () => {
     const body = JSON.stringify(inFlightBudget)
     expect(body.slice(0, 200)).not.toContain('in_flight_budget')
+    serve(() => new Response(body, { status: 402 }))
+    expect(await failureOf(ask())).toMatchObject({ message: expect.stringMatching(/^http-402\b/) })
     useGraph.setState({ cards: [answerCard('ask')] })
     const fetchMock = serve(() => new Response(body, { status: 402 }))
     expect(await runInlineAnswer('ask', 'Q', model)).toBe('failed')

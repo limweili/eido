@@ -327,7 +327,7 @@ function createReasoningCollector() {
 function httpFailure(status: number, detail: string): AiError {
   if (status === 401) return new AiError('bad-key')
   if (status === 403) return new AiError('key-blocked')
-  if (status === 402 && detail.includes('in_flight_budget')) return new AiError('budget-in-use')
+  if (status === 402 && detail.includes('in_flight_budget')) return new AiError('http-402: in_flight_budget')
   const message = `http-${status}${detail ? ': ' + detail.slice(0, 200) : ''}`
   const limit = contextOverflowLimit(status, detail)
   return limit === undefined ? new AiError(message) : new ContextOverflowError(message, limit ?? undefined)
