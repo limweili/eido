@@ -171,6 +171,39 @@ describe('Board tools server', () => {
     expect(asked.map(({ detail }) => detail!.split('\n')[0])).toEqual(['Plan the launch', 'Plan the launch (now: My new text)'])
   })
 
+  it('keeps a Card that the person rewrites while the question waits', async () => {
+    let rewrite = async () => undefined as unknown
+    const { profile, tools, asked } = await openBoard(async () => { await rewrite(); return true })
+    const { call } = await connect(tools)
+    const status = await profile.service.status()
+    if (!status.ok) throw new Error('Synthetic Profile is not ready')
+    const { revision } = status.value
+    rewrite = () => profile.service.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision: revision, idempotencyKey: 'person', dryRun: false,
+      commands: [{ version: 1, id: 'person', name: 'card.update-content', payload: { ideaId: 'idea-main', cardId: 'main-1', body: 'My new text' } }] })
+    const remove = (expectedRevision: number) => call('command_batch', { version: 1, schemaVersion: 1, expectedRevision, idempotencyKey: `delete-${expectedRevision}`, dryRun: false,
+      commands: [{ version: 1, id: 'command-0', ...deleteCard('idea-main', 'main-1') }] })
+    expect(await remove(revision + 1)).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    expect(asked).toHaveLength(0)
+    expect(await remove(revision)).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    expect(asked).toHaveLength(1)
+    expect(await profile.cards('idea-main')).toEqual(['main-1', 'main-2'])
+  })
+
+  it('asks again when an approved Card has a new Connection', async () => {
+    const { profile, tools, asked } = await openBoard()
+    const { call, change } = await connect(tools)
+    const early = await call('command_batch', { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'early', dryRun: false,
+      commands: [{ version: 1, id: 'command-0', ...deleteCard('idea-main', 'main-1') }] })
+    expect(early).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    const status = await profile.service.status()
+    if (!status.ok) throw new Error('Synthetic Profile is not ready')
+    const linked = await profile.service.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision: status.value.revision, idempotencyKey: 'person', dryRun: false,
+      commands: [{ version: 1, id: 'person', name: 'connection.create', payload: { ideaId: 'idea-main', from: { cardId: 'main-2' }, to: { cardId: 'main-1' }, strength: 'strong', polarity: 'helps' } }] })
+    expect(linked.ok).toBe(true)
+    await change('retry', deleteCard('idea-main', 'main-1'))
+    expect(asked).toHaveLength(2)
+  })
+
   it('shows the name a Card had before the agent renamed it', async () => {
     const { tools, asked } = await openBoard(false)
     const { change } = await connect(tools)

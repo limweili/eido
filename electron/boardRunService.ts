@@ -3,18 +3,22 @@ import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgent
 import {
   profileServiceFailure,
   type NormalizedProfileQuery,
+  type ProfileServiceFailure,
   type ProfileJsonValue,
   type ProfileQueryableRecordKind,
   type ProfileQueryItem,
   type ProfileServiceResult,
 } from '../src/persistence/profileServiceContract'
-import type { AskHarnessPermission } from './aiHarnessPermissions'
+import { isTooLongToShow, type AskHarnessPermission } from './aiHarnessPermissions'
 
 export const BOARD_RUN_OPERATIONS = [
   'profile.status', 'idea.list', 'graph.query', 'record.get', 'mod-template.list', 'command.batch',
   'agent.capabilities', 'graph.neighbors', 'graph.bounds', 'result.inspect',
 ] as const satisfies readonly ProfileGatewayOperationName[]
 
+const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
+const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
+const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
 
 type Described = Readonly<{ key: string; line: string; content?: string }>
@@ -43,10 +47,10 @@ export function createBoardRunService(
   async function records(
     recordKinds: readonly ProfileQueryableRecordKind[],
     filter: Pick<NormalizedProfileQuery, 'recordIds' | 'parentIds'>,
+    projection = ['from', 'kind', 'text', 'title', 'to'],
   ): Promise<Readonly<{ items: readonly ProfileQueryItem[]; complete: boolean }>> {
     const page = await base.query({
-      recordKinds, ownerIds: [boardId], ...filter, limit: 200, byteLimit: 256 * 1024,
-      projection: ['from', 'kind', 'text', 'title', 'to'],
+      recordKinds, ownerIds: [boardId], ...filter, limit: 200, byteLimit: 256 * 1024, projection,
     })
     return page.ok ? { items: page.value.items, complete: !page.value.truncated } : { items: [], complete: false }
   }
@@ -65,7 +69,12 @@ export function createBoardRunService(
     return { name: name.length > 80 ? `${name.slice(0, 79)}…` : name, found: true, content }
   }
 
-  async function describeCard(cardId: string): Promise<Described> {
+  async function describeCard(cardId: string, others: Awaited<ReturnType<typeof records>>): Promise<Described> {
+    const described = await describeCardText(cardId)
+    return { ...described, content: described.content && others.complete ? JSON.stringify([described.content, deletedWith(cardId, others.items)]) : undefined }
+  }
+
+  async function describeCardText(cardId: string): Promise<Described> {
     const { name, content } = await readCard(cardId)
     const first = memory.firstNames.get(cardId)
     return { key: `card:${cardId}`, line: first === undefined || first === name ? name : `${first} (now: ${name})`, content }
@@ -76,7 +85,7 @@ export function createBoardRunService(
     const [connection] = (await records(['connection'], { recordIds: [connectionId] })).items
     if (!connection) return { key, line: 'A Connection Eido could not read' }
     const ends = [anchorCard(connection.payload, 'from'), anchorCard(connection.payload, 'to')]
-    const line = (await Promise.all(ends.map(async id => id ? (await describeCard(id)).line : UNREADABLE_CARD))).join(' → ')
+    const line = (await Promise.all(ends.map(async id => id ? (await describeCardText(id)).line : UNREADABLE_CARD))).join(' → ')
     return { key, line, content: JSON.stringify([line, connection.payload]) }
   }
 
@@ -88,32 +97,40 @@ export function createBoardRunService(
     }))
   }
 
-  async function mayDelete(request: ProfileAgentCommandRequest): Promise<boolean> {
+  const refuse = (message: string): ProfileServiceFailure => ({ ...profileServiceFailure('capability-denied'), message })
+
+  async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
+    if (!request.commands.some(({ name }) => name.endsWith('.delete'))) return undefined
+    const status = await base.status()
+    if (!status.ok) return status
+    if (request.expectedRevision > status.value.revision) return profileServiceFailure('conflict', { currentRevision: status.value.revision })
     const cards = new Set<string>()
     const connections = new Set<string>()
     for (const { name, payload } of request.commands) {
       if (!name.endsWith('.delete')) continue
       if ('cardId' in payload && typeof payload.cardId === 'string') cards.add(payload.cardId)
       else if ('connectionId' in payload) connections.add(payload.connectionId)
-      else return false
+      else return refuse(DELETE_REFUSED)
     }
     const unapproved = ({ key, content }: Described) => content === undefined || memory.approvedDeletes.get(key) !== content
+    const others = cards.size ? await records(DELETED_WITH_CARDS, {}, ['cardId', 'from', 'resultCardId', 'to']) : { items: [], complete: true }
     const [askedCards, askedConnections] = await Promise.all([
-      Promise.all([...cards].map(describeCard)).then(items => items.filter(unapproved)),
+      Promise.all([...cards].map(id => describeCard(id, others))).then(items => items.filter(unapproved)),
       Promise.all([...connections].map(describeConnection)).then(items => items.filter(unapproved)),
     ])
     const asked = [...askedCards, ...askedConnections]
-    if (!asked.length) return true
-    const allowed = await ask({
+    if (!asked.length) return undefined
+    const question = {
       title: `Delete ${[count(askedCards.length, 'Card'), count(askedConnections.length, 'Connection')].filter(Boolean).join(' and ')}`,
       detail: [
         ...asked.map(({ line }) => line),
         ...(askedCards.length ? ['', `This also deletes the Connections, results and highlights of ${askedCards.length === 1 ? 'this Card' : 'these Cards'}.`] : []),
       ].join('\n'),
-    })
-    if (!allowed) return false
+    }
+    if (isTooLongToShow(question)) return { ...refuse(DELETE_TOO_LONG), retryable: true }
+    if (!await ask(question)) return refuse(DELETE_REFUSED)
     for (const { key, content } of asked) if (content !== undefined) memory.approvedDeletes.set(key, content)
-    return true
+    return undefined
   }
 
   return Object.freeze({
@@ -130,16 +147,29 @@ export function createBoardRunService(
       if (!base.applyAgentCommandBatch || !request.commands.every(({ payload }) => (
         'ideaId' in payload && payload.ideaId === ideaId
       )) || request.commands.some(({ name }) => name === 'idea.activate')) return profileServiceFailure('capability-denied')
-      if (!request.dryRun && !await mayDelete(request)) {
-        return { ...profileServiceFailure('capability-denied'), message: 'Eido did not allow this delete: the person said no, or the list was too long to show. Do not try it again unless they ask for it.' }
+      if (!request.dryRun) {
+        const refusal = await refusalToDelete(request)
+        if (refusal) return refusal
+        await rememberNames(request)
       }
-      if (!request.dryRun) await rememberNames(request)
       const applied = await base.applyAgentCommandBatch(request)
       if (applied.ok && !request.dryRun) memory.approvedDeletes.clear()
       return applied
     },
     close: async () => undefined,
   })
+}
+
+function deletedWith(cardId: string, others: readonly ProfileQueryItem[]): readonly string[] {
+  const deleted = new Set([cardId])
+  for (const { recordId, payload } of others) {
+    if ([field(payload, 'cardId'), field(payload, 'resultCardId'), anchorCard(payload, 'from'), anchorCard(payload, 'to')].includes(cardId)) deleted.add(recordId)
+  }
+  for (let before = 0; before < deleted.size;) {
+    before = deleted.size
+    for (const { recordId, parentId } of others) if (parentId !== null && deleted.has(parentId)) deleted.add(recordId)
+  }
+  return [...deleted].sort()
 }
 
 function queryOnBoard(request: NormalizedProfileQuery, ideaId: string, boardId: string): NormalizedProfileQuery | undefined {
