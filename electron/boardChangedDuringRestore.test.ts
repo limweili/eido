@@ -1,0 +1,109 @@
+import { expect, it } from 'vitest'
+import {
+  expectSavedAndKeptAfterRestart,
+  onEachProfileMessage,
+  save,
+  store,
+  useLiveEido,
+} from './fixtures/liveEido'
+
+const { refusedSaves } = useLiveEido()
+
+const boardNames = () => store().ideas.map((idea) => idea.name)
+const hasBoard = (id: string) => store().ideas.some((idea) => idea.id === id)
+
+async function earlierCopy() {
+  store().addCard('note', { x: 0, y: 900 })
+  await expectSavedAndKeptAfterRestart()
+  await save()
+  const [earlier] = await store().listEarlierCopies()
+  return earlier!.id
+}
+
+async function restoreWhile(copyId: string, message: number, change: () => Promise<unknown>) {
+  let messages = 0
+  let changed: Promise<unknown> | undefined
+  onEachProfileMessage(async () => {
+    messages += 1
+    if (messages === message) changed = change()
+    await new Promise((resolve) => { setImmediate(resolve) })
+  })
+  const restored = await store().restoreEarlierCopy(copyId)
+  await changed
+  onEachProfileMessage(() => undefined)
+  expect(changed).toBeDefined()
+  return restored
+}
+
+const CHANGES: [string, () => Promise<unknown>, () => void][] = [
+  ['renames a Board', () => store().renameIdea('first', 'Renamed'), () => expect(boardNames()).toContain('Renamed')],
+  ['copies a Board', () => store().duplicateIdea('first', 'Copy'), () => expect(boardNames()).toContain('Copy')],
+  ['adds a Board', () => store().createIdea('Added'), () => expect(boardNames()).toContain('Added')],
+  ['opens a Board', () => store().loadIdea('second'), () => expect(store().currentIdeaId).toBe('second')],
+  ['deletes a Board', () => store().deleteIdea('second'), () => expect(hasBoard('second')).toBe(true)],
+]
+
+it.each(CHANGES.flatMap((change) => [3, 5].map((message) => [...change, message] as const)))(
+  'keeps saving when the user %s while an earlier copy is restored',
+  async (_name, change, expectResult, message) => {
+    const copyId = await earlierCopy()
+
+    expect(await restoreWhile(copyId, message, change)).toBe(true)
+
+    expect(refusedSaves).toEqual([])
+    expect(store()).toMatchObject({ profileStartupState: 'ready', nativeTransferError: null, saveState: 'saved' })
+    expectResult()
+    await expectSavedAndKeptAfterRestart()
+    expectResult()
+  },
+)
+
+it('lets the user open and delete a Board again after the restore brought it back', async () => {
+  const copyId = await earlierCopy()
+  await restoreWhile(copyId, 3, () => store().deleteIdea('second'))
+
+  await store().loadIdea('second')
+  expect(store().currentIdeaId).toBe('second')
+  await store().deleteIdea('second')
+
+  expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it('deletes the Board after all when the restore of an earlier copy fails', async () => {
+  await earlierCopy()
+
+  expect(await restoreWhile('no-such-copy', 1, () => store().deleteIdea('second'))).toBe(false)
+
+  expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it('still deletes a Board after its Undo time when the restore failed', async () => {
+  await earlierCopy()
+  await store().stageIdeaDelete('second')
+
+  expect(await store().restoreEarlierCopy('no-such-copy')).toBe(false)
+  await store().commitStagedIdeaDelete()
+
+  expect(hasBoard('second')).toBe(false)
+})
+
+it('brings back a Board that the user deleted just before the restore', async () => {
+  const copyId = await earlierCopy()
+  await store().stageIdeaDelete('second')
+
+  expect(await store().restoreEarlierCopy(copyId)).toBe(true)
+  await store().commitStagedIdeaDelete()
+
+  expect(hasBoard('second')).toBe(true)
+  expect(store().pendingIdeaDelete).toBeNull()
+})
+
+it('shows no endless saving when the user renames a Board that is gone', async () => {
+  await store().deleteIdea('second')
+
+  await store().renameIdea('second', 'Too late')
+
+  expect(store().saveState).toBe('saved')
+})

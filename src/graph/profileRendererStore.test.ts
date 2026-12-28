@@ -16731,3 +16731,32 @@ describe('an update that waits for a file operation', () => {
     expect(restartHold()).toBeUndefined()
   })
 })
+
+describe('a full backup restore that the user cancels in the file picker', () => {
+  beforeEach(resetGraphPersistenceForTests)
+  afterEach(resetGraphPersistenceForTests)
+
+  it('still deletes the Boards that the user deleted', async () => {
+    const deleteIdea = vi.fn(async () => hydration())
+    let cancelPicker!: () => void
+    configure(fakePersistence({
+      deleteIdea,
+      restorePortableBackup: vi.fn(() => new Promise<{ cancelled: true }>((resolve) => {
+        cancelPicker = () => resolve({ cancelled: true })
+      })),
+    }))
+    useGraph.setState({ ideas: ['idea-main', 'waiting', 'staged'].map((id) => ({ ...IDEA, id })) })
+    await useGraph.getState().stageIdeaDelete('staged')
+    const restore = useGraph.getState().restoreFullBackupFromNative()
+    const waitingDelete = useGraph.getState().deleteIdea('waiting')
+    await vi.waitFor(() => expect(cancelPicker).toBeDefined())
+    expect(deleteIdea).not.toHaveBeenCalled()
+
+    cancelPicker()
+    expect(await restore).toBe(false)
+    await waitingDelete
+    await useGraph.getState().commitStagedIdeaDelete()
+
+    expect(deleteIdea.mock.calls).toEqual([['waiting'], ['staged']])
+  })
+})
