@@ -99,7 +99,7 @@ export function buildCompactionInstruction(fullText: string): string {
 
 export async function ensureCompactionSummaries(
   inputs: Record<string, string>,
-  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: (cardId?: string) => boolean },
+  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: (cardId?: string) => boolean; isStillSent?: (cardId: string) => boolean },
 ): Promise<Map<string, string>> {
   const initialStore = useGraph.getState()
   const originIdeaId = initialStore.currentIdeaId
@@ -114,6 +114,7 @@ export async function ensureCompactionSummaries(
     if (opts.signal?.aborted) break
     if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== originIdeaId) break
     if (opts.shouldContinue && !opts.shouldContinue(cardId)) break
+    if (opts.isStillSent && !opts.isStillSent(cardId)) continue
     try {
       let text = ''
       await opts.stream(buildCompactionInstruction(fullText), {

@@ -455,6 +455,51 @@ describe('runEngine context budget', () => {
     })
   }
 
+  it('does not shorten the old summary of a Group that changed while another Card was shortened', async () => {
+    budgetBoard()
+    useGraph.setState((state) => ({
+      settings: { ...state.settings, compactionMode: 'eager' },
+      cards: [
+        ...state.cards,
+        card('group', 'group', { title: 'Facts' }),
+        card('kept', 'note', { groupId: 'group', blocks: [{ id: 'k', text: 'KEPT-FACT' }] }),
+        card('private', 'note', { groupId: 'group', blocks: [{ id: 'p', text: 'PRIVATE-FACT' }] }),
+      ],
+      connections: [...state.connections, { ...feed('c3', 'group', 'ask', { groupMode: 'compress' }), strength: 'weak' as const }],
+    }))
+    const sent: string[] = []
+    const stream: CompletionStream = async (instruction, opts) => {
+      sent.push(instruction)
+      if (instruction.includes('A fact worth keeping.')) {
+        useGraph.setState((state) => ({
+          cards: state.cards.map((item) => item.id === 'private' ? { ...item, groupId: undefined } : item),
+        }))
+      }
+      opts.onChunk('SUMMARY of PRIVATE-FACT')
+      return 'SUMMARY of PRIVATE-FACT'
+    }
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toContain('A fact worth keeping.')
+  })
+
+  it('stops when a long Card is edited while it is shortened, and sends the new text next time', async () => {
+    budgetBoard()
+    const calls = { compaction: [] as string[], main: [] as string[] }
+    const stream = budgetStream(calls)
+    const editing: CompletionStream = async (instruction, opts) => {
+      useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'huge-note' ? { ...item, blocks: [{ id: 'hn-b', text: `NEW ${HUGE}` }] } : item),
+      }))
+      return stream(instruction, opts)
+    }
+    expect(await runCard('ask', { stream: editing })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(calls.main).toEqual([])
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(calls.compaction).toHaveLength(2)
+    expect(calls.compaction[1]).toContain('NEW A fact')
+  })
+
   it.each(['fails', 'is empty'])('does not send the old summary of a Group that changed while shortening a Card %s', async (how) => {
     budgetBoard()
     useGraph.setState((state) => ({

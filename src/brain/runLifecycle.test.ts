@@ -3,7 +3,7 @@ import { useGraph } from '../graph/store'
 import { compactionFingerprint } from './contextCompaction'
 import { AiError, ContextOverflowError } from './openRouter'
 import type { CompletionStream } from './runEngine'
-import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
+import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 
 function resetStore() {
   useGraph.setState({
@@ -193,8 +193,45 @@ describe('compileUnderBudget', () => {
     expect(result).toBe('compacted-pass')
     expect(summaryCalls).toHaveLength(1)
     expect(summaryCalls[0]).toContain('a very long card text')
-    expect(passSummaries).toHaveLength(2)
-    expect(passSummaries[1].get('card-1')).toBe('a short summary')
+    expect(passSummaries.map((summaries) => summaries.get('card-1')).filter(Boolean)).toEqual(['a short summary'])
+  })
+
+  const changingCompile = (texts: Record<string, string>) => (summaries: Map<string, string>) => (
+    { compiled: [...summaries.values()].join(), compactionInputs: { ...texts } }
+  )
+
+  it.each(['first', 'second'])('stops, and asks for nothing more, when the text of the %s Card changes meanwhile', async (changed) => {
+    const texts: Record<string, string> = { first: 'FIRST', second: 'SECOND' }
+    const sent: string[] = []
+    const stream: CompletionStream = async (instruction, opts) => {
+      sent.push(instruction)
+      texts[changed] = 'EDITED'
+      opts.onChunk('short')
+      return 'short'
+    }
+    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toBeInstanceOf(ContextChangedMeanwhile)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('stops when the text changes while the last Card is shortened', async () => {
+    const texts: Record<string, string> = { only: 'BEFORE' }
+    const stream: CompletionStream = async (_instruction, opts) => {
+      delete texts.only
+      opts.onChunk('short')
+      return 'short'
+    }
+    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toBeInstanceOf(ContextChangedMeanwhile)
+  })
+
+  it('leaves a stopped run to its caller', async () => {
+    const texts: Record<string, string> = { only: 'BEFORE' }
+    const controller = new AbortController()
+    const stream: CompletionStream = async () => {
+      texts.only = 'EDITED'
+      controller.abort()
+      return ''
+    }
+    await expect(compileUnderBudget(changingCompile(texts), { stream, signal: controller.signal })).resolves.toBe('')
   })
 
   it('compiles again when no summary could be obtained, because the Board can have changed', async () => {
@@ -210,8 +247,8 @@ describe('compileUnderBudget', () => {
       { stream: failingStream },
     )
 
-    expect(result).toBe('pass-2')
-    expect(passes).toEqual([0, 0])
+    expect(result).not.toBe('pass-1')
+    expect(new Set(passes)).toEqual(new Set([0]))
   })
 
   it('reuses a valid cached summary without calling the summariser again', async () => {

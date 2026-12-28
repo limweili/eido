@@ -76,12 +76,27 @@ export function plainError(err: unknown): string {
   return (err instanceof AiError && ERROR_WORDS[err.message]) || 'errGeneric'
 }
 
+export class ContextChangedMeanwhile extends Error {}
+
 export async function compileUnderBudget<T>(
   compile: (summaries: Map<string, string>) => { compiled: T; compactionInputs: Record<string, string> },
   opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: () => boolean },
 ): Promise<T> {
   const first = compile(new Map())
   if (Object.keys(first.compactionInputs).length === 0) return first.compiled
-  const summaries = await ensureCompactionSummaries(first.compactionInputs, opts)
-  return compile(summaries).compiled
+  const isUnchanged = () => {
+    const current = compile(new Map()).compactionInputs
+    return Object.entries(first.compactionInputs).every(([cardId, text]) => current[cardId] === text)
+  }
+  const isStillSent = () => {
+    try {
+      return isUnchanged()
+    } catch {
+      return false
+    }
+  }
+  const summaries = await ensureCompactionSummaries(first.compactionInputs, { ...opts, isStillSent })
+  const { compiled } = compile(summaries)
+  if (!opts.signal?.aborted && !isUnchanged()) throw new ContextChangedMeanwhile()
+  return compiled
 }

@@ -55,7 +55,7 @@ import {
   type PaidResearchSettings,
   type RunToolStep,
 } from './agenticRun'
-import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
+import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { researchDepthOf } from './researchDepth'
 import type { ResearchReasoningDepth } from './linkup'
 import { resolveBoardWorkspaceId } from './boardFolders'
@@ -556,7 +556,9 @@ async function runCardWithAccess(
           return Boolean(currentAsk && currentAsk.kind === 'askAi' && isSingleAnswer(useGraph.getState(), currentAsk))
         },
       },
-    )
+    ).catch((error: unknown) => {
+      throw error instanceof ContextChangedMeanwhile ? new PlanChangedRun() : error
+    })
     if (!admissionIsCurrent()) throw new PlanChangedRun()
     const postCompileStore = useGraph.getState()
     const postCompileCard = postCompileStore.cards.find((candidate) => candidate.id === askAiCardId)

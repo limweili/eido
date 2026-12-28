@@ -481,6 +481,55 @@ describe('Conversation Result and Group shared result chrome', () => {
       expect(takeReturnedConversationMessage(useGraph.getState().currentIdeaId, conversationResult.id)).toBe('First')
     })
 
+    it('gives a message back when the Conversation already gets ready', async () => {
+      const { run, finish } = holdRun()
+      const first = startConversation(conversation.id, conversation.id)
+      await startConversation(conversation.id, conversationResult.id, { leadingUserMessage: 'What about Monday?' })
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      resultCard()
+      expect(messageBox()).toHaveValue('What about Monday?')
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+      await first
+    })
+
+    it('sends no message while a run that was started on the Conversation Card gets ready', async () => {
+      const { run, finish } = holdRun()
+      conversationCard()
+      fireEvent.click(screen.getByRole('button', { name: words.conversationRun }))
+      resultCard()
+      fireEvent.change(messageBox(), { target: { value: 'What about Monday?' } })
+      fireEvent.keyDown(messageBox(), { key: 'Enter' })
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(run).toHaveBeenCalledTimes(1)
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+    })
+
+    it('shows the reason only on the Result that started the run', async () => {
+      const second = { ...conversationResult, id: 'second-result' }
+      useGraph.setState((state) => ({
+        cards: [...state.cards, second],
+        connections: [...state.connections, { ...conversationConnection, id: 'second-link', to: { cardId: second.id } }],
+      }))
+      const { finish } = holdRun()
+      const first = resultCard()
+      const other = renderCard(<ConversationResultCard {...props(second.id)} />)
+      const sent = startConversation(conversation.id, second.id, { leadingUserMessage: 'What about Monday?' })
+      await finish(groupFailure)
+      await sent
+      expect(within(other.container).getByText(namedReason)).toBeInTheDocument()
+      expect(within(first.container).queryByText(namedReason)).not.toBeInTheDocument()
+    })
+
+    it('gives the message back when the run breaks', async () => {
+      vi.spyOn(conversationRunner, 'runConversation').mockRejectedValue(new Error('broken'))
+      resultCard()
+      send('What about Monday?')
+      expect(await screen.findByText(words.errGeneric)).toBeInTheDocument()
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(stopButtons()).toHaveLength(0)
+    })
+
     it('shows Stop on the Conversation and its Result, and the reason only where it was started', async () => {
       const { finish } = holdRun()
       conversationCard()

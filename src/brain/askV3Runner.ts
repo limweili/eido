@@ -302,6 +302,7 @@ async function createCardSummaries(
   missing: Record<string, string>,
   settings: BoardAiSettings & { provider: AiProvider },
   signal: AbortSignal,
+  isStillMissing: (cardId: string) => boolean,
   assertValid?: () => void,
   canCompactCard?: (cardId: string) => boolean,
 ): Promise<void> {
@@ -351,10 +352,16 @@ async function createCardSummaries(
         return true
       }
     : undefined
-  const summaries = await ensureCompactionSummaries(missing, { stream, signal, settings, shouldContinue })
+  let textChanged = false
+  const isStillSent = (cardId: string) => {
+    const isSame = isStillMissing(cardId)
+    if (!isSame) textChanged = true
+    return isSame
+  }
+  const summaries = await ensureCompactionSummaries(missing, { stream, signal, settings, shouldContinue, isStillSent })
   throwIfAborted(signal)
   assertValid?.()
-  if (skippedPrivateCard) return
+  if (skippedPrivateCard || textChanged) return
   if (missingIds.some((cardId) => !summaries.has(cardId) && (!canCompactCard || canCompactCard(cardId)))) {
     throw new InlineContextError('Could not compact the connected cards, so nothing was sent. Try again.')
   }
@@ -388,7 +395,8 @@ async function compileWithCompaction(params: Readonly<{
     )
     if (Object.keys(missing).length) {
       assertValid?.()
-      await createCardSummaries(missing, settings, signal, assertValid, canCompactCard)
+      const isStillMissing = (cardId: string) => plannedCompactionInputs(compile())[cardId] === missing[cardId]
+      await createCardSummaries(missing, settings, signal, isStillMissing, assertValid, canCompactCard)
       assertValid?.()
       continue
     }

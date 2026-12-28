@@ -33,7 +33,7 @@ import {
   type CompletionAsset,
 } from './openRouter'
 import { runGroupCompression, type CompletionStream } from './runEngine'
-import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
+import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
 import { participantTurnCount, startParticipantMessage, userMessage } from './transcript'
 import {
@@ -618,8 +618,13 @@ async function runConversationVariation(
         stream: compactionStream,
         signal: controller.signal,
         settings: batch.settings,
+        shouldContinue: () => !isGone(conversationCardId, opts, startedOn),
       },
-    )
+    ).catch((error: unknown) => {
+      if (!(error instanceof ContextChangedMeanwhile)) throw error
+      const [groupId] = groupsToCompact(conversationCardId, batch.settings)
+      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged()
+    })
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
     }

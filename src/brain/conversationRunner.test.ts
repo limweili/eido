@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Card, Connection } from '../graph/types'
 import { useGraph } from '../graph/store'
 import { createSeedMod } from '../mods/seeds'
@@ -1128,6 +1128,114 @@ describe('runConversation with a changed Group', () => {
     const store = useGraph.getState()
     store.deleteCard(store.cards.find(({ kind }) => kind === 'result')!.id)
   }
+
+  const longCard = (id: string, text: string) => {
+    useGraph.setState((state) => ({
+      settings: { ...state.settings, compactionMode: 'eager' },
+      cards: [...state.cards, card(id, 'note', { title: id, blocks: [{ id: `${id}-b`, text: `${text} `.repeat(2_000) }] })],
+      connections: [...state.connections, { ...feed(`c-${id}`, id, 'solo'), strength: 'weak' }],
+    }))
+  }
+  const shortening = (during: () => void) => vi.fn<CompletionStream>(async (instruction, options) => {
+    if (instruction.includes('LONG-ONE')) during()
+    const text = instruction.includes('PRIVATE-FACT') ? 'SUMMARY with PRIVATE-FACT' : 'SHORT'
+    options.onChunk(text)
+    return text
+  })
+
+  it('does not shorten the old summary of a Group that changed while another Card was shortened', async () => {
+    changedGroup()
+    longCard('one', 'LONG-ONE')
+    useGraph.setState((state) => ({
+      cards: state.cards.map((item) => item.id === 'private' ? { ...item, groupId: 'facts' } : item),
+      connections: [
+        ...state.connections.filter(({ id }) => id !== 'c-facts'),
+        { ...feed('c-facts', 'facts', 'solo'), strength: 'weak', meta: { groupMode: 'compress' } },
+      ],
+    }))
+    const fake = fakeStream()
+    const compactionStream = shortening(() => takeOut('private'))
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({
+      ok: false, message: 'errGroupNotCompacted', group: { label: 'Facts', cause: words.groupChangedMeanwhile },
+    })
+    expect(compactionStream).toHaveBeenCalledTimes(2)
+    expect(compactionStream.mock.calls[1]![0]).toContain('LONG-ONE')
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('does not send the old text of a long Card that was edited while another one was shortened', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
+    longCard('one', 'LONG-ONE')
+    longCard('two', 'PRIVATE-FACT')
+    const fake = fakeStream()
+    const compactionStream = shortening(() => useGraph.setState((state) => ({
+      cards: state.cards.map((item) => item.id === 'two' ? { ...item, blocks: [{ id: 'two-b', text: 'Nothing. '.repeat(2_000) }] } : item),
+    })))
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(fake.instructions).toEqual([])
+    compactionStream.mockClear()
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: true, status: 'done' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['Result', 'Conversation Card'])('pays for no second long Card after the %s is deleted', async (deleted) => {
+    changedGroup()
+    const fake = fakeStream()
+    const first = await runConversation('conv', { stream: fake.stream, compactionStream: compaction('NEW SUMMARY') })
+    if (!first.ok || !first.versionId) throw new Error('expected a version')
+    longCard('one', 'LONG-ONE')
+    longCard('two', 'LONG-TWO')
+    fake.instructions.length = 0
+    const compactionStream = shortening(() => deleted === 'Result' ? deleteResult() : useGraph.getState().deleteCard('conv'))
+    expect(await runConversation('conv', {
+      stream: fake.stream, compactionStream, continueInVersionId: first.versionId, leadingUserMessage: 'And now?',
+    })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('sends nothing when the Conversation Card is deleted while the summary is made', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
+      useGraph.getState().deleteCard('conv')
+      options.onChunk('NEW SUMMARY')
+      return 'NEW SUMMARY'
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('stops when Stop is pressed during the access check after the summary', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = compaction('NEW SUMMARY')
+    const access = vi.spyOn(aiAccess, 'resolveEngineAiAccess').mockImplementation(async (request) => {
+      if (request.action === 'conversation' && compactionStream.mock.calls.length) cancelConversation('conv')
+      return realAccess(request)
+    })
+    onTestFinished(() => access.mockRestore())
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: true, status: 'canceled' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(fake.instructions).toEqual([])
+    expect(useGraph.getState().runs.filter(({ kind }) => kind === 'conversation')).toEqual([])
+  })
+
+  it('goes on when the person chooses another default model while a name is made', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item) }))
+    const fake = fakeStream()
+    expect(await runConversation('conv', {
+      stream: fake.stream, compactionStream: compaction('NEW SUMMARY'),
+      generateSpeakerName: async () => {
+        useGraph.setState((state) => ({ settings: { ...state.settings, model: 'other/model' } }))
+        return 'Critic'
+      },
+    })).toMatchObject({ ok: true, status: 'done' })
+    expect(fake.instructions[0]).toContain('NEW SUMMARY')
+  })
 
   it('sends nothing when the Result is deleted while a long Card is shortened', async () => {
     changedGroup()
