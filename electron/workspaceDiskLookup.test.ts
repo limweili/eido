@@ -221,6 +221,18 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
       await expect(instance.addBoardFolder('board-a')).resolves.toMatchObject({ refused: 'protected' })
     })
 
+    it('calls a folder not reachable when its own computer stops answering during the check', async (context) => {
+      await needsShare(context)
+      const instance = guarded()
+      await pick('users', 'ada', 'project')
+      picked = shared(picked)
+      await instance.addBoardFolder('board-a')
+      disk.failure = 'UNKNOWN'
+      disk.failing = path.dirname(picked)
+      const { folders } = await instance.boardFolders('board-a')
+      expect(folders.map(({ silent, unchecked }) => [silent, unchecked])).toEqual([[true, undefined]])
+    })
+
     it('says that it could not check a folder whose parent cannot be read', async () => {
       const instance = guarded()
       await pick('users', 'ada', 'project')
