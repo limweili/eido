@@ -55,19 +55,26 @@ describe('Board limit for one run', () => {
     expect(reached).not.toHaveBeenCalled()
   })
 
-  function deleting({ truncated = '', applied = vi.fn(async () => ({ ok: true })) } = {}) {
+  function deleting({ status = board().base.status as () => Promise<unknown>, truncated = '', applied = vi.fn(async () => ({ ok: true })) } = {}) {
     const ask = vi.fn(async (_question: { detail?: string }) => true)
     const attached: Array<{ kind: string; recordId: string; parentId: string | null; payload: object }> = []
     const asRequested = (payload: object, projection: readonly string[] = []) => Object.fromEntries(Object.entries(payload).filter(([name]) => projection.includes(name)))
     const query = async ({ recordKinds, projection }: NormalizedProfileQuery) => ({ ok: true, value: {
       items: recordKinds?.[0] === 'card' ? [{ recordId: 'one', payload: { title: 'A'.repeat(80) } }] : attached.filter(({ kind }) => recordKinds?.some(wanted => wanted === kind)).map(item => ({ ...item, payload: asRequested(item.payload, projection) })), truncated: recordKinds?.[0] === truncated,
     } })
-    const service = createBoardRunService({ ...board().base, query, applyAgentCommandBatch: applied } as unknown as ProfileGatewaySessionService,
+    const service = createBoardRunService({ ...board().base, status, query, applyAgentCommandBatch: applied } as unknown as ProfileGatewaySessionService,
       { ideaId: 'own', memory: createBoardRunMemory(), ask })
     const remove = (expectedRevision = 1, cards = 1) => service.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision, idempotencyKey: 'k', dryRun: false,
       commands: Array.from({ length: cards }, (_, index) => ({ version: 1, id: `c${index}`, name: 'card.delete', payload: { ideaId: 'own', cardId: `card-${index}` } })) } as unknown as ProfileAgentCommandRequest)
     return { ask, applied, attached, remove }
   }
+
+  it('does not delete or ask when it cannot read the version of the Board', async () => {
+    const { ask, applied, remove } = deleting({ status: async () => ({ ok: false, code: 'busy' }) })
+    expect(await remove()).toMatchObject({ ok: false, code: 'busy' })
+    expect(ask).not.toHaveBeenCalled()
+    expect(applied).not.toHaveBeenCalled()
+  })
 
   it('refuses a delete that names a later version of the Board than the one it asks about', async () => {
     const { ask, applied, remove } = deleting()
