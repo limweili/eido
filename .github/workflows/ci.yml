@@ -32,6 +32,24 @@ jobs:
         with:
           node-version-file: .github/node-version
           cache: npm
+      - name: Put temporary files on drive D
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            if (-not (Test-Path 'D:\')) { throw 'This runner has no drive D.' }
+            if (-not (Test-Path '\\localhost\D$\')) { throw 'Drive D cannot be reached as a network share.' }
+            fsutil 8dot3name set D: 0
+            if ($LASTEXITCODE -ne 0) { throw 'Short file names cannot be turned on for drive D.' }
+            $folder = New-Item -ItemType Directory -Force -Path "D:\Users\$env:USERNAME\AppData\Local\Temp" -ErrorAction Stop
+            $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($folder.FullName).ShortPath
+            if ($short -notlike '*~*') { throw 'Drive D gives no short file names.' }
+            "TEMP=$short", "TMP=$short" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "Temporary files go to $short"
+          } catch {
+            "::warning title=Temporary files stay in the default folder::$_ Tests use $env:TEMP, where a slow disk can make them time out."
+          }
+          exit 0
       - name: Install, check types, test and build
         run: npm run ci:required
       - name: Build the desktop app
