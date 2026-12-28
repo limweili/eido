@@ -1,6 +1,8 @@
 import type { Card, SavedBoard } from '../graph/types'
 
-export const attributeText = (value: string) => value.replace(/\s+/g, ' ').trim()
+export const oneLine = (value: string) => value.replace(/\s*[\n\r\v\f\u0085\u2028\u2029][\s\u0085]*/g, ' ').trim()
+
+export const attributeText = (value: string) => oneLine(value).replace(/\s+/g, ' ')
   .replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function quotedNames(labels: readonly string[]): string {

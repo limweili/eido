@@ -1,4 +1,5 @@
 import { sentSentences, type ModContext } from '../mods/prompt'
+import { oneLine } from './modScope'
 
 export const MODS_REPLACE_EARLIER = 'These replace all earlier Mods.'
 
@@ -6,9 +7,9 @@ export function renderModBlockEntry(context: ModContext): string {
   const sentences = sentSentences(context)
   if (!sentences.length) return ''
   return [
-    `### ${context.title.trim() || 'Mod'}${context.scope ? ` (only for how you use ${context.scope})` : ''}`,
-    `How to read it: ${context.treatment}`,
-    ...sentences.map(({ text }) => `- ${text}`),
+    `### ${oneLine(context.title) || 'Mod'}${context.scope ? ` (only for how you use ${context.scope})` : ''}`,
+    `How to read it: ${oneLine(context.treatment)}`,
+    ...sentences.map(({ text }) => `- ${oneLine(text)}`),
   ].join('\n')
 }
 
