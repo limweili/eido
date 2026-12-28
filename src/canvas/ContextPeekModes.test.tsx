@@ -770,7 +770,7 @@ describe('Debate mode', () => {
     }
     seedOpenRouterCatalogForTests([textOnly])
     const cards = [note('growth', 'Growth note', 'Position.', { assets: [picture('own.png')] }), note('quality', 'Quality note', 'Doubts.', { assets: [picture('theirs.png')] }),
-      note('facts', 'Facts', 'Facts.', { assets: [picture('open.png')] })]
+      note('facts', 'Facts', 'Facts.', { assets: [picture('open.png'), { ...picture('open.png'), id: 'copy' }] })]
     const wires = [feed('w-growth', 'growth', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-facts', 'facts', 'ask')]
     seed([ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'maker/text', 'growth'), seat('seat-b', 'openai/gpt-5', 'quality'), seat('seat-c', 'maker/text')] }), ...cards], wires)
     openAsk()

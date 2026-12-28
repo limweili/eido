@@ -149,7 +149,9 @@ describe('runConversation - normal cycle', () => {
       connections: [feed('c-pro', 'pro', 'conv'), feed('c-con', 'con', 'conv'), feed('c-open', 'open', 'conv')],
     })
     const sent: unknown[] = []
+    const instructions: string[] = []
     const stream: ConversationStream = async (instruction, opts) => {
+      instructions.push(instruction)
       sent.push([opts.model, opts.assets?.length, instruction.includes('cannot read pictures: "photo.png"')])
       opts.onChunk('Reply')
       return 'Reply'
@@ -157,6 +159,7 @@ describe('runConversation - normal cycle', () => {
     expect(await runConversation('conv', { stream })).toMatchObject({ ok: true })
     resetOpenRouterCatalogForTests()
     expect(sent).toEqual([['maker/text', 0, true], ['maker/other', 1, false]])
+    expect(useGraph.getState().runs[0]?.conversation?.turns.map((turn) => turn.instruction)).toEqual(instructions)
   })
 
   it('runs a single participant and uses the default model when the card has none', async () => {

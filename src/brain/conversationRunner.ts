@@ -927,12 +927,18 @@ async function runConversationVariation(
         turnNumber: turn.currentTurn,
       })
       useGraph.getState().appendTranscriptMessage(versionId, message)
+      const providerModelId = resolveProfileReviewModel(
+        participant.model || defaultModel,
+      )
+      const sent = withoutImagesNotSent({
+        instruction, assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
+      }, participant.provider ?? currentProvider, providerModelId)
       useGraph.getState().recordConversationTurn(runId, {
         speakerName,
         participantCardId: participant.cardId,
         currentTurn: turn.currentTurn,
         totalTurns: turn.totalTurns,
-        instruction,
+        instruction: sent.instruction,
       })
 
       let unwrittenText = ''
@@ -945,12 +951,6 @@ async function runConversationVariation(
         unwrittenText = ''
       }
 
-      const providerModelId = resolveProfileReviewModel(
-        participant.model || defaultModel,
-      )
-      const sent = withoutImagesNotSent({
-        instruction, assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
-      }, participant.provider ?? currentProvider, providerModelId)
       try {
         await executionBatch.runProvider(
           {

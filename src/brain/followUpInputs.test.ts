@@ -53,6 +53,17 @@ function state(board: SavedBoard, sourceId: string, pending: FollowUpInput[] = [
 }
 
 describe('explicit follow-up context snapshots', () => {
+  it('offers a Card again when its picture was left out of the original run', () => {
+    const board = frozenBoard([card('source', 'Original fact', { assets: [asset] }), card('plain', 'Plain fact')], [connection('source'), connection('plain')])
+    expect(state(board, 'source')).toMatchObject({ state: 'already-included', assetCount: 1 })
+    const leftOut = { ...board, runs: board.runs.map((run) => ({
+      ...run, compiledInstruction: `${run.compiledInstruction}\n\n(Not sent because this model cannot read pictures: "chart.png".)`,
+    })) }
+    expect(state(leftOut, 'source')).toMatchObject({ state: 'available', suggested: true })
+    expect(state(leftOut, 'plain')).toMatchObject({ state: 'already-included' })
+    expect(added(leftOut, 'source').assets).toMatchObject([{ name: 'chart.png', dataUrl: asset.dataUrl }])
+  })
+
   it('dedupes frozen context and suggests only connected new or changed sources', () => {
     const before = frozenBoard()
     expect(suggestFollowUpInputs(before, 'version')).toEqual([])

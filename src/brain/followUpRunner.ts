@@ -46,6 +46,7 @@ import {
   compactionStep,
 } from './conversationCompaction'
 import { createAbortRegistry, plainError } from './runLifecycle'
+import { withoutImagesNotSent } from './imageInput'
 import { eidoWebToolSetFor } from './webTools'
 
 export type FollowUpStream = (
@@ -662,7 +663,8 @@ export async function runFollowUp(
             ? undefined
             : await visibleCheckpoint(run, selectedText, discussion)
           if (controller.signal.aborted || !stillOwnsTurn()) throw new AiError('plan-changed')
-          return stream(instruction, {
+          const sent = withoutImagesNotSent({ instruction, assets: replayAssets() }, currentProvider, model)
+          return stream(sent.instruction, {
             model,
             provider: currentProvider,
             ...(currentProvider !== 'openrouter' ? {
@@ -692,7 +694,7 @@ export async function runFollowUp(
                   return { instruction: fresh, history: visibleHistory(run, selectedText, discussion), assets: replayAssets() }
                 },
               },
-            } : { assets: replayAssets() }),
+            } : { assets: sent.assets }),
             reasoningEffort,
             systemPrompt,
             signal: controller.signal,

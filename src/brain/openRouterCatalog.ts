@@ -572,7 +572,7 @@ function readCache(): StoredCatalog {
           .map((item) => older && !item.supportsVision ? { ...item, supportsVision: undefined } : item)
       : []
     models.sort(compareByPopularity)
-    cache = { version: CATALOG_CACHE_VERSION, fetchedAt, attemptedAt, models }
+    cache = { version: CATALOG_CACHE_VERSION, fetchedAt: older ? 0 : fetchedAt, attemptedAt: older ? 0 : attemptedAt, models }
     if (models.length > 0 && status === 'idle') status = 'ready'
   } catch {
   }

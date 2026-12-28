@@ -2061,6 +2061,8 @@ describe('Board folders and the current message', () => {
       })
       await runGroupCompression('crew')
       expect((await runCard('ask')).ok).toBe(true)
+      expect(useGraph.getState().runs.map((run) => run.compiledInstruction))
+        .toEqual(streamMock.mock.calls.map(([instruction]) => instruction))
       return streamMock.mock.calls.map(([instruction, opts]) => [opts.assets?.length ?? 0, instruction.includes('cannot read pictures: "draft.png"')])
     }
     expect(await sent(false)).toEqual([[0, true], [0, true]])

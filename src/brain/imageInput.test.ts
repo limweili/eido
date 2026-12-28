@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { imagesNotSent, withoutImagesNotSent } from './imageInput'
+import { imagesNotSent, saysImagesNotSent, withoutImagesNotSent } from './imageInput'
 import {
   getOpenRouterCatalogSnapshot, parseOpenRouterCatalogEntry, resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel,
 } from './openRouterCatalog'
@@ -70,6 +70,16 @@ describe('images for a model', () => {
     expect(imagesNotSent(prompt.assets, 'openrouter', 'maker/reads-text')).toEqual([])
     expect(getOpenRouterCatalogSnapshot().models.map((item) => [item.id, item.supportsVision]).sort())
       .toEqual([['maker/reads-images', true], ['maker/reads-text', undefined], ['maker/unclear', undefined]])
+    expect([getOpenRouterCatalogSnapshot().fetchedAt, getOpenRouterCatalogSnapshot().models.length]).toEqual([0, 3])
+  })
+
+  it('can tell from the saved text which images were left out', () => {
+    const { instruction } = withoutImagesNotSent(prompt, 'openrouter', 'maker/reads-text')
+    expect(saysImagesNotSent(instruction, [asset('two.png')])).toBe(true)
+    expect(saysImagesNotSent(instruction, [asset('three.png')])).toBe(false)
+    expect(saysImagesNotSent(instruction, [asset('two.png', 'file')])).toBe(false)
+    expect(saysImagesNotSent(`${instruction}\n\nMore`, [asset('two.png')])).toBe(false)
+    expect(saysImagesNotSent('Look at "two.png".)', [asset('two.png')])).toBe(false)
   })
 
   it('still knows after a restart which models read images', () => {

@@ -511,6 +511,7 @@ async function runCardWithAccess(
 
   let prepared: Readonly<{
     compiled: CompiledInstruction
+    sent: Readonly<{ instruction: string; assets: CompiledInstruction['assets'] }>
     runId: string
     versionId: string
     outputId: string
@@ -626,8 +627,9 @@ async function runCardWithAccess(
     if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== initialIdeaId) {
       throw new PlanChangedRun()
     }
+    const sent = withoutImagesNotSent({ instruction: compiled.text, assets: compiled.assets }, provider, model)
     const begun = store.beginRun(askAiCardId, {
-      text: compiled.text,
+      text: sent.instruction,
       model,
       provider,
       usedCardIds: compiled.usedCardIds,
@@ -645,6 +647,7 @@ async function runCardWithAccess(
     })
     prepared = {
       compiled,
+      sent,
       runId: begun.runId,
       versionId: begun.versionId,
       outputId: begun.outputId,
@@ -679,6 +682,7 @@ async function runCardWithAccess(
   }
   const {
     compiled,
+    sent,
     runId,
     versionId,
     outputId,
@@ -695,7 +699,6 @@ async function runCardWithAccess(
     toolSteps: () => recordedToolSteps,
   })
 
-  const sent = withoutImagesNotSent({ instruction: compiled.text, assets: compiled.assets }, provider, model)
   const visibleReply = (): Promise<string> => executionBatch.runProvider(
     providerOccurrence('visible-reply', model, provider),
     () => stream(sent.instruction, {
@@ -1380,6 +1383,7 @@ async function createGroupDigestVersion(
     { cardId: group.id },
     ...content.map((member) => ({ cardId: member.id })),
   ]
+  const sent = withoutImagesNotSent({ instruction, assets: assetsForCards(content) }, settings.provider, model)
   if (opts.admissionGuard && !opts.admissionGuard()) throw new PlanChangedRun()
   const liveState = useGraph.getState()
   if (isActiveBoardReplacing() || liveState.currentIdeaId !== opts.ideaId) throw new PlanChangedRun()
@@ -1391,7 +1395,7 @@ async function createGroupDigestVersion(
   let streamedFinalText = ''
   try {
     begun = useGraph.getState().beginGroupDigestRun(group.id, {
-      text: instruction,
+      text: sent.instruction,
       model,
       provider: settings.provider,
       usedCardIds: content.map((member) => member.id),
@@ -1406,7 +1410,6 @@ async function createGroupDigestVersion(
       toolSteps: () => [],
     })
     throwIfCanceled(opts.controller.signal)
-    const sent = withoutImagesNotSent({ instruction, assets: assetsForCards(content) }, settings.provider, model)
     const replyText = await opts.executionBatch.runProvider(
       providerOccurrence('group-digest', model, settings.provider),
       () => opts.stream(sent.instruction, {
