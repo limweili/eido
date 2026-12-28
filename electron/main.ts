@@ -1212,7 +1212,7 @@ function releaseRendererBridges(): void {
   installedAiHarnessSession = undefined
   installedWorkspacesSession?.close()
   installedWorkspacesSession = undefined
-  installedCliSetupSession?.close()
+  void installedCliSetupSession?.close()
   installedCliSetupSession = undefined
   ipcMain.removeHandler(CLI_SETUP_CHANNEL)
   ipcMain.removeHandler(PROFILE_BRIDGE_CHANNEL)
@@ -1224,10 +1224,11 @@ function releaseRendererBridges(): void {
 }
 
 async function shutdownAiHarnesses(): Promise<void> {
-  installedCliSetupSession?.close()
+  const setupStopped = installedCliSetupSession?.close()
   const active = installedAiHarnessSession
   installedAiHarnessSession = undefined
   await active?.close()
+  await setupStopped
   await boardToolsServer.close()
 }
 

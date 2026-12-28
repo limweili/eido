@@ -6,7 +6,7 @@ const TASKKILL_LIMIT_MS = 5_000
 const TASKKILL_ATTEMPTS = 2
 const EXIT_NOTICE_MS = 250
 const POWERSHELL_LIMIT_MS = 30_000
-const KILL_LIMIT_MS = 1_500
+const KILL_LIMIT_MS = 10_000
 const COMMAND_SHELL = 'cmd.exe'
 const PLAIN_PROGRAM_NAME = /^[\w .-]+$/
 
@@ -49,7 +49,15 @@ export const stopToolsScript = (shell: number, owner: number, shellName: string)
     $tools += $children
     $shells = @($children | Where-Object { $shellNames -contains $_.Name })
   }`,
-  '$tools | ForEach-Object { $_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+  `foreach ($tool in $tools) {
+    $process = Get-Process -Id $tool.ProcessId -ErrorAction SilentlyContinue
+    if (!$process) { continue }
+    $null = $process.Handle
+    $known = $null -ne $process.StartTime
+    if ($known -and [Math]::Abs(($process.StartTime - $tool.CreationDate).TotalMilliseconds) -ge 1) { continue }
+    $tool.ProcessId
+    if ($known) { Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue }
+  }`,
 ].join('\n')
 
 const stopToolsStartedBy = (powershell: string, shell: number, shellName: string) => (
