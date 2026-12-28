@@ -87,8 +87,7 @@ function PermissionPrompt({ workKey, permission, more }: { workKey: string; perm
     <div className="cli-permission__actions">
       <Button variant="primary" size="compact" disabled={answered} onClick={() => answer(true)}>Allow once</Button>
       <Button variant="quiet" size="compact" disabled={answered} onClick={() => answer(false)}>Deny</Button>
-      {scrolls && <span className="t-hint">Scroll ↑</span>}
-      {!scrolls && more > 0 && <span className="t-hint">{more} more to answer</span>}
+      {(scrolls || more > 0) && <span className="t-hint">{!scrolls ? `${more} more to answer` : more > 0 ? `Scroll ↕ · ${more} more` : 'Scroll ↕'}</span>}
     </div>
   </div>
 }

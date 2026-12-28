@@ -49,13 +49,19 @@ describe('agent permission requests', () => {
     expect(() => assertAiHarnessEvent({ version: AI_HARNESS_BRIDGE_VERSION, requestId: 'run', kind: 'permissions', permissions: shown.at(-1) })).not.toThrow()
   })
 
+  it('leaves an emoji as it is', () => {
+    const { permissions, shown } = broker()
+    void permissions.ask({ title: 'Run a command', detail: 'echo \u2764\ufe0f' })
+    expect(shown.at(-1)![0]!.detail).toBe('echo \u2764\ufe0f')
+  })
+
   it('does not let empty space push part of a request out of sight', () => {
     const { permissions, shown } = broker()
     void permissions.ask({ title: 'Run a command', detail: `echo ok${' '.repeat(17_000)}; one${'\n'.repeat(50)}two\n  \n  \n    three\n\nfour` })
     expect(shown.at(-1)![0]!.detail).toBe('echo ok [17000 spaces] ; one\n[49 blank lines]\ntwo\n[2 blank lines]\n    three\n\nfour')
   })
 
-  it.each(['\u2028', '\u0085', '\u061c', '\u00ad', '\u{e0041}', '\u200b', '\u3164'])('makes hidden character %j visible', (hidden) => {
+  it.each(['\u2028', '\u0085', '\u061c', '\u00ad', '\u{e0041}', '\u200b', '\u3164', '\u2800', '\u034f', '\ufe0f', '\u17b4'])('makes hidden character %j visible', (hidden) => {
     const { permissions, shown } = broker()
     void permissions.ask({ title: 'Run a command', detail: `echo a${hidden}b` })
     expect(shown.at(-1)![0]!.detail).toBe('echo a\ufffdb')

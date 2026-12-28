@@ -52,7 +52,9 @@
 @container (block-size < 320px) {
   .cli-permission__detail { max-height: 1.9em; }
 }
-.cli-permission__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--e-sp-2); }
+.cli-permission__actions { display: flex; align-items: center; gap: var(--e-sp-2); }
+.cli-permission__actions .e-button { flex: none; }
+.cli-permission__actions .t-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .cli-work__history {
   position: relative;

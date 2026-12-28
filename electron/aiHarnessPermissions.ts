@@ -64,7 +64,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 1)
 
 function permissionDetail(value: string | undefined): string | undefined {
   const text = value?.replace(/\r\n?/g, '\n').replace(/\t/g, '  ')
-    .replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0]/gu, '\ufffd')
+    .replace(/(?!\n)(?!(?<=\p{Extended_Pictographic})\ufe0f)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu, '\ufffd')
     .replace(/\p{Zs}{40,}/gu, run => ` [${run.length} spaces] `)
     .replace(/\n(?:\p{Zs}*\n){2,}/gu, run => `\n[${run.split('\n').length - 2} blank lines]\n`).trim()
   return text || undefined

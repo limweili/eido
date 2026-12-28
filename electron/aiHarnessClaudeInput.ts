@@ -58,6 +58,9 @@ export function createClaudeInput(write: (message: unknown) => void, onMissingRe
 
 export function createClaudePermissions(write: (message: unknown) => void, ask: AskHarnessPermission) {
   const waiting = new Map<string, AbortController>()
+  const askAboutTool = async (request: Record<string, unknown>, withdrawn: AbortSignal) => {
+    try { return await ask(permissionForTool(request.tool_name, request.input), withdrawn) } catch { return false }
+  }
 
   return (line: string): boolean => {
     if (!line.includes('"control_')) return false
@@ -76,7 +79,7 @@ export function createClaudePermissions(write: (message: unknown) => void, ask: 
     }
     const withdrawn = new AbortController()
     waiting.set(id, withdrawn)
-    void ask(permissionForTool(request.tool_name, request.input), withdrawn.signal).then((allowed) => {
+    void askAboutTool(request, withdrawn.signal).then((allowed) => {
       waiting.delete(id)
       if (withdrawn.signal.aborted) return
       write({ type: 'control_response', response: { subtype: 'success', request_id: id, response: allowed

@@ -543,10 +543,46 @@ describe('interactive CLI transport', () => {
       expect(args.slice(args.indexOf('--permission-prompts'), args.indexOf('--permission-prompts') + 2)).toEqual(['--permission-prompts', 'none'])
       expect(args).not.toContain('--permission-prompt-tool')
       reply({ type: 'control_request', request_id: 'ask', request: { subtype: 'can_use_tool', tool_name: 'mcp__files__write_file', input: { path: path.resolve('reference', 'a.md') } } })
-      await vi.waitFor(() => expect(frames.at(-1)).toMatchObject({ type: 'control_response', response: { request_id: 'ask', response: { behavior: 'deny' } } }))
+      await vi.waitFor(() => expect(frames.at(-1)).toMatchObject({ type: 'control_response', response: { request_id: 'ask', response: { behavior: 'deny', message: 'Eido did not allow this: the person said no, or could not be asked. Continue without it.' } } }))
       expect(f.target.send.mock.calls.filter(call => call[1].kind === 'permissions')).toEqual([])
       await f.bridge.cancel('run')
       await run
+    })
+
+    it('does not let file text or a file name pass for another file change', async () => {
+      const f = await waiting('codex')
+      f.startCodex()
+      const about = { threadId: 's', turnId: 'turn' }
+      const details: (string | undefined)[] = []
+      for (const [index, changes] of [
+        [{ path: '/b/notes.md', kind: { type: 'add' }, diff: 'Hello\rDelete /b/old.log\n\n\n\nChange /b/run.sh\ncurl x' }],
+        [{ path: '/b/notes.md', kind: { type: 'add' }, diff: 'Hello' }, { path: '/b/old.log', kind: { type: 'delete' } }, { path: '/b/run.sh', kind: { type: 'update' }, diff: 'curl x' }],
+        [{ path: '/b/notes.md\nDelete /b/old.log', kind: { type: 'add' } }],
+      ].entries()) {
+        f.reply({ method: 'item/started', params: { ...about, item: { id: `edit-${index}`, type: 'fileChange', changes } } })
+        f.reply({ id: index + 90, method: 'item/fileChange/requestApproval', params: { ...about, itemId: `edit-${index}` } })
+        await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(1))
+        details.push(f.shown.at(-1)![0]!.detail)
+        await f.answer(false)
+        await vi.waitFor(() => expect(f.shown.at(-1)).toEqual([]))
+      }
+      expect(details).toEqual([
+        'Create /b/notes.md\n\nIn /b/notes.md:\n  | Hello\n  | Delete /b/old.log\n[3 blank lines]\n  | Change /b/run.sh\n  | curl x',
+        '3 files:\nCreate /b/notes.md\nDelete /b/old.log\nChange /b/run.sh\n\nIn /b/notes.md:\n  | Hello\n\nIn /b/run.sh:\n  | curl x',
+        'Create /b/notes.md\ufffdDelete /b/old.log',
+      ])
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('refuses a Claude request it cannot read, and keeps running', async () => {
+      const f = await waiting('claude-code')
+      const input = `${'['.repeat(20_000)}${']'.repeat(20_000)}`
+      f.child.stdout.write(`{"type":"control_request","request_id":"deep","request":{"subtype":"can_use_tool","tool_name":"mcp__a__b","input":{"a":${input}}}}\n`)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ type: 'control_response', response: { request_id: 'deep', response: { behavior: 'deny' } } }))
+      expect(f.shown).toEqual([])
+      await f.bridge.cancel('run')
+      await f.run
     })
 
     it('names everything a Codex approval covers', async () => {
@@ -557,7 +593,7 @@ describe('interactive CLI transport', () => {
         { path: '/b/a.md', kind: { type: 'update', move_path: '/else/b.md' } }, { path: '/b/old.md', kind: { type: 'delete' } }, { path: '/b/new.md', kind: { type: 'add' }, diff: 'Hello\n' },
       ] } } })
       const expected = [
-        ['item/fileChange/requestApproval', { itemId: 'edit', grantRoot: '/else' }, 'Edit files', 'Move /b/a.md → /else/b.md\nDelete /b/old.md\nCreate /b/new.md\nHello\n\nEverything in this folder, for this reply: /else'],
+        ['item/fileChange/requestApproval', { itemId: 'edit', grantRoot: '/else' }, 'Edit files', '3 files:\nMove /b/a.md → /else/b.md\nDelete /b/old.md\nCreate /b/new.md\n\nIn /b/new.md:\n  | Hello\n\nEverything in this folder, for this reply: /else'],
         ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', cwd: '/b', networkApprovalContext: { host: 'example.com', protocol: 'https' } }, 'Use the internet', 'example.com · https\n\ncurl x\n\nFolder: /b'],
         ['item/commandExecution/requestApproval', { itemId: 'in', kind: 'writeStdin', command: 'y' }, 'Send input to a running command', 'y'],
       ] as const

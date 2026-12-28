@@ -89,7 +89,12 @@ describe('native work and result preview', () => {
     const run = startCliWork('tall', 'codex')
     render(<CliWork workKey="tall" name="Codex" text="" />)
     act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }], vi.fn()))
-    expect(Boolean(screen.queryByText('Scroll ↑'))).toBe(says)
+    expect(Boolean(screen.queryByText('Scroll ↕'))).toBe(says)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }, { id: 'second', title: 'Run a command' }], vi.fn()))
+    expect(screen.getByText(says ? 'Scroll ↕ · 1 more' : '1 more to answer')).toBeInTheDocument()
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(says ? 40 : 200)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }], vi.fn()))
+    expect(Boolean(screen.queryByText('Scroll ↕'))).toBe(!says)
     act(() => run.finish('done'))
   })
 

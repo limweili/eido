@@ -147,7 +147,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
     const item = record(candidate)
     const id = identifier(item?.id) ? item.id : undefined
     if (id && item?.type === 'fileChange' && Array.isArray(item.changes)) {
-      changedFiles.set(id, item.changes.map(describeFileChange).join('\n'))
+      changedFiles.set(id, describeFileChanges(item.changes))
     }
     if (id && item?.type === 'agentMessage') {
       if (typeof item.text === 'string' && item.text) showWriting(id, item.text)
@@ -451,14 +451,28 @@ function codexServers({ url, key }: BoardTools): JsonRecord {
   }
 }
 
+function describeFileChanges(changes: readonly unknown[]): string {
+  const contents = changes.flatMap((candidate) => {
+    const change = record(candidate)
+    if (typeof change?.path !== 'string' || typeof change.diff !== 'string' || !change.diff.trim()) return []
+    const lines = change.diff.trimEnd().split(/\r\n?|\n/).map(line => line.trim() ? `  | ${line}` : '')
+    return [[`In ${onOneLine(change.path)}:`, ...lines].join('\n')]
+  })
+  return [
+    [...(changes.length > 1 ? [`${changes.length} files:`] : []), ...changes.map(describeFileChange)].join('\n'),
+    ...contents,
+  ].join('\n\n')
+}
+
+const onOneLine = (value: string) => value.replace(/[\r\n]/g, '\ufffd')
+
 function describeFileChange(candidate: unknown): string {
   const change = record(candidate)
   const kind = record(change?.kind)
   if (typeof change?.path !== 'string') return 'A file Codex did not name'
-  if (kind?.type === 'delete') return `Delete ${change.path}`
-  const file = typeof kind?.move_path === 'string' ? `Move ${change.path} → ${kind.move_path}`
-    : `${kind?.type === 'add' ? 'Create' : 'Change'} ${change.path}`
-  return typeof change.diff === 'string' && change.diff.trim() ? `${file}\n${change.diff.trimEnd()}` : file
+  if (kind?.type === 'delete') return `Delete ${onOneLine(change.path)}`
+  return typeof kind?.move_path === 'string' ? `Move ${onOneLine(change.path)} → ${onOneLine(kind.move_path)}`
+    : `${kind?.type === 'add' ? 'Create' : 'Change'} ${onOneLine(change.path)}`
 }
 
 function approvalQuestion(
