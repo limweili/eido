@@ -8,6 +8,7 @@ import {
   PROFILE_QUERY_LIMITS,
   createProfileCapabilities,
   profileServiceFailure,
+  type ProfileServiceResult,
   type ProfileStatus,
 } from '../src/persistence/profileServiceContract'
 import type { ProfileGatewayService } from '../src/persistence/profileAgentGateway'
@@ -19,7 +20,7 @@ import {
 } from './profileJsonCli'
 
 describe('injected Profile JSON process adapter', () => {
-  it('admits one complete request before opening and closes before stdout', async () => {
+  it('admits one complete request before opening, reports its result and ends only after the close', async () => {
     const events: string[] = []
     const stdout: string[] = []
     let requestedMethods = 0
@@ -64,8 +65,12 @@ describe('injected Profile JSON process adapter', () => {
       stderr: { write: () => undefined },
     })
 
+    let ended = false
+    void running.then(() => { ended = true })
     await closeStarted
-    expect(stdout).toEqual([])
+    expect(stdout).toHaveLength(1)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(ended).toBe(false)
     releaseClose()
     const exitCode = await running
     expect(exitCode).toBe(PROFILE_JSON_CLI_EXIT_CODES.success)
@@ -75,9 +80,9 @@ describe('injected Profile JSON process adapter', () => {
       'stdin:end',
       'open',
       'status',
+      'stdout',
       'close:start',
       'close:complete',
-      'stdout',
     ])
     expect(stdout).toHaveLength(1)
     expect(stdout[0]!.endsWith('\n')).toBe(true)
@@ -176,7 +181,7 @@ describe('injected Profile JSON process adapter', () => {
     }
   })
 
-  it('forwards one admitted Agent batch and joins close before stdout', async () => {
+  it('forwards one admitted Agent batch and reports it before the close', async () => {
     const events: string[] = []
     const observed: unknown[] = []
     const stdout: string[] = []
@@ -263,7 +268,7 @@ describe('injected Profile JSON process adapter', () => {
     })
 
     expect(exitCode).toBe(PROFILE_JSON_CLI_EXIT_CODES.success)
-    expect(events).toEqual(['command', 'close', 'stdout'])
+    expect(events).toEqual(['command', 'stdout', 'close'])
     expect(observed).toEqual([commandRequest])
     expect(JSON.parse(stdout[0]!)).toEqual({
       version: 1,
@@ -385,40 +390,90 @@ describe('injected Profile JSON process adapter', () => {
     }
   })
 
-  it('maps uncertain close to internal before writing stdout', async () => {
-    const events: string[] = []
+  it.each([
+    ['a read', { ok: true as const, value: readyStatus() }, PROFILE_JSON_CLI_EXIT_CODES.success],
+    [
+      'a typed failure',
+      profileServiceFailure('conflict', { currentRevision: 9 }),
+      PROFILE_JSON_CLI_EXIT_CODES.unavailable,
+    ],
+  ])('keeps the outcome of %s when the Profile does not close cleanly', async (_name, outcome, exitCode) => {
+    const closed = await invokeCli(statusRequest('request-close'), closingService(outcome))
+    const unclean = await invokeCli(statusRequest('request-close'), closingService(outcome, async () => {
+      throw new Error('synthetic uncertain close')
+    }))
+
+    expect(unclean.exitCode).toBe(exitCode)
+    expect(unclean).toEqual(closed)
+  })
+
+  it('reports a committed Agent batch as saved when the Profile does not close cleanly', async () => {
+    const receipt = {
+      kind: 'agent-command-batch' as const,
+      version: 5 as const,
+      previousRevision: 7,
+      revision: 8,
+      proposedRevision: 8,
+      commitId: 'agent-commit-saved',
+      commandResults: [{
+        commandId: 'create-note',
+        name: 'card.create' as const,
+        cardId: 'card-saved',
+        blockId: 'block-saved',
+        position: { x: 10, y: 20 },
+      }],
+      effects: { inserted: 2, updated: 0, deleted: 0, intentEvents: 1, profileAgentEvents: 0 },
+      intentEventIds: ['intent-saved'],
+      profileAgentEventIds: [],
+      dryRun: false,
+      replayed: false,
+    }
     const result = await invokeCli(JSON.stringify({
       version: 1,
-      requestId: 'request-close-failure',
-      operation: 'profile.status',
-      params: {},
+      requestId: 'request-committed',
+      operation: 'command.batch',
+      params: {
+        version: 1,
+        schemaVersion: 1,
+        expectedRevision: 7,
+        idempotencyKey: 'committed-before-close',
+        dryRun: false,
+        commands: [{
+          version: 1,
+          id: 'create-note',
+          name: 'card.create',
+          payload: { ideaId: 'idea-main', kind: 'note', position: { x: 10, y: 20 }, text: 'Saved' },
+        }],
+      },
     }), async () => ({
       ok: true,
       value: {
-        async status() {
-          events.push('status')
-          return { ok: true, value: readyStatus() }
-        },
-        async capabilities() {
-          throw new Error('unexpected capabilities request')
-        },
-        async query() {
-          throw new Error('unexpected query request')
-        },
-        async close() {
-          events.push('close')
-          throw new Error('synthetic uncertain close')
-        },
+        ...unusedReads(),
+        applyAgentCommandBatch: async () => ({ ok: true, value: receipt }),
+        close: async () => { throw new Error('synthetic uncertain close') },
       },
     }))
 
-    expect(events).toEqual(['status', 'close'])
+    expect(result.exitCode).toBe(PROFILE_JSON_CLI_EXIT_CODES.success)
+    expect(JSON.parse(result.stdout[0]!)).toEqual({
+      version: 1, requestId: 'request-committed', ok: true, result: receipt,
+    })
+  })
+
+  it('still reports an internal failure when the request itself throws', async () => {
+    const result = await invokeCli(statusRequest('request-lost'), async () => ({
+      ok: true,
+      value: {
+        ...unusedReads(),
+        close: async () => { throw new Error('synthetic uncertain close') },
+      },
+    }))
+
     expect(result.exitCode).toBe(PROFILE_JSON_CLI_EXIT_CODES.internal)
     expect(JSON.parse(result.stdout[0]!)).toMatchObject({
-      requestId: 'request-close-failure',
-      ok: false,
-      error: { code: 'internal' },
+      requestId: 'request-lost', ok: false, error: { code: 'internal' },
     })
+    expect(result.stderr).toEqual(['Eido Profile inspection failed (internal).\n'])
   })
 
   it('contains lazy installation setup failures inside the JSON contract', async () => {
@@ -639,6 +694,25 @@ describe('injected Profile JSON process adapter', () => {
     })
   })
 })
+
+function statusRequest(requestId: string): string {
+  return JSON.stringify({ version: 1, requestId, operation: 'profile.status', params: {} })
+}
+
+function unusedReads(): Pick<ProfileGatewayService, 'status' | 'capabilities' | 'query'> {
+  const unused = async () => { throw new Error('unexpected read request') }
+  return { status: unused, capabilities: unused, query: unused }
+}
+
+function closingService(
+  outcome: ProfileServiceResult<ProfileStatus>,
+  close = async (): Promise<void> => undefined,
+): ProfileJsonCliOptions['openService'] {
+  return async () => ({
+    ok: true,
+    value: { ...unusedReads(), status: async () => outcome, close },
+  })
+}
 
 async function invokeCli(
   input: string,

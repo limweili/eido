@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PROFILE_CONTRACT_VERSIONS,
   profileServiceFailure,
@@ -56,7 +56,43 @@ class FakeUtilityTransport extends EventEmitter {
   }
 }
 
+afterEach(() => { vi.useRealTimers() })
+
 describe('installed Profile existing-only headless lease', () => {
+  it('lets a slow recovery copy finish instead of ending the utility process', async () => {
+    vi.useFakeTimers()
+    const { lease, transport } = await openLease()
+    const closing = lease.close()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(transport.kills).toBe(0)
+    transport.respond('close', { ok: true, value: { closed: true } })
+    transport.emit('exit', 0)
+    await expect(closing).resolves.toBeUndefined()
+    expect(transport.kills).toBe(0)
+  })
+
+  it('ends a utility process that never finishes closing', async () => {
+    vi.useFakeTimers()
+    const { lease, transport } = await openLease()
+    transport.onKill = () => transport.emit('exit', 1)
+    const closing = expect(lease.close()).rejects.toThrow('close acknowledgement timed out')
+    await vi.advanceTimersByTimeAsync(60_000)
+    await closing
+    expect(transport.kills).toBe(1)
+  })
+
+  it('does not extend the wait for a utility process that closed but does not exit', async () => {
+    vi.useFakeTimers()
+    const { lease, transport } = await openLease()
+    transport.onKill = () => transport.emit('exit', 1)
+    const closing = expect(lease.close()).rejects.toThrow('exit timed out')
+    await vi.advanceTimersByTimeAsync(0)
+    transport.respond('close', { ok: true, value: { closed: true } })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(transport.kills).toBe(1)
+    await closing
+  })
+
   it('opens lazily with a frozen narrow lease and drains before joined close', async () => {
     const transport = new FakeUtilityTransport()
     let transportsCreated = 0
@@ -426,6 +462,33 @@ describe('installed Profile existing-only headless lease', () => {
     expect(transport.kills).toBe(1)
   })
 })
+
+async function openLease() {
+  const transport = new FakeUtilityTransport()
+  const opened = createInstalledProfileHeadlessLeaseFactory({
+    installation: installation(),
+    transport: 'cli',
+    createTransport: () => transport,
+    createRequestId: () => 'headless-close-session',
+  }).open()
+  transport.emit('message', {
+    version: PROFILE_UTILITY_PROTOCOL_VERSION,
+    kind: 'ready',
+    route: 'exclusive-headless-owner',
+    state: 'ready',
+    revision: 4,
+  })
+  await Promise.resolve()
+  transport.respond('status', { ok: true, value: status(4) })
+  await Promise.resolve()
+  transport.respond('capabilities', {
+    ok: true,
+    value: createInstalledProfileAgentCapabilities('sqlite'),
+  })
+  const result = await opened
+  if (!result.ok) throw new Error(`Headless lease failed: ${result.message}`)
+  return { lease: result.value, transport }
+}
 
 function installation(): ProfileInstallation {
   const userDataRoot = path.resolve('synthetic-headless-installation')

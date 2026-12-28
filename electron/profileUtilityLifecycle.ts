@@ -15,12 +15,14 @@ export function requireProfileUtilityExitTimeout(timeoutMs: number): number {
 export async function closeAndJoinProfileUtility(
   client: ProfileUtilityClient,
   timeoutMs: number,
+  closeTimeoutMs = timeoutMs,
 ): Promise<ProfileUtilityExit> {
   requireProfileUtilityExitTimeout(timeoutMs)
+  requireProfileUtilityExitTimeout(closeTimeoutMs)
   try {
     const closed = await waitForProfileUtility(
       client.request('close', Object.freeze({})),
-      timeoutMs,
+      closeTimeoutMs,
     )
     if (closed === UTILITY_JOIN_TIMEOUT) {
       throw new Error('Profile utility close acknowledgement timed out')

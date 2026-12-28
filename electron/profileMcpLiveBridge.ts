@@ -49,7 +49,7 @@ async function invokeLocalGateway(
   try {
     return await session.invoke(request)
   } finally {
-    await session.close()
+    await session.close().catch(() => undefined)
   }
 }
 
