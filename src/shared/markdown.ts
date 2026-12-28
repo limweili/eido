@@ -123,6 +123,10 @@ function neutralizeUnsafeLinksInProse(markdown: string): string {
   )
 }
 
+function replaceNulls(markdown: string): string {
+  return markdown.replace(/\0/g, '\ufffd')
+}
+
 function replaceCodeSpans(line: string, replace: (source: string) => string): string {
   const runs = [...line.matchAll(/`+|[\r\u2028\u2029]/g)].map(({ 0: text, index }) => ({
     start: index,
@@ -166,7 +170,7 @@ export function rewriteMarkdownProse(
 ): string {
   let fence = ''
 
-  return markdown.split('\n').map((line) => {
+  return replaceNulls(markdown).split('\n').map((line) => {
     const fenceRun = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
       if (
@@ -189,7 +193,7 @@ export function rewriteMarkdownProse(
     ))
     return rewrite(prose).replace(
       /\u0000(\d+)\u0000/g,
-      (source: string, index: string) => rewriteCode(codeSpans[Number(index)] ?? source),
+      (_, index: string) => rewriteCode(codeSpans[Number(index)]),
     )
   }).join('\n')
 }
@@ -401,7 +405,7 @@ function renderListMarkers(markers: readonly MarkdownListMarker[]): string[] {
 }
 
 export function renderMarkdown(md: string): string {
-  const escaped = escapeHtml(normalizeMarkdownTransport(md.replace(/\0/g, '\ufffd')))
+  const escaped = escapeHtml(normalizeMarkdownTransport(replaceNulls(md)))
   const lines = escaped.split('\n')
   const out: string[] = []
 

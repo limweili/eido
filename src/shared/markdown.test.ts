@@ -448,6 +448,7 @@ describe('long repeated text', () => {
     ['backslashes before text', renderMarkdown, `${run('\\')}x`],
     ['spaces inside a paragraph', renderMarkdown, `a\na${run(' ')}x`],
     ['spaces inside a list item', renderMarkdown, `- a${run(' ')}x`],
+    ['spaces inside a list item after a blank line', renderMarkdown, `- a\n\n- b${run(' ')}x`],
     ['spaces inside a table cell', renderMarkdown, `a|b\n---|---\na|${run(' ')}b`],
     ['spaces after a heading mark', renderMarkdown, `#${run(' ')}x\ry`],
     ['spaces after a list mark', renderMarkdown, `-${run(' ')}x\ry`],
@@ -456,7 +457,7 @@ describe('long repeated text', () => {
     ['code marks before text', linkLocalFiles, `a${run('`', 10_000)}${run('x', 10_000)}`],
     ['backslashes in the editor', neutralizeMarkdownAngles, run('\\')],
     ['backslashes leaving the editor', restoreMarkdownAngles, run('\\')],
-    ['blank lines between list items', renderMarkdown, `- a${run('\n', 30_000)}- b`],
+    ['blank lines between list items', renderMarkdown, `- a${run('\n')}- b`],
     ['a wide table with short rows', renderMarkdown, `${run('a|', 4_000)}\n${run('---|', 8_000)}\n${run('a|b\n', 12_000)}`],
   ])('reads %s without stalling', (_name, read, markdown) => {
     const start = performance.now()
@@ -472,6 +473,7 @@ describe('long repeated text', () => {
 
   it('renders a list too long to pass as arguments', () => {
     expect(renderMarkdown(run('- a\n', 600_000)).match(/<li>/g)).toHaveLength(150_000)
+    expect(renderMarkdown(run('- a\n1. b\n', 1_350_000)).match(/<li>/g)).toHaveLength(300_000)
   })
 
   it('pairs code marks as the longest run that closes', () => {
@@ -489,6 +491,6 @@ describe('long repeated text', () => {
 
   it('keeps stray null characters from repeating without end', () => {
     expect(renderMarkdown('`\u00000\u0000`')).toBe('<p><code>\ufffd0\ufffd</code></p>')
-    expect(linkLocalFiles('\u00005\u0000')).toBe('\u00005\u0000')
+    expect(linkLocalFiles('`x` \u00000\u0000 \u00005\u0000')).toBe('`x` \ufffd0\ufffd \ufffd5\ufffd')
   })
 })
