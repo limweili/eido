@@ -39,6 +39,7 @@ async function openPreview(path: string, document: object | null, openFile = vi.
 it('stays open when a text drag ends outside it, and closes on a click outside', async () => {
   await openPreview('notes.txt', { kind: 'text', name: 'notes.txt', content: 'words to select' })
   fireEvent.click(document.body)
+  fireEvent.click(document.documentElement)
   expect(screen.getByRole('button', { name: 'Close preview' })).toBeInTheDocument()
   fireEvent.click(document.body.appendChild(document.createElement('main')))
   expect(screen.queryByRole('button', { name: 'Close preview' })).toBeNull()
