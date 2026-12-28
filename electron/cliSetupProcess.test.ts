@@ -660,7 +660,7 @@ describe('synthetic native status processes', () => {
   }, 40_000)
 })
 
-it.skipIf(process.platform !== 'win32')('cancels a sign-in behind a .cmd starter and leaves its browser open', async () => {
+it.skipIf(process.platform !== 'win32').each(['one .cmd starter', 'a .cmd starter in another one'])('cancels a sign-in behind %s and leaves its browser open', async (starters) => {
   const actualFs = await useNativeFixtures()
   const directory = await actualFs.mkdtemp(path.join(os.tmpdir(), 'eido setup login '))
   const record = path.join(directory, 'processes.json')
@@ -669,7 +669,10 @@ it.skipIf(process.platform !== 'win32')('cancels a sign-in behind a .cmd starter
     "const browser=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true,windowsHide:true})",
     `require('node:fs').writeFileSync(${JSON.stringify(record)},JSON.stringify({pid:process.pid,browserPid:browser.pid}))`,
     'setInterval(()=>{},1000)',
-  ].join(';'), 'codex')
+  ].join(';'), starters === 'one .cmd starter' ? 'codex' : 'inner')
+  if (starters !== 'one .cmd starter') {
+    await actualFs.writeFile(path.join(directory, 'codex.cmd'), '@echo off\r\n"%ComSpec%" /d /s /c ""%~dp0inner.cmd" %*"\r\n')
+  }
   vi.mocked(harnessEnvironment).mockReturnValue({ ...process.env, PATH: directory })
   const controller = new AbortController()
   const running = runCliSetup('codex', 'login', controller.signal)

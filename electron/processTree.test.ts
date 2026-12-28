@@ -122,6 +122,13 @@ describe('stopping a Windows sign-in without its browser', () => {
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
   })
 
+  it('says so when the starter itself does not end', async () => {
+    const child = signIn('cmd.exe')
+    child.kill.mockReturnValue(false)
+    powershellAnswers(null)
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
+  })
+
   it('leaves an ended sign-in alone', async () => {
     const child = signIn('cmd.exe')
     child.exitCode = 0

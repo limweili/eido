@@ -68,6 +68,21 @@ describe('a stopped answer whose tool may still run', () => {
     expect(screen.getAllByText(words.errHarnessStillRunning)).toHaveLength(1)
   })
 
+  it('says "stopped" on a version button only after the tool has ended', () => {
+    const work = startCliWork('second', 'codex')
+    show({ id: 'result', kind: 'result', position, blocks: [{ id: 'body', text: '' }] }, {
+      outputs: [{ id: 'output', resultCardId: 'result', chosenVersionId: 'first', versions: [
+        { id: 'first', number: 1, text: 'It was', createdAt, fromRunId: 'run' },
+        { id: 'second', number: 2, text: 'It is', createdAt, fromRunId: 'run', provisional: true, provisionalReason: 'canceled' },
+      ] }],
+    }, ResultCard)
+    expect(screen.getByRole('button', { name: 'Version 2' })).toBeInTheDocument()
+    act(() => work.finish('stopped'))
+    expect(screen.getByRole('button', { name: `Version 2: ${words.provisionalCanceled}` })).toBeInTheDocument()
+    act(() => startCliWork('second', 'codex').finish('still-running'))
+    expect(screen.getByRole('button', { name: `Version 2: ${words.errHarnessStillRunning}` })).toBeInTheDocument()
+  })
+
   it('shows the warning once when the run also failed', () => {
     startCliWork('answer', 'codex').finish('still-running')
     showAsk({ error: words.errHarnessStillRunning })

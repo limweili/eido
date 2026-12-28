@@ -26,10 +26,18 @@ const stopToolsStartedBy = (powershell: string, shell: number) => Effect.callbac
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$shell = Get-CimInstance Win32_Process -Filter 'ProcessId = ${shell}'`,
-    `$children = Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${shell}'`,
-    "$tools = $children | Where-Object { $shell -and $_.Name -ne 'conhost.exe' -and $_.CreationDate -ge $shell.CreationDate }",
-    '$tools | ForEach-Object { $_.ProcessId; Stop-Process -Id $_.ProcessId -Force }',
-  ].join('; ')
+    '$tools = @()',
+    '$shells = @($shell | Where-Object { $_ })',
+    `while ($shells.Count) {
+      $children = @(foreach ($parent in $shells) {
+        Get-CimInstance Win32_Process -Filter "ParentProcessId = $($parent.ProcessId)" |
+          Where-Object { $_.Name -ne 'conhost.exe' -and $_.CreationDate -ge $parent.CreationDate }
+      })
+      $tools += $children
+      $shells = @($children | Where-Object { $_.Name -eq 'cmd.exe' })
+    }`,
+    '$tools | ForEach-Object { $_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+  ].join('\n')
   execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: POWERSHELL_LIMIT_MS }, (error, stdout) => {
     resume(Effect.succeed(error ? undefined : processIdsIn(stdout)))
   })

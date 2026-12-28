@@ -39,8 +39,12 @@ function useWorkSnapshot(workKey: string) {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
+export function useToolStatus(workKey: string) {
+  return useWorkSnapshot(workKey)?.status
+}
+
 export function OnceToolEnded({ workKey, panel = true, children }: { workKey: string; panel?: boolean; children: ReactNode }) {
-  const status = useWorkSnapshot(workKey)?.status
+  const status = useToolStatus(workKey)
   if (status === 'still-running') return panel ? null : <p className="t-hint" role="alert">{words.errHarnessStillRunning}</p>
   return status === 'running' ? null : children
 }
