@@ -100,15 +100,15 @@ describe('desktop AI setup', () => {
     await expect(second).resolves.toBe('cancelled')
   })
 
-  it('tells only the row of a sign-in that Eido stops it after its time limit', async () => {
+  it('tells only the row whose sign-in or install reached its time limit', async () => {
     const { bridge, run, send } = fixture()
     const other = vi.fn()
     const stopping = vi.fn()
     const limits = new Map<string, () => void>()
     const answers = new Map<string, (result: CliSetupResult) => void>()
-    run.mockImplementation((provider, action, _signal, onStopping) => action === 'status' ? Promise.resolve('signed-out')
+    run.mockImplementation((provider, action, _signal, onStopping) => action === 'status' ? Promise.resolve(provider === 'codex' ? 'missing' : 'signed-out')
       : new Promise(resolve => { limits.set(provider, onStopping!); answers.set(provider, resolve) }))
-    const first = bridge.request('codex', 'login', stopping)
+    const first = bridge.request('codex', 'install', stopping)
     const second = bridge.request('antigravity', 'login', other)
     await vi.waitFor(() => expect(answers.size).toBe(2))
     limits.get('codex')!()
@@ -123,18 +123,18 @@ describe('desktop AI setup', () => {
     expect(run.mock.calls.filter(call => call[1] === 'status').every(call => call[3] === undefined)).toBe(true)
   })
 
-  it('forgets a row when its request has ended and keeps it while a cancel runs', async () => {
+  it.each(['answered', 'failed'])('forgets a row when its request has %s and keeps it while a cancel runs', async (ending) => {
     let receive!: (candidate: unknown) => void
-    let answer!: (result: CliSetupResult) => void
+    let end!: () => void
     const bridge = createInstalledCliSetupBridge(request => request.operation === 'cancel' ? Promise.resolve('cancelled')
-      : new Promise(resolve => { answer = resolve }), listener => { receive = listener })
+      : new Promise((resolve, reject) => { end = () => ending === 'answered' ? resolve('timeout') : reject(new Error('closed')) }), listener => { receive = listener })
     const stopping = vi.fn()
     const login = bridge.request('codex', 'login', stopping)
     await bridge.request('codex', 'cancel')
     receive('codex')
     expect(stopping).toHaveBeenCalledOnce()
-    answer('timeout')
-    await login
+    end()
+    await login.catch(() => undefined)
     receive('codex')
     expect(stopping).toHaveBeenCalledOnce()
   })
