@@ -494,20 +494,23 @@ export function diskRefusal(left: readonly DiskEntry[], right: readonly DiskEntr
 
 const sameEntry = (one: DiskEntry, other: DiskEntry) => one.device === other.device && one.inode === other.inode
 
+function withParents(directory: string): string[] {
+  const parent = path.dirname(directory)
+  return parent === directory ? [directory] : [directory, ...withParents(parent)]
+}
+
+const entryOnDisk = (target: string): Effect.Effect<DiskEntry | null | undefined> => files(() => stat(target, { bigint: true })).pipe(
+  Effect.map((info) => ({ device: String(info.dev), inode: String(info.ino) })),
+  Effect.catch(({ cause }) => Effect.succeed((cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' ? null : undefined)),
+)
+
 const entriesOnDisk = Effect.fnUntraced(function* (directory: string, lookupMs: number): Effect.fn.Return<(DiskEntry | null)[] | undefined> {
   const entries: (DiskEntry | null)[] = []
-  let next: string | undefined = directory
-  while (next) {
-    const target: string = next
-    const answer = yield* files(() => stat(target, { bigint: true })).pipe(
-      Effect.map((info): DiskEntry | null => ({ device: String(info.dev), inode: String(info.ino) })),
-      Effect.catch(({ cause }) => Effect.succeed((cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' ? null : undefined)),
-      Effect.timeoutOption(lookupMs),
-    )
-    const entry = Option.getOrUndefined(answer)
+  for (const target of withParents(directory)) {
+    const entry = isNetworkPath(target)
+      ? Option.getOrUndefined(yield* Effect.timeoutOption(entryOnDisk(target), lookupMs)) : yield* entryOnDisk(target)
     if (entry === undefined) return undefined
     entries.push(entry)
-    next = path.dirname(target) === target ? undefined : path.dirname(target)
   }
   return entries
 })
@@ -533,16 +536,19 @@ const isProtectedOnDisk = Effect.fnUntraced(function* (
   folder: DiskFolder, home: string, protectedDirectories: readonly string[], lookupMs: number,
 ) {
   if (!isNetworkPath(folder.path)) return false
+  const local = [...new Set([home, ...protectedDirectories])].filter(directory => !isNetworkPath(directory))
+  const places = [...new Set(local.flatMap(withParents))]
+  const answers = yield* Effect.forEach(places, entryOnDisk, { concurrency: 'unbounded' })
+  if (answers.includes(undefined)) return true
+  const found = new Map(places.map((place, index) => [place, answers[index]]))
   let lineage: DiskEntry[] | undefined
-  for (const directory of [home, ...protectedDirectories]) {
-    if (isNetworkPath(directory)) continue
-    const entries = yield* entriesOnDisk(directory, lookupMs)
-    if (!entries) return true
+  for (const directory of local) {
+    const entries = withParents(directory).map(place => found.get(place))
     if (!entries.some(entry => entry?.device === folder.device)) continue
     if (entries.some(entry => entry && sameEntry(entry, folder))) return true
     lineage ??= yield* lineageOnDisk(folder, lookupMs)
     const own = entries[0]
-    if (!lineage || (directory !== home && own && lineage.some(entry => sameEntry(entry, own)))) return true
+    if (!lineage || (own && protectedDirectories.includes(directory) && lineage.some(entry => sameEntry(entry, own)))) return true
   }
   return false
 })
