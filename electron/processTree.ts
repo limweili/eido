@@ -5,7 +5,7 @@ import { Effect } from 'effect'
 const TASKKILL_LIMIT_MS = 5_000
 const TASKKILL_ATTEMPTS = 2
 const EXIT_NOTICE_MS = 250
-const POWERSHELL_LIMIT_MS = 10_000
+const POWERSHELL_LIMIT_MS = 30_000
 const KILL_LIMIT_MS = 1_500
 const COMMAND_SHELL = 'cmd.exe'
 const PLAIN_PROGRAM_NAME = /^[\w .-]+$/

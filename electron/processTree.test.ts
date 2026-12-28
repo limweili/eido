@@ -132,6 +132,15 @@ describe('stopping a Windows sign-in without its browser', () => {
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
   })
 
+  it('waits for the tool when Windows needs 25 seconds to list the processes', async () => {
+    const child = signIn('cmd.exe')
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], { timeout }: { timeout: number }, done: (...result: unknown[]) => void) => {
+      if (timeout > 25_000) done(null, 'starter found', '')
+      else done(new Error('time'), '', '')
+    }) as never)
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(true)
+  })
+
   it('says so and still ends the starter when Windows refuses to start PowerShell', async () => {
     const child = signIn('cmd.exe')
     vi.mocked(execFile).mockImplementation(() => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }) })

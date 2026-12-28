@@ -693,7 +693,7 @@ it.skipIf(process.platform !== 'win32').each(['one .cmd starter', 'a .cmd starte
     for (const pid of owned ? [owned.pid, owned.browserPid] : []) { try { process.kill(pid, 'SIGKILL') } catch { } }
     await actualFs.rm(directory, { recursive: true, force: true })
   }
-}, 40_000)
+}, 60_000)
 
 describe('model lists from an installed AI tool', () => {
   const ask = (provider: Parameters<typeof listCliModels>[0], stdout: string, code = 0) => {
