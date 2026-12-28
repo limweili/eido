@@ -281,15 +281,19 @@ const runHarness = (
   const permissions = createHarnessPermissions((waiting) => (
     sendIfRendererOpen(target, { version: 1, requestId: request.requestId, kind: 'permissions', permissions: waiting })
   ))
+  const endAccess = () => {
+    permissions.close()
+    void boardTools?.close().catch(() => undefined)
+  }
   const cancel = () => {
     canceled = true
     steering.close()
-    permissions.close()
+    endAccess()
     discovery.abort()
     try { cancelProtocol?.() } catch { }
     terminate()
   }
-  const fail = () => { failed = true; steering.close(); permissions.close(); terminate() }
+  const fail = () => { failed = true; steering.close(); endAccess(); terminate() }
   let repeating = false
   const repeats = createRepeatGuard()
   const watchWriting = (delta: string) => {
@@ -423,6 +427,7 @@ const runHarness = (
           threadId = result.threadId
           fallbackText = result.text
           protocolCompleted = true
+          endAccess()
           started.stdin.end()
           terminate()
         },
@@ -479,7 +484,7 @@ const runHarness = (
           protocolCompleted = true
           threadId = parsed.threadId
           steering.close()
-          permissions.close()
+          endAccess()
           if (claude) started.stdin.end()
           if (process.platform === 'win32') terminate()
         }

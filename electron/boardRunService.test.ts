@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ProfileGatewaySessionService } from '../src/persistence/profileAgentGateway'
 import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgentCommandPlan'
 import type { NormalizedProfileQuery } from '../src/persistence/profileServiceContract'
-import { createBoardRunService } from './boardRunService'
+import { createBoardRunMemory, createBoardRunService } from './boardRunService'
 import { createBoardToolsServer } from './boardToolsServer'
 
 const reached = vi.fn(async () => ({ ok: true as const, value: {} }))
@@ -12,7 +12,7 @@ function board(ask = vi.fn(async () => true)) {
   const base = {
     query: reached, inspectResult: reached, agentCardNeighbors: reached, agentCardSetBounds: reached, applyAgentCommandBatch: reached,
   } as unknown as ProfileGatewaySessionService
-  return { ask, base, service: createBoardRunService(base, { ideaId: 'own', approvedDeletes: new Set(), ask }) }
+  return { ask, base, service: createBoardRunService(base, { ideaId: 'own', memory: createBoardRunMemory(), ask }) }
 }
 
 const query = (filter: Partial<NormalizedProfileQuery>) => ({ limit: 10, byteLimit: 65_536, projection: ['id'], ...filter }) as NormalizedProfileQuery
@@ -38,6 +38,20 @@ describe('Board limit for one run', () => {
     const activate = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false,
       commands: [{ version: 1, id: 'c', name: 'idea.activate', payload: { ideaId: 'own' } }] } as unknown as ProfileAgentCommandRequest
     expect((await service.applyAgentCommandBatch!(activate)).ok).toBe(false)
+    expect(reached).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['mod-instance.delete', { ideaId: 'own', cardId: 'one' }, 1],
+    ['output.delete', { ideaId: 'own', outputId: 'one' }, 0],
+  ])('does not run %s before the person says yes', async (name, payload, questions) => {
+    const ask = vi.fn(async () => false)
+    const { base } = board()
+    const service = createBoardRunService({ ...base, query: async () => ({ ok: true, value: { items: [] } }) } as unknown as ProfileGatewaySessionService,
+      { ideaId: 'own', memory: createBoardRunMemory(), ask })
+    const request = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false, commands: [{ version: 1, id: 'c', name, payload }] }
+    expect((await service.applyAgentCommandBatch!(request as unknown as ProfileAgentCommandRequest)).ok).toBe(false)
+    expect(ask).toHaveBeenCalledTimes(questions)
     expect(reached).not.toHaveBeenCalled()
   })
 

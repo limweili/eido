@@ -143,6 +143,54 @@ describe('Board tools server', () => {
     expect(await profile.cards('idea-main')).toEqual(['main-2'])
   })
 
+  it('names every Card that one answer would delete', async () => {
+    const { profile, tools, asked } = await openBoard(false)
+    const { change } = await connect(tools)
+    await change('scratch', ...Array.from({ length: 11 }, () => createCard('idea-main')))
+    const ids = await profile.cards('idea-main')
+    await change('delete', ...ids.filter(id => !id.startsWith('main-')).map(id => deleteCard('idea-main', id)), deleteCard('idea-main', 'main-1'), deleteCard('idea-main', 'main-2'))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.title).toBe('Delete 13 Cards')
+    expect(asked[0]!.detail!.split('\n')).toEqual([
+      ...Array.from({ length: 11 }, () => 'Added by the agent'), 'Plan the launch', 'Write the budget', '',
+      'This also deletes the Connections, results and highlights of these Cards.',
+    ])
+  })
+
+  it('asks again when an approved Card changed before it was deleted', async () => {
+    const { profile, tools, asked } = await openBoard()
+    const { call, change } = await connect(tools)
+    await call('command_batch', { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'stale', dryRun: false,
+      commands: [{ version: 1, id: 'command-0', ...deleteCard('idea-main', 'main-1') }] })
+    const status = await profile.service.status()
+    if (!status.ok) throw new Error('Synthetic Profile is not ready')
+    const rewritten = await profile.service.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision: status.value.revision, idempotencyKey: 'person', dryRun: false,
+      commands: [{ version: 1, id: 'person', name: 'card.update-content', payload: { ideaId: 'idea-main', cardId: 'main-1', body: 'My new text' } }] })
+    expect(rewritten.ok).toBe(true)
+    await change('retry', deleteCard('idea-main', 'main-1'))
+    expect(asked.map(({ detail }) => detail!.split('\n')[0])).toEqual(['Plan the launch', 'Plan the launch (now: My new text)'])
+  })
+
+  it('shows the name a Card had before the agent renamed it', async () => {
+    const { tools, asked } = await openBoard(false)
+    const { change } = await connect(tools)
+    for (const body of ['Scratch', 'Rubbish']) {
+      expect(await change(body, { name: 'card.update-content', payload: { ideaId: 'idea-main', cardId: 'main-1', body } })).toMatchObject({ ok: true })
+    }
+    await change('delete', deleteCard('idea-main', 'main-1'))
+    expect(asked[0]!.detail!.split('\n')[0]).toBe('Plan the launch (now: Rubbish)')
+  })
+
+  it('refuses a request that is too large', async () => {
+    const { tools } = await openBoard()
+    const send = (size: number) => fetch(tools.url, {
+      method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: { pad: 'x'.repeat(size) } }),
+      headers: { authorization: `Bearer ${tools.key}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    }).then(response => response.status)
+    expect(await send(500 * 1024)).toBe(202)
+    expect(await send(513 * 1024)).toBe(400)
+  })
+
   it('withdraws the question and deletes nothing when the run ends first', async () => {
     let signal: AbortSignal | undefined
     const { profile, tools, asked } = await openBoard(given => {

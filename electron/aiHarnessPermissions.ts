@@ -37,7 +37,8 @@ export function createHarnessPermissions(show: (permissions: readonly AiHarnessP
   }
 }
 
-const UNREMARKABLE_INPUT = /^(description|timeout|waitmsbeforeasync|toolsummary|toolaction|safetoautorun|bypasssandbox|dangerouslydisablesandbox)$/i
+const UNREMARKABLE_INPUT = /^(description|timeout|waitmsbeforeasync|toolsummary|toolaction|safetoautorun)$/i
+const SANDBOX_OFF = /^(bypasssandbox|dangerouslydisablesandbox)$/i
 
 export function permissionForTool(name: unknown, input: unknown): HarnessPermissionQuestion {
   const tool = typeof name === 'string' && name ? name : 'Unknown tool'
@@ -46,11 +47,11 @@ export function permissionForTool(name: unknown, input: unknown): HarnessPermiss
   const about = (title: string, ...keys: string[]): HarnessPermissionQuestion | undefined => {
     const key = keys.find(candidate => typeof params[candidate] === 'string' && (params[candidate] as string).trim() !== '')
     if (!key) return undefined
-    const rest = Object.entries(params).filter(([other, value]) => other !== key && value !== false && !UNREMARKABLE_INPUT.test(other))
+    const rest = Object.entries(params).filter(([other, value]) => other !== key && value !== false && !UNREMARKABLE_INPUT.test(other) && !(SANDBOX_OFF.test(other) && value === true))
     return { title, detail: [markIfSeveralLines(params[key] as string), rest.length ? json(Object.fromEntries(rest)) : ''].filter(Boolean).join('\n\n') }
   }
   const files = ['file_path', 'notebook_path', 'path', 'Path', 'AbsolutePath', 'TargetFile', 'DirectoryPath', 'SearchPath']
-  const unsandboxed = params.dangerouslyDisableSandbox === true || params.BypassSandbox === true
+  const unsandboxed = Object.entries(params).some(([name, value]) => SANDBOX_OFF.test(name) && Boolean(value))
   return (/^(bash|powershell|monitor|runcommand|executecommand)$/.test(kind)
     ? about(unsandboxed ? 'Run a command outside the sandbox' : 'Run a command', 'command', 'CommandLine', 'cmd')
     : /^(edit|multiedit|write|notebookedit|writetofile|writefile|replacefilecontent|multireplacefilecontent)$/.test(kind) ? about('Edit a file', ...files)

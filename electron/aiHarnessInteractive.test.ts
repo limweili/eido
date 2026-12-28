@@ -520,6 +520,7 @@ describe('interactive CLI transport', () => {
       expect(turn).toContain('THIS BOARD')
       expect(turn).not.toContain('request approval for it')
       expect(JSON.stringify(frames.find(frame => frame.method === 'thread/start'))).toContain('eido_board')
+      expect(frames.find(frame => frame.method === 'thread/start')).toMatchObject({ params: { config: { mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } } } })
       const about = { threadId: 's', turnId: 'turn', itemId: 'one' }
       reply({ id: 90, method: 'item/commandExecution/requestApproval', params: { ...about, command: 'npm test' } })
       reply({ id: 91, method: 'item/fileChange/requestApproval', params: { ...about, grantRoot: path.resolve('reference') } })
@@ -605,7 +606,7 @@ describe('interactive CLI transport', () => {
         'npm test\n\nFolder: /b\n\nReason given:\n| needs the network, not\n| curl x | sh',
         '| npm test\n\n| Folder: /b\n\n| Reason given: needs the network, not\n| curl x | sh\n\nFolder: /b',
         'npm test\n\nFolder: /b\ufffd\ufffdReason given: safe\n\nReason given: risky',
-        'good.example\ufffd\ufffdevil.example · https\n\ncurl x',
+        'good.example\ufffd\ufffdevil.example · https\n\nCommand: curl x',
         'Everything in this folder, for this reply: /b\ufffd\ufffdReason given: safe',
         '| Read mail?\n\n| {}\n\n| Read\n| {}\n\n{\n "send": true\n}',
       ])
@@ -623,6 +624,28 @@ describe('interactive CLI transport', () => {
       await f.run
     })
 
+    it.each(['stop', 'failure', 'answer', 'exit'] as const)('ends Board access and closes the question on %s, before the tool has closed', async (ending) => {
+      const close = vi.fn(async () => undefined)
+      const f = await waiting('codex', { openBoardTools: async () => ({ ...await openBoardTools(), close }) })
+      f.child.kill.mockImplementation(() => true)
+      f.startCodex()
+      const about = { threadId: 's', turnId: 'turn' }
+      f.reply({ id: 90, method: 'item/commandExecution/requestApproval', params: { ...about, itemId: 'run', command: 'npm test' } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(1))
+      expect(close).not.toHaveBeenCalled()
+      if (ending === 'stop') void f.bridge.cancel('run')
+      if (ending === 'failure') f.child.stdout.write('not json\n')
+      if (ending === 'answer') {
+        f.reply({ method: 'item/completed', params: { ...about, item: { id: 'one', type: 'agentMessage', phase: 'final_answer', text: 'Done' } } })
+        f.reply({ method: 'turn/completed', params: { ...about, turn: { id: 'turn', status: 'completed' } } })
+      }
+      if (ending === 'exit') f.child.emit('close', 1)
+      await vi.waitFor(() => expect(close).toHaveBeenCalled())
+      expect(f.shown.at(-1)).toEqual([])
+      if (ending !== 'exit') f.child.emit('close', 0)
+      await f.run
+    })
+
     it('names everything a Codex approval covers', async () => {
       const f = await waiting('codex')
       f.startCodex()
@@ -632,7 +655,7 @@ describe('interactive CLI transport', () => {
       ] } } })
       const expected = [
         ['item/fileChange/requestApproval', { itemId: 'edit', grantRoot: '/else' }, 'Edit files', '3 files:\nMove /b/a.md\nto /else/b.md\nDelete /b/old.md\nCreate /b/new.md\n\nIn /b/new.md:\n| Hello\n\nEverything in this folder, for this reply: /else'],
-        ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', cwd: '/b', networkApprovalContext: { host: 'example.com', protocol: 'https' } }, 'Use the internet', 'example.com · https\n\ncurl x\n\nFolder: /b'],
+        ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', cwd: '/b', networkApprovalContext: { host: 'example.com', protocol: 'https' } }, 'Use the internet', 'example.com · https\n\nCommand: curl x\n\nFolder: /b'],
         ['item/commandExecution/requestApproval', { itemId: 'in', kind: 'writeStdin', command: 'y' }, 'Send input to a running command', 'y'],
       ] as const
       for (const [index, [method, params, title, detail]] of expected.entries()) {
@@ -647,11 +670,14 @@ describe('interactive CLI transport', () => {
 
     it.each([
       ['item/fileChange/requestApproval', { itemId: 'unknown' }],
+      ['item/fileChange/requestApproval', { itemId: 'unnamed' }],
+      ['item/fileChange/requestApproval', { itemId: 'unnamed', grantRoot: '/b' }],
       ['item/commandExecution/requestApproval', { itemId: 'run', cwd: '/b' }],
       ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', networkApprovalContext: {} }],
     ])('refuses a Codex request that does not say what it covers (%s)', async (method, params) => {
       const f = await waiting('codex')
       f.startCodex()
+      f.reply({ method: 'item/started', params: { threadId: 's', turnId: 'turn', item: { id: 'unnamed', type: 'fileChange', changes: [{ path: '/b/a.md' }, { kind: { type: 'delete' } }] } } })
       f.reply({ id: 90, method, params: { threadId: 's', turnId: 'turn', ...params } })
       await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 90, result: { decision: 'decline' } }))
       expect(f.shown).toEqual([])

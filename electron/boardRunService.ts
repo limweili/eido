@@ -15,16 +15,18 @@ export const BOARD_RUN_OPERATIONS = [
   'agent.capabilities', 'graph.neighbors', 'graph.bounds', 'result.inspect',
 ] as const satisfies readonly ProfileGatewayOperationName[]
 
-const NAMED_DELETES = 8
 const UNREADABLE_CARD = 'A Card Eido could not read'
 
-type Deletes = Readonly<{ cards: readonly string[]; connections: readonly string[] }>
+type Described = Readonly<{ key: string; line: string; content?: string }>
+export type BoardRunMemory = Readonly<{ approvedDeletes: Map<string, string>; firstNames: Map<string, string> }>
+
+export const createBoardRunMemory = (): BoardRunMemory => ({ approvedDeletes: new Map(), firstNames: new Map() })
 
 export function createBoardRunService(
   base: ProfileGatewaySessionService,
-  { ideaId, approvedDeletes, ask }: Readonly<{
+  { ideaId, memory, ask }: Readonly<{
     ideaId: string
-    approvedDeletes: Set<string>
+    memory: BoardRunMemory
     ask: AskHarnessPermission
   }>,
 ): ProfileGatewaySessionService {
@@ -49,37 +51,41 @@ export function createBoardRunService(
     return page.ok ? { items: page.value.items, complete: !page.value.truncated } : { items: [], complete: false }
   }
 
-  async function cardName(cardId: string): Promise<string> {
+  async function readCard(cardId: string): Promise<Readonly<{ name: string; found: boolean; content?: string }>> {
     const [cards, blocks] = await Promise.all([
       records(['card'], { recordIds: [cardId] }),
       records(['block'], { parentIds: [cardId] }),
     ])
     const [card] = cards.items
-    if (!card) return UNREADABLE_CARD
+    if (!card) return { name: UNREADABLE_CARD, found: false }
     const text = field(card.payload, 'title') || blocks.items.map(block => field(block.payload, 'text')).find(Boolean)
     const name = text?.replace(/\s+/g, ' ')
-    if (!name) return blocks.complete ? 'Untitled Card' : UNREADABLE_CARD
-    return name.length > 80 ? `${name.slice(0, 79)}…` : name
+    const content = blocks.complete ? JSON.stringify([card.payload, blocks.items.map(({ recordId, payload }) => [recordId, payload])]) : undefined
+    if (!name) return { name: blocks.complete ? 'Untitled Card' : UNREADABLE_CARD, found: blocks.complete, content }
+    return { name: name.length > 80 ? `${name.slice(0, 79)}…` : name, found: true, content }
   }
 
-  async function connectionName(connectionId: string): Promise<string> {
+  async function describeCard(cardId: string): Promise<Described> {
+    const { name, content } = await readCard(cardId)
+    const first = memory.firstNames.get(cardId)
+    return { key: `card:${cardId}`, line: first === undefined || first === name ? name : `${first} (now: ${name})`, content }
+  }
+
+  async function describeConnection(connectionId: string): Promise<Described> {
+    const key = `connection:${connectionId}`
     const [connection] = (await records(['connection'], { recordIds: [connectionId] })).items
-    if (!connection) return 'A Connection Eido could not read'
+    if (!connection) return { key, line: 'A Connection Eido could not read' }
     const ends = [anchorCard(connection.payload, 'from'), anchorCard(connection.payload, 'to')]
-    return (await Promise.all(ends.map(id => id ? cardName(id) : UNREADABLE_CARD))).join(' → ')
+    const line = (await Promise.all(ends.map(async id => id ? (await describeCard(id)).line : UNREADABLE_CARD))).join(' → ')
+    return { key, line, content: JSON.stringify([line, connection.payload]) }
   }
 
-  async function describe({ cards, connections }: Deletes): Promise<string> {
-    const names = await Promise.all([
-      ...cards.slice(0, NAMED_DELETES).map(cardName),
-      ...connections.slice(0, NAMED_DELETES).map(connectionName),
-    ])
-    const hidden = cards.length + connections.length - names.length
-    return [
-      ...names,
-      ...(hidden > 0 ? [`and ${hidden} more`] : []),
-      ...(cards.length ? ['', `This also deletes the Connections, results and highlights of ${cards.length === 1 ? 'this Card' : 'these Cards'}.`] : []),
-    ].join('\n')
+  async function rememberNames(request: ProfileAgentCommandRequest): Promise<void> {
+    const changing = new Set(request.commands.flatMap(({ payload }) => 'cardId' in payload && typeof payload.cardId === 'string' ? [payload.cardId] : []))
+    await Promise.all([...changing].filter(id => !memory.firstNames.has(id)).map(async (id) => {
+      const { name, found } = await readCard(id)
+      if (found && !memory.firstNames.has(id)) memory.firstNames.set(id, name)
+    }))
   }
 
   async function mayDelete(request: ProfileAgentCommandRequest): Promise<boolean> {
@@ -91,18 +97,22 @@ export function createBoardRunService(
       else if ('connectionId' in payload) connections.add(payload.connectionId)
       else return false
     }
-    const pending = {
-      cards: [...cards].filter(id => !approvedDeletes.has(`card:${id}`)),
-      connections: [...connections].filter(id => !approvedDeletes.has(`connection:${id}`)),
-    }
-    if (!pending.cards.length && !pending.connections.length) return true
+    const unapproved = ({ key, content }: Described) => content === undefined || memory.approvedDeletes.get(key) !== content
+    const [askedCards, askedConnections] = await Promise.all([
+      Promise.all([...cards].map(describeCard)).then(items => items.filter(unapproved)),
+      Promise.all([...connections].map(describeConnection)).then(items => items.filter(unapproved)),
+    ])
+    const asked = [...askedCards, ...askedConnections]
+    if (!asked.length) return true
     const allowed = await ask({
-      title: `Delete ${[count(pending.cards.length, 'Card'), count(pending.connections.length, 'Connection')].filter(Boolean).join(' and ')}`,
-      detail: await describe(pending),
+      title: `Delete ${[count(askedCards.length, 'Card'), count(askedConnections.length, 'Connection')].filter(Boolean).join(' and ')}`,
+      detail: [
+        ...asked.map(({ line }) => line),
+        ...(askedCards.length ? ['', `This also deletes the Connections, results and highlights of ${askedCards.length === 1 ? 'this Card' : 'these Cards'}.`] : []),
+      ].join('\n'),
     })
     if (!allowed) return false
-    for (const id of pending.cards) approvedDeletes.add(`card:${id}`)
-    for (const id of pending.connections) approvedDeletes.add(`connection:${id}`)
+    for (const { key, content } of asked) if (content !== undefined) memory.approvedDeletes.set(key, content)
     return true
   }
 
@@ -121,10 +131,11 @@ export function createBoardRunService(
         'ideaId' in payload && payload.ideaId === ideaId
       )) || request.commands.some(({ name }) => name === 'idea.activate')) return profileServiceFailure('capability-denied')
       if (!request.dryRun && !await mayDelete(request)) {
-        return { ...profileServiceFailure('capability-denied'), message: 'The person using Eido did not allow this delete. Do not try it again unless they ask for it.' }
+        return { ...profileServiceFailure('capability-denied'), message: 'Eido did not allow this delete: the person said no, or the list was too long to show. Do not try it again unless they ask for it.' }
       }
+      if (!request.dryRun) await rememberNames(request)
       const applied = await base.applyAgentCommandBatch(request)
-      if (applied.ok && !request.dryRun) approvedDeletes.clear()
+      if (applied.ok && !request.dryRun) memory.approvedDeletes.clear()
       return applied
     },
     close: async () => undefined,

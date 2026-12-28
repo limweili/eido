@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { ProfileGatewaySessionService } from '../src/persistence/profileAgentGateway'
 import type { ProfileServiceResult } from '../src/persistence/profileServiceContract'
 import type { AskHarnessPermission } from './aiHarnessPermissions'
-import { BOARD_RUN_OPERATIONS, createBoardRunService } from './boardRunService'
+import { BOARD_RUN_OPERATIONS, createBoardRunMemory, createBoardRunService } from './boardRunService'
 import { createProfileMcpServer, PROFILE_MCP_LIMITS } from './profileMcpServer'
 
 export const BOARD_TOOLS_SERVER_NAME = 'eido_board'
@@ -63,7 +63,7 @@ export function createBoardToolsServer({ openService, keepAliveMs = KEEP_ALIVE_M
     if (!opened.ok) return undefined
     const base = opened.value
     const key = randomBytes(32).toString('hex')
-    const approvedDeletes = new Set<string>()
+    const memory = createBoardRunMemory()
     const ending = new AbortController()
 
     runs.set(key, {
@@ -72,7 +72,7 @@ export function createBoardToolsServer({ openService, keepAliveMs = KEEP_ALIVE_M
         const gone = new AbortController()
         const service = createBoardRunService(base, {
           ideaId,
-          approvedDeletes,
+          memory,
           ask: question => ask(question, AbortSignal.any([gone.signal, ending.signal])),
         })
         const mcp = createProfileMcpServer({

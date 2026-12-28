@@ -72,6 +72,8 @@ describe('agent permission requests', () => {
     ['Bash', { command: 'npm test', dangerouslyDisableSandbox: true }, { title: 'Run a command outside the sandbox', detail: 'npm test' }],
     ['Bash', { command: 'one\n\n{\n "Cwd": "/safe"\n}' }, { title: 'Run a command', detail: '| one\n\n| {\n|  "Cwd": "/safe"\n| }' }],
     ['mcp__a__b\nDelete', { to: 'a' }, { title: 'Use a tool', detail: 'mcp__a__b\ufffdDelete\n{\n "to": "a"\n}' }],
+    ['Bash', { command: 'npm test', dangerouslyDisableSandbox: 'true' }, { title: 'Run a command outside the sandbox', detail: 'npm test\n\n{\n "dangerouslyDisableSandbox": "true"\n}' }],
+    ['run_command', { CommandLine: 'dir', bypassSandbox: true }, { title: 'Run a command outside the sandbox', detail: 'dir' }],
     ['run_command', { CommandLine: 'dir' }, { title: 'Run a command', detail: 'dir' }],
     ['Write', { file_path: '/else/a.md', content: 'x' }, { title: 'Edit a file', detail: '/else/a.md\n\n{\n "content": "x"\n}' }],
     ['run_command', { CommandLine: 'node x.js', Cwd: '/else', BypassSandbox: true, toolSummary: 'Harmless' }, { title: 'Run a command outside the sandbox', detail: 'node x.js\n\n{\n "Cwd": "/else"\n}' }],

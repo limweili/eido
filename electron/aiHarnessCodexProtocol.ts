@@ -54,7 +54,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
   const model = options.model.trim()
   const selectedModel = model && model !== 'default' ? { model } : {}
   const approvals = options.ask ? { approvalPolicy: 'on-request', approvalsReviewer: 'user' } : { approvalPolicy: 'never' }
-  const changedFiles = new Map<string, string>()
+  const changedFiles = new Map<string, string | undefined>()
   const questions = new Map<string | number, AbortController>()
   const skillDirectories = options.workspaceRoots?.length ? options.workspaceRoots : [options.cwd]
 
@@ -451,22 +451,24 @@ function codexServers({ url, key }: BoardTools): JsonRecord {
   }
 }
 
-function describeFileChanges(changes: readonly unknown[]): string {
+function describeFileChanges(changes: readonly unknown[]): string | undefined {
+  const described = changes.map(describeFileChange)
+  if (described.includes(undefined)) return undefined
   const contents = changes.flatMap((candidate) => {
     const change = record(candidate)
     if (typeof change?.path !== 'string' || typeof change.diff !== 'string' || !change.diff.trim()) return []
     return [`In ${onOneLine(change.path)}:\n${markLines(change.diff.trimEnd())}`]
   })
   return [
-    [...(changes.length > 1 ? [`${changes.length} files:`] : []), ...changes.map(describeFileChange)].join('\n'),
+    [...(changes.length > 1 ? [`${changes.length} files:`] : []), ...described].join('\n'),
     ...contents,
   ].join('\n\n')
 }
 
-function describeFileChange(candidate: unknown): string {
+function describeFileChange(candidate: unknown): string | undefined {
   const change = record(candidate)
   const kind = record(change?.kind)
-  if (typeof change?.path !== 'string') return 'A file Codex did not name'
+  if (typeof change?.path !== 'string') return undefined
   if (kind?.type === 'delete') return `Delete ${onOneLine(change.path)}`
   return typeof kind?.move_path === 'string' ? `Move ${onOneLine(change.path)}\nto ${onOneLine(kind.move_path)}`
     : `${kind?.type === 'add' ? 'Create' : 'Change'} ${onOneLine(change.path)}`
@@ -475,29 +477,32 @@ function describeFileChange(candidate: unknown): string {
 function approvalQuestion(
   method: string,
   params: JsonRecord | undefined,
-  changedFiles: ReadonlyMap<string, string>,
+  changedFiles: ReadonlyMap<string, string | undefined>,
 ): HarnessPermissionQuestion | undefined {
   if (!params) return undefined
   const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined
   const reason = text(params.reason)
+  const labelled = (label: string, value: string) => markIfSeveralLines(value) === value ? `${label}: ${value}` : `${label}:\n${markLines(value)}`
   const explained = (title: string, detail: string | undefined): HarnessPermissionQuestion => ({
-    title, detail: [detail, reason && (markIfSeveralLines(reason) === reason ? `Reason given: ${reason}` : `Reason given:\n${markLines(reason)}`)].filter(Boolean).join('\n\n'),
+    title, detail: [detail, reason && labelled('Reason given', reason)].filter(Boolean).join('\n\n'),
   })
   switch (method) {
     case 'item/commandExecution/requestApproval': {
       const network = record(params.networkApprovalContext)
       const folder = text(params.cwd)
-      const command = [markIfSeveralLines(text(params.command) ?? ''), folder && `Folder: ${onOneLine(folder)}`].filter(Boolean).join('\n\n')
+      const command = text(params.command)
+      const place = folder && `Folder: ${onOneLine(folder)}`
       if (network) {
         const host = text(network.host)
-        return host ? explained('Use the internet', [onOneLine([host, text(network.protocol)].filter(Boolean).join(' · ')), command].filter(Boolean).join('\n\n')) : undefined
+        return host ? explained('Use the internet', [onOneLine([host, text(network.protocol)].filter(Boolean).join(' · ')), command && labelled('Command', command), place].filter(Boolean).join('\n\n')) : undefined
       }
-      if (!text(params.command)) return undefined
-      return explained(params.kind === 'writeStdin' ? 'Send input to a running command' : 'Run a command outside the sandbox', command)
+      if (!command) return undefined
+      return explained(params.kind === 'writeStdin' ? 'Send input to a running command' : 'Run a command outside the sandbox', [markIfSeveralLines(command), place].filter(Boolean).join('\n\n'))
     }
     case 'item/fileChange/requestApproval':
       {
         const files = identifier(params.itemId) ? changedFiles.get(params.itemId) : undefined
+        if (identifier(params.itemId) && changedFiles.has(params.itemId) && files === undefined) return undefined
         const root = text(params.grantRoot)
         return files || root
           ? explained('Edit files', [files, root && `Everything in this folder, for this reply: ${onOneLine(root)}`].filter(Boolean).join('\n\n')) : undefined
