@@ -77,6 +77,7 @@ export type StreamOptions = {
     inputText?: (message: import('./roomInput').LiveMessage) => string | undefined
     onInput?: (message: import('./roomInput').LiveMessage) => void
     ideaId?: string
+    cardId?: string
     workspaceId?: string
     task: string
     assertWorkspace?: () => Promise<void>

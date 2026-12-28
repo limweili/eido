@@ -597,11 +597,11 @@ export const words = {
   localHarnessCommandLabel: 'Command',
   localHarnessCommandHint: 'The command name used to start the harness.',
   localHarnessAccessClaudeCode:
-    'Claude Code can search the web and save new files for the Board. Add a folder to let it edit your own files. Shell commands require a native sandbox and are disabled on Windows.',
+    'Claude Code can search the web, change this Board and save new files for it. Add a folder to let it edit your own files. It asks in the Card before it goes further.',
   localHarnessAccessCodex:
-    'Codex can search the web and save new files for the Board. Add a folder to let it edit your own files. Its shell uses the Codex sandbox without network access.',
+    'Codex can search the web, change this Board and save new files for it. Add a folder to let it edit your own files. It asks in the Card before it goes further.',
   localHarnessAccessAntigravity:
-    'Antigravity can search the web and save new files for the Board. Add a folder to let it edit your own files and run sandboxed commands.',
+    'Antigravity can search the web, change this Board and save new files for it. Add a folder to let it edit your own files. It asks in the Card before it goes further.',
   settingsSaveAndClose: 'Done',
   settingsSaveFailed: 'Eido could not save your key on this computer. Press Done to try again, or close Settings to leave it unsaved.',
   settingsChainTitle: 'Running cards',

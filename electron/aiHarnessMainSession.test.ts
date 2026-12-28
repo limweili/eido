@@ -19,6 +19,11 @@ vi.mock('node:child_process', async (original) => ({
   execFile: vi.fn(),
 }))
 
+vi.mock('./cliSetupProcess', async (original) => ({
+  ...await original<typeof import('./cliSetupProcess')>(),
+  antigravityVersion: vi.fn(async () => '1.5.0'),
+}))
+
 type FakeChild = Omit<ChildProcessWithoutNullStreams, 'kill'> & {
   stdin: PassThrough
   stdout: PassThrough
@@ -162,7 +167,7 @@ describe('installed AI harness main session', () => {
     } finally { await session.close() }
   })
 
-  it.each(['darwin', 'linux', 'win32'] as const)('keeps Claude folder edits while restricting commands on %s', async (platformName) => {
+  it.each(['darwin', 'linux', 'win32'] as const)('lets Claude edit its folders and ask for anything outside its limits on %s', async (platformName) => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const child = fakeChild()
     let args: string[] = []
@@ -180,18 +185,49 @@ describe('installed AI harness main session', () => {
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]!)
       expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits']))
       expect(settings.permissions.deny).not.toEqual(expect.arrayContaining(['Edit', 'Write']))
-      expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true)
+      expect(args).toEqual(expect.arrayContaining(['--permission-prompt-tool', 'stdio']))
+      expect(settings.permissions.allow).toEqual(['WebSearch', 'WebFetch'])
+      expect(settings.permissions.deny).toEqual(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'])
       if (platformName === 'win32') {
-        expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Monitor']))
         expect(settings.sandbox).toBeUndefined()
-      } else expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false })
+      } else expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: true })
     } finally {
       Object.defineProperty(process, 'platform', platform)
       await session.close()
     }
   })
 
-  it.each(['claude-code', 'antigravity'] as const)('lets %s save files, but not run commands, in the private Board folder', async (harness) => {
+  it.each(['darwin', 'win32'] as const)('keeps saved Claude rules from widening a skill run on %s', async (platformName) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const settings: Record<string, any>[] = []
+    const spawnProcess = vi.fn((_command: string, args: string[]) => {
+      settings.push(JSON.parse(args[args.indexOf('--settings') + 1]!))
+      const child = fakeChild()
+      complete(child, { type: 'result', subtype: 'success', result: 'done' })
+      return child
+    })
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async id => id ? resolveSyntheticWorkspaceRoots() : { editable: [], readOnly: [] } })
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: platformName })
+      const request = { ...createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', []), ideaId: 'synthetic-board', skill: { name: 'review', args: '' } }
+      await session.route(event, [request])
+      await session.route(event, [{ ...request, requestId: 'folder', workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481' }])
+      const [alone, folder] = settings
+      expect(alone!.permissions.ask).toEqual(['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell', 'Monitor'])
+      expect(folder!.permissions.ask).toEqual(platformName === 'win32' ? ['Bash', 'PowerShell', 'Monitor'] : [])
+      for (const { permissions } of settings) {
+        expect(permissions.blockWritesOutsideWorkingDirectories).toBe(true)
+        expect(permissions.deny).toContain('mcp__eido')
+      }
+      if (platformName !== 'win32') expect(folder!.sandbox.allowUnsandboxedCommands).toBe(false)
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await session.close()
+    }
+  })
+
+  it.each(['claude-code', 'antigravity'] as const)('lets %s save files in the private Board folder and ask before a command', async (harness) => {
     let args: string[] = []
     let cwd: unknown
     const spawnProcess = vi.fn((_command: string, candidate: string[], options: { cwd?: unknown }) => {
@@ -210,18 +246,20 @@ describe('installed AI harness main session', () => {
       await expect(session.route(event, [request])).resolves.toEqual({ ok: true, text: 'done' })
       expect(boardFilesDirectory).toHaveBeenCalledWith('synthetic-board')
       expect(cwd).toBe(directory)
-      const { deny, allow } = JSON.parse(args[args.indexOf('--settings') + 1]!).permissions
+      const { deny, allow, ask } = JSON.parse(args[args.indexOf('--settings') + 1]!).permissions
       if (harness === 'claude-code') {
         expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits']))
-        expect(deny).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Monitor']))
+        expect(args).toEqual(expect.arrayContaining(['--permission-prompt-tool', 'stdio']))
+        expect(allow).not.toEqual(expect.arrayContaining(['Bash']))
         expect(deny).not.toContain('Write')
         expect(allow).toEqual(expect.arrayContaining(['WebSearch', 'WebFetch']))
-        expect(args).toContain('--safe-mode')
+        expect(args[args.indexOf('--setting-sources') + 1]).toBe('')
+        expect(args).toContain('--strict-mcp-config')
         await expect(session.route(event, [{ ...request, requestId: 'skill-run', skill: { name: 'review', args: '' } }])).resolves.toMatchObject({ ok: true })
-        expect(args).not.toContain('--safe-mode')
+        expect(args).not.toContain('--strict-mcp-config')
         expect(args[args.indexOf('--setting-sources') + 1]).toBe('user')
       } else {
-        expect(deny).toEqual(['command(*)'])
+        expect([deny, ask]).toEqual([['command(*)'], []])
         expect(allow).toContain('read_url(*)')
       }
     } finally { await session.close() }
@@ -978,8 +1016,11 @@ describe('installed AI harness main session', () => {
       expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true)
       if (platformName === 'win32') expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash', 'PowerShell']))
       else expect(settings.sandbox.filesystem.denyWrite).toEqual([reference])
-      expect(input).toContain('READ-ONLY FOLDERS')
-      expect(input).toContain(reference)
+      expect(settings.permissions.ask).toBeUndefined()
+      if (platformName === 'darwin') expect(settings.sandbox.allowUnsandboxedCommands).toBe(false)
+      const sent = JSON.parse(input.trim().split('\n')[0]!).message.content
+      expect(sent).toContain('READ-ONLY FOLDERS')
+      expect(sent).toContain(reference)
     })
 
     it('lets Antigravity read the folder and blocks every edit, without adding it to the workspace', async () => {
@@ -1071,7 +1112,7 @@ describe('installed AI harness main session', () => {
           expect(args).not.toContain('--dangerously-skip-permissions')
           if (harness === 'codex') {
             const turn = input.trim().split('\n').map((line) => JSON.parse(line)).find((frame) => frame.method === 'turn/start')
-            expect(turn.params).toMatchObject({ cwd: roots[0], approvalPolicy: 'never' })
+            expect(turn.params).toMatchObject({ cwd: roots[0], approvalPolicy: 'on-request', approvalsReviewer: 'user' })
             expect(turn.params.sandboxPolicy).toEqual({ type: 'workspaceWrite', writableRoots: [...roots], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true })
           } else {
             const directoryArgs = harness === 'claude-code'
@@ -1080,9 +1121,8 @@ describe('installed AI harness main session', () => {
             expect(directoryArgs).toEqual(harness === 'claude-code' ? ['--add-dir', ...roots.slice(1)] : roots.slice(1).flatMap((root) => ['--add-dir', root]))
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]!)
             if (harness === 'claude-code') {
-              expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true)
-              if (platformName === 'win32') expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Monitor']))
-              else expect(settings.sandbox.allowUnsandboxedCommands).toBe(false)
+              expect(settings.permissions.allow).toEqual(['WebSearch', 'WebFetch'])
+              if (platformName === 'darwin') expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true })
             } else expect(settings).toMatchObject({ allowNonWorkspaceAccess: false, toolPermission: 'proceed-in-sandbox' })
           }
         } finally { await session.close() }
@@ -1168,7 +1208,7 @@ describe('installed AI harness main session', () => {
     expect(launches[0]!.args).not.toContain('--setting-sources')
     const input = JSON.parse(stdin)
     expect(input.message.content).toBe('/native-review private arguments\n\nConnected board context')
-    if (harness === 'claude-code') expect(launches[0]!.args).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits', '--permission-prompts', 'none']))
+    if (harness === 'claude-code') expect(launches[0]!.args).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits', '--permission-prompt-tool', 'stdio']))
     else expect(launches[0]!.args).toEqual(expect.arrayContaining(['--sandbox', '--mode', 'accept-edits', '--no-server']))
     await session.close()
   })
@@ -1221,7 +1261,7 @@ describe('installed AI harness main session', () => {
       "  })",
       "} else {",
       "  process.stdin.resume()",
-      "  process.stdin.on('end', () => send(process.argv.includes('--print=')",
+      "  process.stdin.once(process.argv.includes('--permission-prompt-tool') ? 'data' : 'end', () => send(process.argv.includes('--print=')",
       "    ? {event:'result',result:{status:'SUCCESS',response:JSON.stringify(received)}}",
       "    : {type:'result',subtype:'success',result:JSON.stringify(received)}))",
       "}",
@@ -1243,8 +1283,7 @@ describe('installed AI harness main session', () => {
           for (const root of roots.slice(1)) expect(received.args).toContain(root)
           expect(received.args.filter((arg: string) => arg === '--add-dir')).toHaveLength(harness === 'claude-code' ? 1 : 2)
           const settings = JSON.parse(received.args[received.args.indexOf('--settings') + 1])
-          if (harness === 'claude-code') expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true)
-          else expect(settings.allowNonWorkspaceAccess).toBe(false)
+          if (harness === 'antigravity') expect(settings.allowNonWorkspaceAccess).toBe(false)
         }
       }
     } finally {
@@ -1423,7 +1462,7 @@ describe('installed AI harness main session', () => {
         await expect(runFollowUp(outcome.versionId, question)).resolves.toMatchObject({ ok: true, status: 'done' })
         const launch = launches[launches.length - 1]!
         expect(launch.args).toEqual(expect.arrayContaining(['--resume', 'private-native-id']))
-        expect(launch.input).toBe(question)
+        expect(JSON.parse(launch.input).message.content).toBe(question)
       }
       useGraph.setState((state) => ({ settings: { ...state.settings, systemPrompt: 'New guidance' } }))
       await expect(runFollowUp(outcome.versionId, 'Explain.')).resolves.toMatchObject({ ok: true, status: 'done' })

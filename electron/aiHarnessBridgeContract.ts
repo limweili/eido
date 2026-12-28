@@ -29,6 +29,13 @@ export type AiHarnessActivity = Readonly<{
 }>
 
 export const AI_HARNESS_DETAIL_MAX = 8000
+export const AI_HARNESS_PERMISSION_DETAIL_MAX = 16_000
+
+export type AiHarnessPermission = Readonly<{
+  id: string
+  title: string
+  detail?: string
+}>
 
 export type AiHarnessConversation = Readonly<{
   key: string
@@ -52,6 +59,7 @@ export type AiHarnessRunRequest = Readonly<{
   interactive?: true
   workspaceId?: string
   ideaId?: string
+  cardId?: string
   skill?: Readonly<{ name: string; args: string }>
 }>
 
@@ -70,7 +78,15 @@ export type AiHarnessSteerRequest = Readonly<{
 }>
 
 export type AiHarnessSteerResult = 'accepted' | 'next-turn' | 'uncertain'
-export type AiHarnessRequest = AiHarnessRunRequest | AiHarnessCancelRequest | AiHarnessSteerRequest
+export type AiHarnessAnswerRequest = Readonly<{
+  version: typeof AI_HARNESS_BRIDGE_VERSION
+  requestId: string
+  operation: 'answer'
+  permissionId: string
+  allow: boolean
+}>
+
+export type AiHarnessRequest = AiHarnessRunRequest | AiHarnessCancelRequest | AiHarnessSteerRequest | AiHarnessAnswerRequest
 
 export type AiHarnessEvent = Readonly<{
   version: typeof AI_HARNESS_BRIDGE_VERSION
@@ -89,6 +105,11 @@ export type AiHarnessEvent = Readonly<{
 }> | Readonly<{
   version: typeof AI_HARNESS_BRIDGE_VERSION
   requestId: string
+  kind: 'permissions'
+  permissions: readonly AiHarnessPermission[]
+}> | Readonly<{
+  version: typeof AI_HARNESS_BRIDGE_VERSION
+  requestId: string
   kind: 'error'
   error: AiHarnessError
 }>
@@ -102,7 +123,8 @@ export type AiHarnessRunResult = Readonly<{
 }>
 
 export type InstalledAiHarnessBridge = Readonly<{
-  run(request: AiHarnessRunRequest, onChunk: (text: string) => void, onReset?: () => void, onActivity?: (activity: AiHarnessActivity) => void): Promise<AiHarnessRunResult>
+  run(request: AiHarnessRunRequest, onChunk: (text: string) => void, onReset?: () => void, onActivity?: (activity: AiHarnessActivity) => void, onPermissions?: (permissions: readonly AiHarnessPermission[]) => void): Promise<AiHarnessRunResult>
+  answer?(requestId: string, permissionId: string, allow: boolean): Promise<void>
   steer?(requestId: string, messageId: string, text: string): Promise<AiHarnessSteerResult>
   cancel(requestId: string): Promise<void>
 }>
@@ -113,17 +135,18 @@ export function createInstalledAiHarnessBridge(
   invoke: (request: AiHarnessRequest) => Promise<unknown>,
   subscribe: (listener: (candidate: unknown) => void) => void,
 ): InstalledAiHarnessBridge {
-  const listeners = new Map<string, { chunk: (text: string) => void; reset?: () => void; activity?: (activity: AiHarnessActivity) => void }>()
+  const listeners = new Map<string, { chunk: (text: string) => void; reset?: () => void; activity?: (activity: AiHarnessActivity) => void; permissions?: (permissions: readonly AiHarnessPermission[]) => void }>()
   subscribe((candidate) => {
     const event = assertAiHarnessEvent(candidate)
     if (event.kind === 'chunk') listeners.get(event.requestId)?.chunk(event.text)
     if (event.kind === 'reset') listeners.get(event.requestId)?.reset?.()
     if (event.kind === 'activity') listeners.get(event.requestId)?.activity?.(event.activity)
+    if (event.kind === 'permissions') listeners.get(event.requestId)?.permissions?.(event.permissions)
   })
 
   return Object.freeze({
-    run: async (request, onChunk, onReset, onActivity) => {
-      listeners.set(request.requestId, { chunk: onChunk, reset: onReset, activity: onActivity })
+    run: async (request, onChunk, onReset, onActivity, onPermissions) => {
+      listeners.set(request.requestId, { chunk: onChunk, reset: onReset, activity: onActivity, permissions: onPermissions })
       try {
         const response = await invoke(request)
         return assertAiHarnessRunResult(response)
@@ -136,6 +159,9 @@ export function createInstalledAiHarnessBridge(
       if (isPlainRecord(response) && hasExactKeys(response, ['steer'])
         && (response.steer === 'accepted' || response.steer === 'next-turn')) return response.steer
       return 'uncertain'
+    },
+    answer: async (requestId, permissionId, allow) => {
+      await invoke(Object.freeze({ version: AI_HARNESS_BRIDGE_VERSION, operation: 'answer', requestId, permissionId, allow }))
     },
     cancel: async (requestId) => {
       await invoke(Object.freeze({
@@ -175,7 +201,7 @@ export function assertAiHarnessRequest(candidate: unknown): AiHarnessRequest {
   if (!isPlainRecord(candidate)
     || candidate.version !== AI_HARNESS_BRIDGE_VERSION
     || !boundedString(candidate.requestId, 256)
-    || (candidate.operation !== 'run' && candidate.operation !== 'cancel' && candidate.operation !== 'steer')) {
+    || (candidate.operation !== 'run' && candidate.operation !== 'cancel' && candidate.operation !== 'steer' && candidate.operation !== 'answer')) {
     return deniedRequest()
   }
   if (candidate.operation === 'steer') {
@@ -184,6 +210,11 @@ export function assertAiHarnessRequest(candidate: unknown): AiHarnessRequest {
       || !boundedString(candidate.text, AI_HARNESS_REQUEST_MAX_BYTES)
       || !candidate.text.trim() || candidate.text.includes('\0') || candidate.text.trimStart().startsWith('/')) return deniedRequest()
     return Object.freeze(candidate) as AiHarnessSteerRequest
+  }
+  if (candidate.operation === 'answer') {
+    if (!hasExactKeys(candidate, ['allow', 'operation', 'permissionId', 'requestId', 'version'])
+      || !boundedString(candidate.permissionId, 64) || typeof candidate.allow !== 'boolean') return deniedRequest()
+    return Object.freeze(candidate) as AiHarnessAnswerRequest
   }
   if (candidate.operation === 'cancel') {
     if (!hasExactKeys(candidate, ['operation', 'requestId', 'version'])) return deniedRequest()
@@ -194,6 +225,7 @@ export function assertAiHarnessRequest(candidate: unknown): AiHarnessRequest {
     ...(candidate.conversation !== undefined ? ['conversation'] : []),
     ...(candidate.workspaceId !== undefined ? ['workspaceId'] : []),
     ...(candidate.ideaId !== undefined ? ['ideaId'] : []),
+    ...(candidate.cardId !== undefined ? ['cardId'] : []),
     ...(candidate.skill !== undefined ? ['skill'] : []),
     ...(candidate.interactive === true ? ['interactive'] : []),
   ])
@@ -210,6 +242,8 @@ export function assertAiHarnessRequest(candidate: unknown): AiHarnessRequest {
     || (candidate.workspaceId !== undefined && (typeof candidate.workspaceId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate.workspaceId)))
     || (candidate.ideaId !== undefined && !validWorkspaceBoardId(candidate.ideaId))
     || (candidate.workspaceId !== undefined && !validWorkspaceBoardId(candidate.ideaId))
+    || (candidate.cardId !== undefined && (candidate.ideaId === undefined || !boundedString(candidate.cardId, 512)
+      || /[\u0000-\u001f\u007f]/.test(candidate.cardId)))
     || (candidate.skill !== undefined && !validSkill(candidate.skill))) {
     return deniedRequest()
   }
@@ -244,8 +278,13 @@ export function assertAiHarnessEvent(candidate: unknown): AiHarnessEvent {
   if (!isPlainRecord(candidate)
     || candidate.version !== AI_HARNESS_BRIDGE_VERSION
     || !boundedString(candidate.requestId, 256)
-    || (candidate.kind !== 'chunk' && candidate.kind !== 'error' && candidate.kind !== 'reset' && candidate.kind !== 'activity')) {
+    || (candidate.kind !== 'chunk' && candidate.kind !== 'error' && candidate.kind !== 'reset' && candidate.kind !== 'activity' && candidate.kind !== 'permissions')) {
     return deniedEvent()
+  }
+  if (candidate.kind === 'permissions') {
+    if (!hasExactKeys(candidate, ['kind', 'permissions', 'requestId', 'version'])
+      || !Array.isArray(candidate.permissions) || !candidate.permissions.every(validPermission)) return deniedEvent()
+    return Object.freeze(candidate) as AiHarnessEvent
   }
   if (candidate.kind === 'activity') {
     if (!hasExactKeys(candidate, ['activity', 'kind', 'requestId', 'version']) || !validActivity(candidate.activity)) return deniedEvent()
@@ -300,6 +339,15 @@ function validActivity(candidate: unknown): candidate is AiHarnessActivity {
       && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\\]/.test(candidate.path)
       && !candidate.path.startsWith('/') && !/^[a-zA-Z]:/.test(candidate.path)
       && candidate.path.split('/').every((part) => part !== '..' && part !== '' && part !== '.')))
+}
+
+function validPermission(candidate: unknown): candidate is AiHarnessPermission {
+  return isPlainRecord(candidate)
+    && hasExactKeys(candidate, ['id', 'title', ...(candidate.detail !== undefined ? ['detail'] : [])])
+    && boundedString(candidate.id, 64)
+    && boundedString(candidate.title, 512)
+    && (candidate.detail === undefined || (boundedString(candidate.detail, AI_HARNESS_PERMISSION_DETAIL_MAX)
+      && !/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(candidate.detail)))
 }
 
 function validAsset(candidate: unknown): candidate is AiHarnessAsset {

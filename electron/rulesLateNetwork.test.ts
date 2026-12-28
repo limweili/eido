@@ -41,6 +41,7 @@ const networkLines = (text: string) => text.split(/\r?\n/)
   .filter((line) => [...SENDS_REQUESTS, /\bfetchImpl\b/].some((pattern) => pattern.test(line)))
   .map((line) => line.trim())
 const ALLOWED_SENDERS = [
+  'boardToolsServer.ts',
   'cliSetupProcess.ts',
   'installedUpdater.ts',
   'linkPreviewService.ts',
@@ -88,11 +89,17 @@ describe('what the desktop process may do on the network', () => {
     expect(endpoints).toMatch(/export const UPDATE_FEED_HOSTNAME = 'updates\.eido\.so'\r?$/m)
   })
 
-  it('opens a port only on this computer, to hand a checked update to macOS', async () => {
+  it('opens a port only on this computer, to hand a checked update to macOS and a Board to its own agent', async () => {
     const files = await sources('electron', /\.ts$/)
     const sockets = using(await sources('native', /\.[ch]$/), /\bAF_INET6?\b|\bPF_INET6?\b|\bgetaddrinfo\b|\bWSAStartup\b/)
 
-    expect(using(files, ACCEPTS_CONNECTIONS)).toEqual(['squirrelUpdateFeed.ts'])
+    expect(using(files, ACCEPTS_CONNECTIONS)).toEqual(['boardToolsServer.ts', 'squirrelUpdateFeed.ts'])
+    expect(textOf(files, 'boardToolsServer.ts').match(/\.listen\s*\([^)]*\)/g)).toEqual([".listen(0, '127.0.0.1', ()"])
+    expect(networkLines(textOf(files, 'boardToolsServer.ts'))).toEqual([
+      "import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'",
+      "import type { AddressInfo } from 'node:net'",
+      "export const BOARD_TOOLS_SERVER_TYPE = 'http'",
+    ])
     expect(textOf(files, 'squirrelUpdateFeed.ts').match(/\.listen\s*\([^)]*\)/g)).toEqual([".listen(0, '127.0.0.1', resolve)"])
     expect(networkLines(textOf(files, 'squirrelUpdateFeed.ts'))).toEqual([
       "import { createServer, type Server } from 'node:http'",

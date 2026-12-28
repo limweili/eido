@@ -5,6 +5,7 @@ import path from 'node:path'
 import { isSea } from 'node:sea'
 import type { Readable, Writable } from 'node:stream'
 import { Data, Effect } from 'effect'
+import { EIDO_BOARD_RUN_VARIABLE } from '../src/shared/eidoCliMcpContract'
 import { runRejectingUntagged } from '../src/shared/promiseBoundary'
 import {
   planEidoCliIdentity,
@@ -19,6 +20,7 @@ import { createStandaloneProfileMcpBridge } from './profileMcpLiveBridge'
 import { runProfileMcpStdio } from './profileMcpStdio'
 
 const PROOF_ROOT = '--eido-profile-proof-root='
+const ONE_BOARD_ONLY = 'This agent works on the Board its Card is on. Use the eido_board tools instead of the eido command.\n'
 const MCP_HELP = `Usage: eido mcp [options]
 Serve 12 Eido tools over stdio. Use the live app or open the existing Profile headlessly.
 
@@ -47,6 +49,12 @@ class McpArgumentsRefused extends Data.TaggedError('McpArgumentsRefused')<{
 class McpSessionFailed extends Data.TaggedError('McpSessionFailed')<{ cause: unknown }> {}
 
 export const runEidoCliSeaEntry = (options: SeaEntryOptions): Promise<number> => {
+  if (options.environment[EIDO_BOARD_RUN_VARIABLE]) {
+    return runRejectingUntagged(Effect.as(
+      writeEidoCliOutput(streamWriter(options.stderr), ONE_BOARD_ONLY),
+      PROFILE_JSON_CLI_EXIT_CODES.capabilityDenied,
+    ))
+  }
   const command: Effect.Effect<
     number,
     EidoCliOutputFailed | EidoCliGatewayCallFailed | McpSessionFailed

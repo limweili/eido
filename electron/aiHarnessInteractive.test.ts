@@ -6,8 +6,9 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { antigravityVersion } from './cliSetupProcess'
 import { createInstalledAiHarnessMainSession } from './aiHarnessMainSession'
 import {
-  assertAiHarnessRequest, createAiHarnessRunRequest, createInstalledAiHarnessBridge, type AiHarnessRunRequest,
+  assertAiHarnessRequest, createAiHarnessRunRequest, createInstalledAiHarnessBridge, type AiHarnessPermission, type AiHarnessRunRequest,
 } from './aiHarnessBridgeContract'
+import { validateInstalledProfileAgentCommandRequest } from '../src/persistence/profileAgentCommandInstallation'
 import { createTurnSteering } from './aiHarnessSteering'
 import type { WorkspaceRoots } from './workspaceBridgeContract'
 import { supportsInteractiveAgy } from './aiHarnessAntigravityProtocol'
@@ -54,27 +55,29 @@ function childProcess() {
   return { child, frames, reply, rpc, update, text, startAcp, startCodex }
 }
 
-function fixture() {
+const openBoardTools = async () => ({ url: 'http://127.0.0.1:1/mcp', key: 'private-key', close: async () => undefined })
+
+function fixture(options: Readonly<{ openBoardTools?: typeof openBoardTools }> = {}) {
   const target = { mainFrame: { url: 'eido://app/' }, send: vi.fn() }
   const event = { sender: target, senderFrame: target.mainFrame }
   const resolveWorkspaceRoots = vi.fn(async (id?: string): Promise<WorkspaceRoots> => ({ editable: id ? boardFolders : [], readOnly: [] }))
   const children: ReturnType<typeof childProcess>[] = []
-  const spawnProcess = vi.fn((_command: string, _args: string[]) => {
+  const spawnProcess = vi.fn((_command: string, _args: string[], _options?: { env?: NodeJS.ProcessEnv }) => {
     const next = childProcess()
     children.push(next)
     return next.child as unknown as ChildProcessWithoutNullStreams
   })
   const boardFilesDirectory = vi.fn(async (): Promise<string | undefined> => undefined)
-  const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots, boardFilesDirectory })
+  const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots, boardFilesDirectory, ...options })
   onTestFinished(() => session.close())
   const bridge = createInstalledAiHarnessBridge((input) => session.route(event, [input]), () => {})
   const run = (input: AiHarnessRunRequest) => bridge.run(input, () => {})
   const steer = (messageId = 'id', input = 'Second') => bridge.steer!('run', messageId, input)
   const launched = async (index = 0) => {
     await vi.waitFor(() => expect(children[index]?.frames.length).toBeGreaterThan(0), { interval: 5 })
-    return { ...children[index], args: spawnProcess.mock.calls[index][1] }
+    return { ...children[index], args: spawnProcess.mock.calls[index][1], env: spawnProcess.mock.calls[index][2]?.env }
   }
-  return { bridge, run, steer, launched, target, resolveWorkspaceRoots, boardFilesDirectory }
+  return { bridge, run, steer, launched, cancelRuns: session.cancelRuns, target, resolveWorkspaceRoots, boardFilesDirectory }
 }
 
 describe('interactive CLI transport', () => {
@@ -221,7 +224,7 @@ describe('interactive CLI transport', () => {
     const first = codex.run(request('codex'))
     const { startCodex, frames } = await codex.launched()
     startCodex()
-    expect(frames.find(frame => frame.method === 'turn/start')?.params).toMatchObject({ cwd: own, approvalPolicy: 'never',
+    expect(frames.find(frame => frame.method === 'turn/start')?.params).toMatchObject({ cwd: own, approvalPolicy: 'on-request', approvalsReviewer: 'user',
       sandboxPolicy: { type: 'workspaceWrite', writableRoots: [own], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } })
     await codex.bridge.cancel('run')
     await first
@@ -230,7 +233,7 @@ describe('interactive CLI transport', () => {
     const second = agy.run(request('antigravity'))
     const { args } = await agy.launched()
     expect(args).toEqual(expect.arrayContaining(['acp', '--sandbox']))
-    expect(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.deny).toEqual(['command(*)'])
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]).permissions).toMatchObject({ ask: ['command(*)'], deny: [] })
     await agy.bridge.cancel('run')
     await second
   })
@@ -239,7 +242,7 @@ describe('interactive CLI transport', () => {
     const f = fixture()
     const run = f.run(request('claude-code'))
     const { frames, args, child, reply } = await f.launched()
-    expect(args).toEqual(expect.arrayContaining(['--input-format', 'stream-json', '--replay-user-messages', '--safe-mode', '--permission-mode', 'dontAsk']))
+    expect(args).toEqual(expect.arrayContaining(['--input-format', 'stream-json', '--replay-user-messages', '--strict-mcp-config', '--permission-mode', 'default']))
     expect(child.stdin.writableEnded).toBe(false)
     const receipt = f.steer()
     await vi.waitFor(() => expect(frames.length).toBe(2))
@@ -311,12 +314,12 @@ describe('interactive CLI transport', () => {
     await second
   })
 
-  it('preserves read-only rules, cancels ACP and never retries a write with no receipt', async () => {
+  it('asks before a write or command, cancels ACP and never retries a write with no receipt', async () => {
     const f = fixture()
     const run = f.run(request('antigravity'))
     const { args, frames, startAcp } = await f.launched()
     expect(JSON.parse(args[args.indexOf('--settings') + 1])).toMatchObject({
-      allowNonWorkspaceAccess: false, permissions: { deny: ['write_file(*)', 'command(*)'] },
+      allowNonWorkspaceAccess: false, permissions: { ask: ['write_file(*)', 'command(*)'], deny: [] },
     })
     startAcp()
     const pending = f.steer()
@@ -436,6 +439,26 @@ describe('interactive CLI transport', () => {
     expect(await run).toEqual({ ok: true, text: 'Final' })
   })
 
+  it('connects through ACP, which checks the version itself, when the version check gives no answer', async () => {
+    vi.mocked(antigravityVersion).mockResolvedValueOnce(undefined)
+    const f = fixture()
+    const run = f.run({ ...request('antigravity'), command: path.resolve('agy') })
+    const { args, rpc } = await f.launched()
+    expect(args).toContain('acp')
+    rpc({ id: 1, result: { agentInfo: { version: '1.5.0' }, protocolVersion: 1, agentCapabilities: {} } })
+    expect(await run).toEqual({ ok: false, error: 'failed' })
+  })
+
+  it('keeps the older connection for a custom tool whose version cannot be checked', async () => {
+    vi.mocked(antigravityVersion).mockResolvedValueOnce(undefined)
+    const f = fixture()
+    const run = f.run(request('antigravity'))
+    const { args } = await f.launched()
+    expect(args).toContain('--print=')
+    await f.bridge.cancel('run')
+    await run
+  })
+
   it('does not retry an ACP failure or leak tool preambles into chat', async () => {
     const f = fixture()
     const run = f.run(request('antigravity'))
@@ -446,5 +469,247 @@ describe('interactive CLI transport', () => {
     rpc({ id: 3, result: { stopReason: 'end_turn' } })
     expect(await run).toEqual({ ok: false, error: 'failed' })
     expect(f.target.send.mock.calls.filter(call => call[1].kind !== 'activity')).toEqual([])
+  })
+
+  describe('requests for more access', () => {
+    async function waiting(harness: AiHarnessRunRequest['harness'], options: Parameters<typeof fixture>[0] = { openBoardTools }) {
+      const f = fixture(options)
+      const shown: Array<readonly AiHarnessPermission[]> = []
+      f.target.send.mockImplementation((_channel, event) => { if (event.kind === 'permissions') shown.push(event.permissions) })
+      const run = f.run({ ...request(harness), cardId: 'card' })
+      const process = await f.launched()
+      const answer = async (allow: boolean) => {
+        await vi.waitFor(() => expect(shown.at(-1)).toHaveLength(1))
+        await f.bridge.answer!('run', shown.at(-1)![0]!.id, allow)
+      }
+      return { ...f, ...process, run, shown, answer }
+    }
+
+    it.each([[true, 'allow'], [false, 'deny']] as const)('answers Claude with the person\'s choice (%s)', async (allow, behavior) => {
+      const f = await waiting('claude-code')
+      f.reply({ type: 'control_request', request_id: 'ask-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' } } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title: 'Run a command', detail: 'npm test' }]))
+      expect(f.frames.filter(frame => frame.type === 'control_response')).toEqual([])
+      await f.answer(allow)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ type: 'control_response',
+        response: { subtype: 'success', request_id: 'ask-1', response: { behavior, ...(allow ? { updatedInput: { command: 'npm test' } } : {}) } } }))
+      expect(f.shown.at(-1)).toEqual([])
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('takes a Claude question away when Claude withdraws it', async () => {
+      const f = await waiting('claude-code')
+      f.reply({ type: 'control_request', request_id: 'ask-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' } } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(1))
+      f.reply({ type: 'control_cancel_request', request_id: 'ask-1' })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toEqual([]))
+      expect(f.frames.filter(frame => frame.type === 'control_response')).toEqual([])
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('keeps the Board tools but refuses more file or command access when a folder is read-only', async () => {
+      const f = fixture({ openBoardTools })
+      f.resolveWorkspaceRoots.mockResolvedValue({ editable: boardFolders, readOnly: [path.resolve('reference')] })
+      const run = f.run({ ...request('codex'), workspaceId, cardId: 'card' })
+      const { startCodex, reply, frames } = await f.launched()
+      startCodex('eido/0.178.0')
+      const turn = JSON.stringify(frames.find(frame => frame.method === 'turn/start'))
+      expect(turn).toContain('"approvalPolicy":"never"')
+      expect(turn).toContain('THIS BOARD')
+      expect(turn).not.toContain('request approval for it')
+      expect(JSON.stringify(frames.find(frame => frame.method === 'thread/start'))).toContain('eido_board')
+      const about = { threadId: 's', turnId: 'turn', itemId: 'one' }
+      reply({ id: 90, method: 'item/commandExecution/requestApproval', params: { ...about, command: 'npm test' } })
+      reply({ id: 91, method: 'item/fileChange/requestApproval', params: { ...about, grantRoot: path.resolve('reference') } })
+      reply({ id: 92, method: 'item/permissions/requestApproval', params: { ...about, permissions: { fileSystem: { write: ['/'] } } } })
+      reply({ id: 93, method: 'mcpServer/elicitation/request', params: { threadId: 's', turnId: 'turn', serverName: 'files', message: 'Write?', _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { path: '/reference/a' } } } })
+      await vi.waitFor(() => expect(frames.slice(-4).map(({ id, result }) => ({ id, result }))).toEqual([
+        { id: 90, result: { decision: 'decline' } }, { id: 91, result: { decision: 'decline' } }, { id: 92, result: { permissions: {}, scope: 'turn' } },
+        { id: 93, result: { action: 'decline', content: null, _meta: null } },
+      ]))
+      expect(f.target.send.mock.calls.filter(call => call[1].kind === 'permissions')).toEqual([])
+      await f.bridge.cancel('run')
+      await run
+    })
+
+    it.each([undefined, { name: 'review', args: '' }])('answers no for Claude without a question when a folder is read-only (skill: %j)', async (skill) => {
+      const f = fixture({ openBoardTools })
+      f.resolveWorkspaceRoots.mockResolvedValue({ editable: boardFolders, readOnly: [path.resolve('reference')] })
+      const { interactive: _interactive, ...plain } = request('claude-code')
+      const run = f.run({ ...(skill ? { ...plain, skill } : request('claude-code')), workspaceId, cardId: 'card' })
+      const { args, reply, frames } = await f.launched()
+      expect(args.slice(args.indexOf('--permission-prompts'), args.indexOf('--permission-prompts') + 2)).toEqual(['--permission-prompts', 'none'])
+      expect(args).not.toContain('--permission-prompt-tool')
+      reply({ type: 'control_request', request_id: 'ask', request: { subtype: 'can_use_tool', tool_name: 'mcp__files__write_file', input: { path: path.resolve('reference', 'a.md') } } })
+      await vi.waitFor(() => expect(frames.at(-1)).toMatchObject({ type: 'control_response', response: { request_id: 'ask', response: { behavior: 'deny' } } }))
+      expect(f.target.send.mock.calls.filter(call => call[1].kind === 'permissions')).toEqual([])
+      await f.bridge.cancel('run')
+      await run
+    })
+
+    it('names everything a Codex approval covers', async () => {
+      const f = await waiting('codex')
+      f.startCodex()
+      const about = { threadId: 's', turnId: 'turn' }
+      f.reply({ method: 'item/started', params: { ...about, item: { id: 'edit', type: 'fileChange', changes: [
+        { path: '/b/a.md', kind: { type: 'update', move_path: '/else/b.md' } }, { path: '/b/old.md', kind: { type: 'delete' } }, { path: '/b/new.md', kind: { type: 'add' }, diff: 'Hello\n' },
+      ] } } })
+      const expected = [
+        ['item/fileChange/requestApproval', { itemId: 'edit', grantRoot: '/else' }, 'Edit files', 'Move /b/a.md → /else/b.md\nDelete /b/old.md\nCreate /b/new.md\nHello\n\nEverything in this folder, for this reply: /else'],
+        ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', cwd: '/b', networkApprovalContext: { host: 'example.com', protocol: 'https' } }, 'Use the internet', 'example.com · https\n\ncurl x\n\nFolder: /b'],
+        ['item/commandExecution/requestApproval', { itemId: 'in', kind: 'writeStdin', command: 'y' }, 'Send input to a running command', 'y'],
+      ] as const
+      for (const [index, [method, params, title, detail]] of expected.entries()) {
+        f.reply({ id: index + 90, method, params: { ...about, ...params } })
+        await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title, detail }]))
+        await f.answer(false)
+        await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: index + 90, result: { decision: 'decline' } }))
+      }
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it.each([
+      ['item/fileChange/requestApproval', { itemId: 'unknown' }],
+      ['item/commandExecution/requestApproval', { itemId: 'run', cwd: '/b' }],
+      ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', networkApprovalContext: {} }],
+    ])('refuses a Codex request that does not say what it covers (%s)', async (method, params) => {
+      const f = await waiting('codex')
+      f.startCodex()
+      f.reply({ id: 90, method, params: { threadId: 's', turnId: 'turn', ...params } })
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 90, result: { decision: 'decline' } }))
+      expect(f.shown).toEqual([])
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('stops waiting work when the page that shows the question is replaced', async () => {
+      const f = await waiting('codex')
+      f.startCodex()
+      f.reply({ id: 91, method: 'item/commandExecution/requestApproval', params: { threadId: 's', turnId: 'turn', itemId: 'run', command: 'npm test' } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(1))
+      f.cancelRuns()
+      expect(await f.run).toEqual({ ok: false, error: 'canceled' })
+      expect(f.shown.at(-1)).toEqual([])
+    })
+
+    it('refuses a Claude request it does not understand without asking the person', async () => {
+      const f = await waiting('claude-code')
+      f.reply({ type: 'control_request', request_id: 'other', request: { subtype: 'hook_callback', input: {} } })
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ type: 'control_response', response: { subtype: 'error', request_id: 'other' } }))
+      expect(f.shown).toEqual([])
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('declines a Codex form that is not a tool approval, and asks about one that is', async () => {
+      const f = await waiting('codex')
+      f.startCodex()
+      const params = { threadId: 's', turnId: 'turn', serverName: 'mail', message: 'Allow mail to run send?', mode: 'form' }
+      f.reply({ id: 90, method: 'mcpServer/elicitation/request', params: { ...params, _meta: null } })
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 90, result: { action: 'decline' } }))
+      expect(f.shown).toEqual([])
+      f.reply({ id: 91, method: 'mcpServer/elicitation/request', params: { ...params, _meta: { codex_approval_kind: 'mcp_tool_call', tool_title: 'Write file', tool_params: { host: 'prod', path: '/a', to: 'a' } } } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title: 'Use mail', detail: 'Allow mail to run send?\n\nWrite file\n\n{\n "host": "prod",\n "path": "/a",\n "to": "a"\n}' }]))
+      await f.answer(true)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 91, result: { action: 'accept' } }))
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it.each([[true, 'accept'], [false, 'decline']] as const)('answers Codex with the person\'s choice (%s)', async (allow, decision) => {
+      const f = await waiting('codex')
+      f.startCodex()
+      f.reply({ method: 'item/started', params: { threadId: 's', turnId: 'turn', item: { id: 'edit', type: 'fileChange', changes: [{ path: '/else/a.md' }] } } })
+      f.reply({ id: 90, method: 'item/fileChange/requestApproval', params: { threadId: 's', turnId: 'turn', itemId: 'edit' } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title: 'Edit files', detail: 'Change /else/a.md' }]))
+      expect(f.frames.some(frame => frame.id === 90)).toBe(false)
+      await f.answer(allow)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toEqual({ id: 90, result: { decision } }))
+      f.reply({ id: 91, method: 'item/commandExecution/requestApproval', params: { threadId: 's', turnId: 'turn', itemId: 'run', command: 'cat notes.txt | tee ~/.bashrc', cwd: '/else', commandActions: [{ command: 'cat notes.txt' }], reason: 'Needs the network' } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title: 'Run a command outside the sandbox', detail: 'cat notes.txt | tee ~/.bashrc\n\nFolder: /else\n\nReason given: Needs the network' }]))
+      await f.answer(allow)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toEqual({ id: 91, result: { decision } }))
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it.each([[true, 'yes'], [false, 'no']] as const)('answers Antigravity with the person\'s choice (%s)', async (allow, optionId) => {
+      const f = await waiting('antigravity')
+      f.startAcp()
+      const options = [{ kind: 'allow_always', optionId: 'always' }, { kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }]
+      f.rpc({ id: 'ask', method: 'session/request_permission', params: { sessionId: 's', options, toolCall: { name: 'run_command', rawInput: { CommandLine: 'npm test' } } } })
+      await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title: 'Run a command', detail: 'npm test' }]))
+      await f.answer(allow)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 'ask', result: { outcome: { outcome: 'selected', optionId } } }))
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('gets an answer from Antigravity when it stops silently after a refusal', async () => {
+      const f = await waiting('antigravity')
+      f.startAcp()
+      f.rpc({ id: 'ask', method: 'session/request_permission', params: { sessionId: 's', options: [{ kind: 'reject_once', optionId: 'no' }], toolCall: { name: 'run_command', rawInput: { CommandLine: 'npm test' } } } })
+      await f.answer(false)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 'ask' }))
+      f.rpc({ id: 3, result: { stopReason: 'end_turn' } })
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 4, method: 'session/prompt', params: { prompt: [{ text: expect.stringContaining('did not allow that') }] } }))
+      f.text('I could not run it.')
+      f.rpc({ id: 4, result: { stopReason: 'end_turn' } })
+      expect(await f.run).toEqual({ ok: true, text: 'I could not run it.' })
+    })
+
+    it('lets Antigravity use this Board without a question, but not a tool that only names it', async () => {
+      const f = await waiting('antigravity')
+      f.startAcp()
+      const options = [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }]
+      const ask = (id: string, name: string, ServerName: string) => f.rpc({ id, method: 'session/request_permission', params: {
+        sessionId: 's', options, toolCall: { name, rawInput: { ServerName, ToolName: 'command.batch', CommandLine: 'format disk' } } } })
+      ask('board', 'call_mcp_tool', 'eido_board')
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 'board', result: { outcome: { optionId: 'yes' } } }))
+      expect(f.shown).toEqual([])
+      f.rpc({ id: 'stranger', method: 'session/request_permission', params: { sessionId: 'another', options, toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'eido_board' } } } })
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ id: 'stranger', result: { outcome: { optionId: 'no' } } }))
+      expect(f.shown).toEqual([])
+      ask('command', 'run_command', 'eido_board')
+      await vi.waitFor(() => expect(f.shown.at(-1)).toMatchObject([{ title: 'Run a command', detail: expect.stringMatching(/^format disk\n/) }]))
+      ask('server', 'call_mcp_tool', 'another')
+      await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(2))
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it.each(['claude-code', 'codex', 'antigravity'] as const)('connects %s to this Board only, with the key kept out of the launch command', async (harness) => {
+      const f = await waiting(harness)
+      expect(JSON.stringify(f.args)).not.toContain('private-key')
+      expect(f.env).toMatchObject({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', NO_PROXY: expect.stringContaining('127.0.0.1') })
+      if (harness === 'codex') f.startCodex()
+      if (harness === 'antigravity') f.startAcp()
+      const sent = JSON.stringify(f.frames)
+      const guidance = harness === 'claude-code' ? (f.frames[0] as { message: { content: string } }).message.content
+        : harness === 'codex' ? (f.frames.find(frame => frame.method === 'turn/start') as { params: { input: Array<{ text?: string }> } }).params.input.map(part => part.text).join('')
+          : (f.frames.find(frame => frame.method === 'session/prompt') as { params: { prompt: Array<{ text: string }> } }).params.prompt[0]!.text
+      const example = JSON.parse(guidance.split('\n').find(line => line.startsWith('{"version"'))!)
+      expect(validateInstalledProfileAgentCommandRequest(example)).toMatchObject({ ok: true })
+      expect(example.commands.every((command: { payload: { ideaId: string } }) => command.payload.ideaId === 'board')).toBe(true)
+      if (harness === 'claude-code') expect(JSON.parse(f.args[f.args.indexOf('--mcp-config') + 1]!).mcpServers.eido_board).toMatchObject({ type: 'http', url: 'http://127.0.0.1:1/mcp' })
+      else expect(sent).toContain('Bearer private-key')
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('still runs, and still asks, when the Board tools cannot open', async () => {
+      const f = await waiting('claude-code', { openBoardTools: async () => { throw new Error('unavailable') } })
+      expect(f.args).not.toContain('--mcp-config')
+      expect(JSON.stringify(f.frames)).not.toContain('THIS BOARD')
+      f.reply({ type: 'control_request', request_id: 'ask-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' } } })
+      await f.answer(false)
+      await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ response: { response: { behavior: 'deny' } } }))
+      await f.bridge.cancel('run')
+      await f.run
+      expect(f.shown.at(-1)).toEqual([])
+    })
   })
 })

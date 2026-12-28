@@ -101,9 +101,13 @@ async function streamHarnessCompletion(
           ...request,
           ...(interactive ? { interactive: true as const } : {}),
           ...(ideaId ? { ideaId } : {}),
+          ...(ideaId && cli?.cardId ? { cardId: cli.cardId } : {}),
           ...(workspaceId ? { workspaceId } : {}),
           ...(skill ? { skill } : {}),
-        }, options.onChunk, options.onAnswerRestart, work?.activity)
+        }, options.onChunk, options.onAnswerRestart, work?.activity,
+        permissions => work?.permissions(permissions, (permissionId, allow) => {
+          void bridge.answer?.(request.requestId, permissionId, allow)
+        }))
         if (!interactive || !cli?.onInput || !bridge.steer) return await run
         const steer = bridge.steer
         const accepted = cli.onInput

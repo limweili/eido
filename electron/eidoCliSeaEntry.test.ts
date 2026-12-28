@@ -100,6 +100,15 @@ describe('standalone eido mcp', () => {
     expect(command.runHeadlessRaw).not.toHaveBeenCalled()
   })
 
+  it.each([['idea', 'list'], ['mcp']])('leaves an agent in a Card to the tools for its own Board (%s)', async (...argv) => {
+    const command = cli(argv)
+    command.options.environment = { ...command.options.environment, EIDO_BOARD_RUN: '1' } as typeof command.options.environment
+    expect(await runEidoCliSeaEntry(command.options)).toBe(3)
+    expect(command.stderr()).toContain('eido_board')
+    expect(command.stdout()).toBe('')
+    expect(command.invoke).not.toHaveBeenCalled()
+  })
+
   it('dispatches normal CLI commands unchanged', async () => {
     const command = cli(['--version'])
     await expect(runEidoCliSeaEntry(command.options)).resolves.toBe(0)

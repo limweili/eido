@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { ChevronRight, FileText } from 'lucide-react'
-import { captureCliWorkFiles, cliWorkActivityLabel, cliWorkDuration, cliWorkStep, getCliWork, locateCliWorkFile, openCliWorkFile, previewCliWorkFile, subscribeCliWork, validCliWorkFileReferences, type CliWorkEntry, type CliWorkFileReference, type CliWorkSnapshot } from '../brain/cliWork'
+import { answerCliWork, captureCliWorkFiles, cliWorkActivityLabel, cliWorkDuration, cliWorkStep, getCliWork, locateCliWorkFile, openCliWorkFile, previewCliWorkFile, subscribeCliWork, validCliWorkFileReferences, type CliWorkEntry, type CliWorkFileReference, type CliWorkSnapshot } from '../brain/cliWork'
 import { stopRoomTurn } from '../brain/roomInput'
+import type { AiHarnessPermission } from '../../electron/aiHarnessBridgeContract'
 import { Button } from '../ui/primitives'
 import { renderMarkdown } from '../shared/markdown'
 import { followCardTextLink } from './cardLinks'
@@ -62,6 +63,34 @@ function WorkSteps({ work }: { work: CliWorkSnapshot }) {
     </ol>
     {!rows.length && <p className="t-hint">{running ? 'Getting started…' : 'No steps to show.'}</p>}
   </>
+}
+
+const DOUBLE_CLICK_MS = 400
+
+function PermissionPrompt({ workKey, permission, more }: { workKey: string; permission: AiHarnessPermission; more: number }) {
+  const [answered, setAnswered] = useState(false)
+  const [shownAt] = useState(() => performance.now())
+  const [scrolls, setScrolls] = useState(false)
+  const detail = useRef<HTMLPreElement>(null)
+  useLayoutEffect(() => {
+    const box = detail.current
+    setScrolls(box !== null && box.scrollHeight > box.clientHeight + 1)
+  })
+  const answer = (allow: boolean) => {
+    if (performance.now() - shownAt < DOUBLE_CLICK_MS) return
+    setAnswered(true)
+    answerCliWork(workKey, permission.id, allow)
+  }
+  return <div className="cli-permission" role="group" aria-label={`${permission.title}?`}
+    onKeyDown={event => { if (/^(Delete|Backspace|Arrow.*)$/.test(event.key)) event.stopPropagation() }}>
+    {permission.detail && <pre ref={detail} className="cli-permission__detail" tabIndex={0} dir="auto">{permission.detail}</pre>}
+    <div className="cli-permission__actions">
+      <Button variant="primary" size="compact" disabled={answered} onClick={() => answer(true)}>Allow once</Button>
+      <Button variant="quiet" size="compact" disabled={answered} onClick={() => answer(false)}>Deny</Button>
+      {scrolls && <span className="t-hint">Scroll ↑</span>}
+      {!scrolls && more > 0 && <span className="t-hint">{more} more to answer</span>}
+    </div>
+  </div>
 }
 
 export function StopTurn({ workKey, name }: { workKey: string; name: string }) {
@@ -175,7 +204,8 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
 
   const current = work?.entries[work.entries.length - 1]
   const duration = work ? cliWorkDuration((work.finishedAt ?? now) - work.startedAt) : ''
-  const summary = running ? open || !current ? 'Working' : cliWorkActivityLabel(current, true)
+  const [permission] = work?.permissions ?? []
+  const summary = permission ? `${permission.title}?` : running ? open || !current ? 'Working' : cliWorkActivityLabel(current, true)
     : work?.status === 'stopped' ? 'Stopped after'
     : work?.status === 'failed' ? 'Couldn’t finish'
     : 'Worked for'
@@ -184,13 +214,14 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
   return <>
     {work && <div className="cli-work nodrag nopan nowheel" data-work-state={work.status} {...surface}>
       <div className="cli-work__bar">
-        <Button variant="ghost" size="inline" className="cli-work__summary" aria-expanded={open} aria-controls={open ? trailId : undefined} aria-label={running && name ? name + ' is working' : undefined} onClick={() => setOpen(!open)}>
+        <Button variant="ghost" size="inline" className="cli-work__summary" aria-expanded={open} aria-controls={open ? trailId : undefined} aria-label={permission ? `${name ?? 'The agent'} needs your OK` : running && name ? name + ' is working' : undefined} onClick={() => setOpen(!open)}>
           {running && <span className="streaming-dot" style={color ? { background: color } : undefined} aria-hidden="true" />}
           <span className="cli-work__label" role={running ? 'status' : undefined} aria-live={running ? 'polite' : undefined}>{summary}</span>
           {work.status !== 'failed' && (!running || duration !== '0s') && <span className="cli-work__time">{duration === '0s' ? '<1s' : duration}</span>}
           <ChevronRight className="cli-work__chevron" size={12} aria-hidden="true" />
         </Button>
       </div>
+      {permission && <PermissionPrompt key={permission.id} workKey={workKey} permission={permission} more={work.permissions.length - 1} />}
       {open && <div className="cli-work__history" id={trailId} role="region" aria-label="Work details">
         <WorkSteps work={work} />
       </div>}

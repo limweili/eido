@@ -57,6 +57,8 @@ import {
   createInstalledAiHarnessMainSession,
   type InstalledAiHarnessMainSession,
 } from './aiHarnessMainSession'
+import { createBoardToolsServer } from './boardToolsServer'
+import { profileServiceFailure } from '../src/persistence/profileServiceContract'
 import { createLocalCredentialStore, removeRetiredSearchCredential } from './localCredentialStore'
 import {
   createReadOnlyCredentialStore,
@@ -189,6 +191,9 @@ let installedAgentRunBroker: ProfileAgentRunRendererBroker | undefined
 let installedKeychainSession: InstalledKeychainMainSession | undefined
 let installedLinkPreviewSession: InstalledLinkPreviewMainSession | undefined
 let installedAiHarnessSession: InstalledAiHarnessMainSession | undefined
+const boardToolsServer = createBoardToolsServer({
+  openService: (identity) => installedHost?.openAgentService(identity) ?? profileServiceFailure('busy'),
+})
 let installedWorkspacesSession: InstalledWorkspacesMainSession | undefined
 let installedCliSetupSession: InstalledCliSetupMainSession | undefined
 let installedUpdater: InstalledUpdater | undefined
@@ -431,6 +436,7 @@ const startApplication = Effect.fnUntraced(function* (
     conversationRoot: readOnly ? undefined : path.join(installation.userDataRoot, 'ai-sessions'),
     resolveWorkspaceRoots: workspaces.resolveWorkspaceRoots,
     boardFilesDirectory: workspaces.boardFilesDirectory,
+    ...(readOnly ? {} : { openBoardTools: boardToolsServer.open }),
   })
   const cliMcpSetup = createEidoCliMcpSetupService({
     isPackaged: app.isPackaged,
@@ -490,6 +496,7 @@ const startApplication = Effect.fnUntraced(function* (
   window.webContents.on('will-navigate', securityPolicy.preventNavigation)
   window.webContents.on('will-attach-webview', securityPolicy.preventWebview)
   window.webContents.setWindowOpenHandler(securityPolicy.handleWindowOpen)
+  window.webContents.on('did-navigate', () => installedAiHarnessSession?.cancelRuns())
   window.webContents.on('render-process-gone', (_event, details) => {
     void failClosed(new Error(`Eido renderer terminated: ${details.reason}`))
   })
@@ -1201,6 +1208,7 @@ async function shutdownAiHarnesses(): Promise<void> {
   const active = installedAiHarnessSession
   installedAiHarnessSession = undefined
   await active?.close()
+  await boardToolsServer.close()
 }
 
 function activeDialogParent(): BrowserWindow | undefined {

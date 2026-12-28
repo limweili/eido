@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { permissionForTool, type AskHarnessPermission } from './aiHarnessPermissions'
 import type { AcknowledgeInput, WriteInput } from './aiHarnessSteering'
 
 export function createClaudeInput(write: (message: unknown) => void, onMissingResult: () => void, sessionId?: string) {
@@ -53,4 +54,35 @@ export function createClaudeInput(write: (message: unknown) => void, onMissingRe
   }
 
   return { start: (prompt: string) => send(prompt), steer, observe, close: () => clearTimeout(timeout) }
+}
+
+export function createClaudePermissions(write: (message: unknown) => void, ask: AskHarnessPermission) {
+  const waiting = new Map<string, AbortController>()
+
+  return (line: string): boolean => {
+    if (!line.includes('"control_')) return false
+    let event: Record<string, unknown>
+    try { event = JSON.parse(line) as Record<string, unknown> } catch { return false }
+    const id = event.request_id
+    if (event.type === 'control_cancel_request') {
+      if (typeof id === 'string') waiting.get(id)?.abort()
+      return true
+    }
+    if (event.type !== 'control_request' || typeof id !== 'string') return false
+    const request = event.request as Record<string, unknown> | undefined
+    if (request?.subtype !== 'can_use_tool') {
+      write({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'Request unavailable' } })
+      return true
+    }
+    const withdrawn = new AbortController()
+    waiting.set(id, withdrawn)
+    void ask(permissionForTool(request.tool_name, request.input), withdrawn.signal).then((allowed) => {
+      waiting.delete(id)
+      if (withdrawn.signal.aborted) return
+      write({ type: 'control_response', response: { subtype: 'success', request_id: id, response: allowed
+        ? { behavior: 'allow', updatedInput: request.input ?? {} }
+        : { behavior: 'deny', message: 'Eido did not allow this: the person said no, or could not be asked. Continue without it.' } } })
+    })
+    return true
+  }
 }

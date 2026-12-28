@@ -22,6 +22,29 @@ import {
 } from './profileMcpServer'
 
 describe('installed Profile MCP server', () => {
+  it('offers Antigravity names without dots, because it hides every other tool', async () => {
+    const service = createUnusedService()
+    const server = createProfileMcpServer({
+      createRequestId: () => 'mcp-request-antigravity',
+      openService: async () => ({ ok: true as const, value: service }),
+    })
+    const client = new Client({ name: 'antigravity-client', version: 'v1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      const names = (await client.listTools()).tools.map(({ name }) => name)
+      expect(names).toContain('profile_status')
+      expect(names.every(name => /^[a-zA-Z0-9_-]+$/.test(name))).toBe(true)
+      const answer = async (name: string) => (await client.callTool({ name, arguments: {} })).structuredContent
+      expect(await answer('agent_capabilities')).toMatchObject({ ok: true })
+      expect(await answer('agent.capabilities')).toMatchObject({ ok: true })
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
+
   it('initializes with tools only and discovers the exact static Gateway operations', async () => {
     const openService = vi.fn(async () => ({
       ok: true as const,
