@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CARD_IDENTITIES,
   DEFAULT_CARD_IDENTITY,
@@ -298,5 +298,58 @@ describe('card identity authority', () => {
     expect(resolved.pattern).toContain(DEFAULT_CARD_IDENTITY)
     expect(resolved).not.toHaveProperty('onSolidLight')
     expect(resolved).not.toHaveProperty('onSolidDark')
+  })
+
+  describe('repeated resolution', () => {
+    const palette = CARD_IDENTITIES.map(({ solid }) => solid)
+    const colours = [
+      ...palette,
+      ...palette.map((solid) => solid.toUpperCase()),
+      '#777777',
+      '#fefefe',
+      '#A1b2C3',
+      '#a1b2c3',
+      '#abc',
+      'rgb(1 2 3)',
+      '__proto__',
+      '',
+    ]
+
+    it('gives every colour the identity that a first resolution gives', async () => {
+      for (const colour of [...colours, ...colours]) resolveCardIdentity(colour)
+
+      for (const colour of colours) {
+        vi.resetModules()
+        const fresh = await import('./cardIdentity')
+        expect(resolveCardIdentity(colour), colour).toEqual(fresh.resolveCardIdentity(colour))
+      }
+    })
+
+    it('resolves one colour once and keeps the case of each spelling', () => {
+      expect(resolveCardIdentity('#a1b2c3')).toBe(resolveCardIdentity('#a1b2c3'))
+      expect(resolveCardIdentity('#A1B2C3').solid).toBe('#A1B2C3')
+      expect(resolveCardIdentity('#a1b2c3').solid).toBe('#a1b2c3')
+      expect(resolveCardIdentity('not a colour')).toBe(resolveCardIdentity(DEFAULT_CARD_IDENTITY))
+    })
+
+    it('never hands out an identity that a caller can change', () => {
+      const resolved = resolveCardIdentity('#a1b2c3')
+      for (const part of [
+        resolved,
+        resolved.bodyForegrounds,
+        resolved.bodyForegroundsLight,
+        resolved.bodyForegroundsDark,
+      ]) expect(Object.isFrozen(part)).toBe(true)
+    })
+
+    it('forgets old colours so that custom colours cannot grow memory without limit', () => {
+      const first = resolveCardIdentity('#000001')
+      for (let value = 2; value <= 1_000; value += 1) {
+        resolveCardIdentity(`#${value.toString(16).padStart(6, '0')}`)
+      }
+
+      expect(resolveCardIdentity('#000001')).not.toBe(first)
+      expect(resolveCardIdentity('#000001')).toEqual(first)
+    })
   })
 })

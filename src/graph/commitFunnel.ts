@@ -47,16 +47,65 @@ export function isPatchUndoEntry(entry: UndoEntry): entry is PatchUndoEntry {
   return 'kind' in entry && entry.kind === 'patches'
 }
 
+function sameItems(left: readonly unknown[], right: readonly unknown[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index])
+}
+
+function keepUnchangedCollections<T extends object>(base: T, next: T): T {
+  const kept: Partial<T> = {}
+  for (const collection of Object.keys(next) as (keyof T)[]) {
+    const before = base[collection]
+    const after = next[collection]
+    if (before !== after && Array.isArray(before) && Array.isArray(after) && sameItems(before, after)) {
+      kept[collection] = before
+    }
+  }
+  return Object.keys(kept).length ? { ...next, ...kept } : next
+}
+
 export function captureCommitPatches<T extends object>(
   base: T,
   updater: (draft: T) => void,
 ): { next: T; forwardPatches: Patch[]; inversePatches: Patch[] } {
   const [next, forwardPatches, inversePatches] = produceWithPatches(base, updater)
-  return { next, forwardPatches, inversePatches }
+  return { next: keepUnchangedCollections(base, next), forwardPatches, inversePatches }
+}
+
+function sameContent(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (typeof left !== 'object' || typeof right !== 'object' || !left || !right) return false
+  const prototype: unknown = Object.getPrototypeOf(left)
+  if (prototype !== Object.getPrototypeOf(right)) return false
+  if (prototype !== Object.prototype && prototype !== Array.prototype) return false
+  if (Array.isArray(left) && left.length !== (right as unknown[]).length) return false
+  const leftFields = Object.entries(left)
+  const rightFields = Object.entries(right)
+  return leftFields.length === rightFields.length && leftFields.every(([key, value], index) => (
+    key === rightFields[index]![0] && sameContent(value, rightFields[index]![1])
+  ))
+}
+
+function idOf(item: unknown): unknown {
+  return (item as { id?: unknown } | null | undefined)?.id
+}
+
+function keepEqualItems<T extends object>(base: T, next: T): T {
+  const kept = { ...next }
+  for (const collection of Object.keys(next) as (keyof T)[]) {
+    const before: unknown = base[collection]
+    const after: unknown = next[collection]
+    if (before === after || !Array.isArray(before) || !Array.isArray(after)) continue
+    const liveById = new Map<unknown, unknown>(before.map((item) => [idOf(item), item]))
+    kept[collection] = after.map((item: unknown) => {
+      const live = liveById.get(idOf(item))
+      return sameContent(live, item) ? live : item
+    }) as T[keyof T]
+  }
+  return keepUnchangedCollections(base, kept)
 }
 
 export function applyRingPatches<T extends object>(base: T, patches: Patch[]): T {
-  return applyPatches(base, patches)
+  return keepEqualItems(base, applyPatches(base, patches))
 }
 
 const ACTOR_ID_KEY = 'eido-v3-actor-id'

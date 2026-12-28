@@ -165,7 +165,9 @@ export function createUndoActions(
     const replayed = { ...patched, highlights: highlightsAfterReplay(base, patched, recordedHighlights) }
     const next: BoardCommitState = {
       ...replayed,
-      cards: preserveLiveCardSettings(base.cards, replayed.cards),
+      cards: replayed.cards === base.cards
+        ? base.cards
+        : preserveLiveCardSettings(base.cards, replayed.cards),
     }
     stageKnownOriginsIntroducedBetween(base.cards, next.cards)
     const stamped = events.length
