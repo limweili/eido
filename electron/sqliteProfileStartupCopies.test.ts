@@ -31,7 +31,10 @@ const roots: string[] = []
 const owners: SqliteProfileOwnerCoordinator[] = []
 const lockedFolders = vi.hoisted(() => new Set<string>())
 const unreadableFolders = vi.hoisted(() => new Set<string>())
-const positionedReads = vi.hoisted(() => ({ longest: Infinity }))
+const positionedReads = vi.hoisted(() => ({
+  longest: Infinity,
+  whenDone: undefined as ((count: number) => void) | undefined,
+}))
 
 vi.mock('./windowsFsRetry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./windowsFsRetry')>()
@@ -58,13 +61,13 @@ vi.mock('node:fs', async (importOriginal) => {
       offset: number,
       length: number,
       position: number | null,
-    ) => actual.readSync(
-      descriptor,
-      bytes,
-      offset,
-      position === null ? length : Math.min(length, positionedReads.longest),
-      position,
-    ),
+    ) => {
+      if (position === null) return actual.readSync(descriptor, bytes, offset, length, position)
+      const allowed = Math.min(length, positionedReads.longest)
+      const count = actual.readSync(descriptor, bytes, offset, allowed, position)
+      positionedReads.whenDone?.(count)
+      return count
+    },
   }
 })
 
@@ -72,6 +75,7 @@ afterEach(async () => {
   lockedFolders.clear()
   unreadableFolders.clear()
   positionedReads.longest = Infinity
+  positionedReads.whenDone = undefined
   await Promise.allSettled(owners.splice(0).map((owner) => owner.close()))
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -127,6 +131,39 @@ describe('startup copies left by an interrupted open', () => {
     closeSync(file)
     expect(readFileSync(copyFile(databasePath, left)).equals(readFileSync(databasePath))).toBe(false)
     positionedReads.longest = 4_096
+
+    open(databasePath)
+
+    expect(startupCopies(databasePath)).toEqual([left])
+  })
+
+  it.each([
+    ['compared bytes are overwritten', (location: string) => {
+      const file = openSync(location, 'r+')
+      writeSync(file, 'only here', 8_192)
+      closeSync(file)
+    }],
+    ['bytes are added at the end', (location: string) => writeFileSync(location, 'only here', { flag: 'a' })],
+    ['a file is added', (location: string) => writeFileSync(`${location}-wal`, 'only here')],
+  ])('stay when %s during the comparison', async (_change, changeCopy) => {
+    const databasePath = await closedProfile()
+    const left = interruptOpen(databasePath)
+    positionedReads.whenDone = (count) => {
+      if (count > 0) return
+      positionedReads.whenDone = undefined
+      changeCopy(copyFile(databasePath, left))
+    }
+
+    open(databasePath)
+
+    expect(positionedReads.whenDone).toBeUndefined()
+    expect(startupCopies(databasePath)).toEqual([left])
+  })
+
+  it('stay when reads end before the end of the file', async () => {
+    const databasePath = await closedProfile()
+    const left = interruptOpen(databasePath)
+    positionedReads.longest = 0
 
     open(databasePath)
 
