@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
+import { MAX_RENDERED_PAGE } from '../../electron/workspaceBridgeContract'
 import { cleanedCliPage, cliPreviewHtml, cliPreviewNeedsBrowser, cliPreviewState, cliWorkFileName, cliWorkAnswerName, cliWorkArtifacts, cliWorkDownloadName, isCliPreviewImage } from './cliWorkDocuments'
 
 describe('local work previews', () => {
@@ -88,6 +89,14 @@ describe('local work previews', () => {
     expect(drawn).toMatchObject({ html: expect.stringContaining('<h1>Sales</h1>'), needsBrowser: false })
     expect(drawn?.html).not.toContain('Loading')
   })
+
+  it('keeps a drawn page whose pictures reach the size limit', () => {
+    const start = '<h1>Sales</h1><img src="data:image/png;base64,'
+    const rendered = start + 'A'.repeat(MAX_RENDERED_PAGE - start.length - 2) + '">'
+    expect(rendered).toHaveLength(MAX_RENDERED_PAGE)
+    const html = cleanedCliPage({ kind: 'html', name: 'a.html', content: '', rendered })?.html
+    expect(html?.length).toBeGreaterThan(MAX_RENDERED_PAGE)
+  }, 30_000)
 
   it('refuses a small page that grows too large when cleaned', () => {
     const content = '<p>' + Array.from({ length: 20 }, (_, i) => `<b title="${i}${'a'.repeat(4_000)}">`).join('') + '<p>x'.repeat(400)
