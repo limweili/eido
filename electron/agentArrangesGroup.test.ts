@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { agentEdits, agentRunsBatch, agentStampsMod, expectSavedAndKeptAfterRestart, restart, save, store, useLiveEido } from './fixtures/liveEido'
+import { agentAddsNote, agentEdits, agentRunsBatch, agentStampsMod, expectSavedAndKeptAfterRestart, restart, save, store, useLiveEido } from './fixtures/liveEido'
 import { createSeedMod } from '../src/mods'
 import type { GroupReconciliation } from '../src/graph/cardOrganization'
 import { planProfileAgentCommandBatch } from '../src/persistence/profileAgentCommandPlan'
@@ -304,6 +304,10 @@ async function withEarlierRules(rules: GroupReconciliation, edit: () => Promise<
 
 it('opens a Profile in which a Group that grew lost its Cards to a smaller Group', async () => {
   const large = await largeGroupBelow()
+  const bystander = addNote(-200, 1_000)
+  await save()
+  expect(card(bystander).groupId).toBe(large)
+  await agentEdits('group', 'remove', bystander, '--idea', 'first')
   const far = addNote(0, 12_000)
   await save()
 
@@ -311,16 +315,20 @@ it('opens a Profile in which a Group that grew lost its Cards to a smaller Group
 
   expect(card(far).groupId).toBe(ids.group)
   expect(card(ids.inside).groupId).toBe(large)
+  expect(card(bystander).groupId).toBeUndefined()
   await restart()
   expect(card(ids.inside).groupId).toBe(large)
   await expectSavedAndKeptAfterRestart()
 })
 
-it('opens a Profile in which a new Mod sorted every Card into its Group', async () => {
+it.each([
+  ['Mod', () => agentStampsMod('first', 20_000)],
+  ['note', () => agentAddsNote('first')],
+])('opens a Profile in which a new %s sorted every Card into its Group', async (_name, create) => {
   await agentEdits('group', 'remove', ids.inside, '--idea', 'first')
   expect(card(ids.inside).groupId).toBeUndefined()
 
-  await withEarlierRules('all', () => agentStampsMod('first', 20_000))
+  await withEarlierRules('all', create)
 
   expect(card(ids.inside).groupId).toBe(ids.group)
   await restart()
