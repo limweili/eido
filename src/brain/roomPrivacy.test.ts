@@ -118,6 +118,13 @@ describe('debateHeldBackCards', () => {
     expect(held({ unreadable: { reason: 'damaged', records: [] } })).toBeUndefined()
   })
 
+  it('names the answer of a damaged question that feeds this AI directly, where it would have been sent', () => {
+    const question = card('question', { kind: 'askAi', meta: { unreadable: { reason: 'damaged', records: [] } } })
+    expect(heldBack([pack, question, inPack('answer', { kind: 'result' })],
+      [...bothRead, feed('question', 'left'), feed('question', 'answer'), feed('answer', 'right')]))
+      .toEqual({ pack: ['answer'], question: ['answer'] })
+  })
+
   it('does not look at what feeds a Card this AI does not get, or a Result Card', () => {
     const crew = { ...left, id: 'wire:w-pack-ask', noteId: 'pack' }
     const third = { ...left, id: 'wire:w-third-ask', noteId: 'third' }
