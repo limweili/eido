@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { assertCliSetupRequest, cliModelList, createInstalledCliSetupBridge, type CliSetupResult } from './cliSetupBridgeContract'
+import { assertCliSetupRequest, cliModelList, CLI_SETUP_STOPPING_CHANNEL, createInstalledCliSetupBridge, type CliSetupResult } from './cliSetupBridgeContract'
 import { createInstalledCliSetupMainSession } from './installedCliSetupMainSession'
 import type { listCliModels, runCliSetup } from './cliSetupProcess'
 
@@ -57,6 +57,7 @@ describe('desktop AI setup', () => {
     run.mockResolvedValueOnce('signed-out').mockResolvedValueOnce('ready').mockResolvedValueOnce('ready')
     await expect(bridge.request('codex', 'login')).resolves.toBe('ready')
     expect(run.mock.calls.map(c => c[1])).toEqual(['status', 'install', 'status', 'status', 'login', 'status'])
+    expect(run.mock.calls.map(c => typeof c[3])).toEqual(['undefined', 'function', 'undefined', 'undefined', 'function', 'undefined'])
     expect(run.mock.calls.every(c => c[0] === 'codex')).toBe(true)
   })
 
@@ -113,6 +114,7 @@ describe('desktop AI setup', () => {
     await vi.waitFor(() => expect(answers.size).toBe(2))
     limits.get('codex')!()
     expect(stopping).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledExactlyOnceWith(CLI_SETUP_STOPPING_CHANNEL, 'codex')
     expect(other).not.toHaveBeenCalled()
     send.mockImplementation(() => { throw new Error('window closed') })
     expect(limits.get('antigravity')!).not.toThrow()
