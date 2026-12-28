@@ -348,6 +348,42 @@ export function withoutUnsettledGroupDigests(board: SavedBoard): SavedBoard {
   return { ...board, outputs: board.outputs.filter((output) => !withdrawn.has(output.resultCardId)) }
 }
 
+const INTERRUPTED_GROUP_DIGEST_MESSAGE = 'Compaction was interrupted before it finished.'
+
+/**
+ * A Group compression run that is still 'running' when a Board loads was cut
+ * short by the app closing, so no live controller will ever settle it. Mark it
+ * failed so the Group can be compacted again. Runs in `liveRunIds` are still
+ * running in this process and are left alone.
+ */
+export function settleInterruptedGroupDigestRuns(
+  board: SavedBoard,
+  liveRunIds: ReadonlySet<string> = new Set(),
+  settledAt = new Date().toISOString(),
+): SavedBoard {
+  const interrupted = board.runs.filter(
+    (run) => run.kind === 'groupDigest' && run.status === 'running' && !liveRunIds.has(run.id),
+  )
+  if (!interrupted.length) return board
+  const interruptedRunIds = new Set(interrupted.map((run) => run.id))
+  const producedVersionIds = new Set(
+    interrupted.flatMap((run) => (run.producedVersionId ? [run.producedVersionId] : [])),
+  )
+  const runs = board.runs.map((run) => interruptedRunIds.has(run.id)
+    ? { ...run, status: 'failed' as const, finishedAt: settledAt, errorMessage: INTERRUPTED_GROUP_DIGEST_MESSAGE }
+    : run)
+  const outputs = board.outputs.map((output) => {
+    if (!output.versions.some((version) => producedVersionIds.has(version.id))) return output
+    return {
+      ...output,
+      versions: output.versions.map((version) => producedVersionIds.has(version.id)
+        ? { ...version, provisional: true, provisionalReason: 'failed' as const }
+        : version),
+    }
+  })
+  return { ...board, runs, outputs }
+}
+
 function versionText(version: OutputVersion, chosen: boolean): string {
   const markers = [chosen ? 'chosen' : '', version.accepted ? 'kept' : ''].filter(Boolean).join(', ')
   const markerText = markers ? ` (${markers})` : ''
