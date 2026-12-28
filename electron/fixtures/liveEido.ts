@@ -39,6 +39,7 @@ let utility: ProfileUtilityHost
 let host: InstalledProfileHost
 let persistence: ReturnType<typeof createProfileRendererPersistence>
 let stopListening: () => void
+let editBeforeAgentUpdate: () => void = () => undefined
 const refusedSaves: string[] = []
 
 export const store = () => useGraph.getState()
@@ -102,6 +103,7 @@ async function startEido() {
     mainFrame,
     send(_channel: string, message: unknown) {
       const { token, phase, revision } = message as { token: string; phase: string; revision?: number }
+      if (phase === 'complete') editBeforeAgentUpdate()
       page.dispatchEvent(new CustomEvent(PROFILE_RENDERER_AGENT_BARRIER_REQUEST_EVENT, {
         detail: { token, phase, ...(revision === undefined ? {} : { revision }) },
       }))
@@ -182,6 +184,15 @@ async function eido(...argv: string[]) {
 export async function agentEdits(...argv: string[]) {
   const { revision } = await eido('status')
   await eido(...argv, '--expected-revision', String(revision), '--idempotency-key', randomUUID(), '--apply')
+}
+
+export async function agentEditsWhile(edit: () => void, ...argv: string[]) {
+  editBeforeAgentUpdate = edit
+  try {
+    await agentEdits(...argv)
+  } finally {
+    editBeforeAgentUpdate = () => undefined
+  }
 }
 
 export const agentAddsNote = (ideaId: string) => agentEdits(
