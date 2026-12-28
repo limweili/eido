@@ -147,4 +147,42 @@ describe('v2 Mods in Ask compilation', () => {
     expect(compiled.budget?.droppedCardIds).toEqual(['note'])
   })
 
+  describe('Mods on supporting Cards', () => {
+    const named = (id: string, title: string, extra: Partial<Card> = {}) => card(id, 'note', `${title} text`, { title, ...extra })
+    const tone = card('tone', 'mod', '', { modV2: createSeedMod('switch') })
+    const tunes = (id: string, to: string) => connection(id, 'tone', { to: { cardId: to }, role: 'modifies' })
+    const heading = (cards: Card[], connections: Connection[]) => (
+      /^### SWITCHES.*$/m.exec(gatherConnectedThought(board([card('ask', 'askAi', 'Go'), tone, ...cards], connections), 'ask').text)?.[0]
+    )
+
+    it('names every Card the Mod shapes, and nothing when it shapes the whole answer', () => {
+      const cards = [named('facts', 'Facts'), named('mood', 'Mood'), named('plan', 'Plan'), named('other', 'Not used')]
+      const feeds = ['facts', 'mood', 'plan'].map((id) => connection(`w-${id}`, id))
+      expect(heading(cards, [...feeds, tunes('t1', 'facts')])).toBe('### SWITCHES (only for how you use "Facts")')
+      expect(heading(cards, [...feeds, tunes('t1', 'facts'), tunes('t2', 'mood'), tunes('t3', 'plan'), tunes('t4', 'other')]))
+        .toBe('### SWITCHES (only for how you use "Facts", "Mood" and "Plan")')
+      expect(heading(cards, [...feeds, tunes('t1', 'facts'), tunes('t2', 'ask')])).toBe('### SWITCHES')
+    })
+
+    it('names the Card inside a Full Group, and the Group itself once it is compacted', () => {
+      const cards = [card('pack', 'group', '', { title: 'Research' }), named('facts', 'Facts', { groupId: 'pack' })]
+      const wires = (groupMode: 'full' | 'compress') => [connection('w', 'pack', { meta: { groupMode } }), tunes('t', 'facts')]
+      expect(heading(cards, wires('full'))).toBe('### SWITCHES (only for how you use "Facts")')
+      expect(heading(cards, wires('compress'))).toBe('### SWITCHES (only for how you use "Research")')
+    })
+  })
+
+  it('sends a fully Strong chain as Strong, but still trims it before a directly connected Card', () => {
+    const long = (word: string) => `${word} `.repeat(400).trim()
+    const saved = board(
+      [card('ask', 'askAi', 'Go'), card('near', 'note', long('near')), card('far', 'note', long('far')), card('last', 'note', long('last'))],
+      [connection('w1', 'near'), connection('w2', 'far', { to: { cardId: 'near' } }), connection('w3', 'last')],
+    )
+    const whole = gatherConnectedThought(saved, 'ask')
+    expect(whole.sections.buildOn.map((entry) => entry.cardId)).toEqual(['near', 'far', 'last'])
+    const full = gatherConnectedThought(saved, 'ask', { budgetTokens: 1_000_000, mode: 'never', summaries: new Map() })
+    expect(full.budget).toBeUndefined()
+    const tight = gatherConnectedThought(saved, 'ask', { budgetTokens: 1100, mode: 'never', summaries: new Map() })
+    expect(tight.budget?.droppedCardIds).toEqual(['far'])
+  })
 })

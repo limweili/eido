@@ -1,6 +1,6 @@
 import { COMPACTION_TARGET_CHARS, planContextBudget, type BudgetEntryInput } from '../graph/contextBudget'
 import { contractFor } from '../graph/contextContracts'
-import { CONNECTED_THOUGHT_POLICY, gatherContext, type ContextPolicy } from '../graph/contextQuery'
+import { CONNECTED_THOUGHT_POLICY, gatherContext, strongChainCardIds, type ContextPolicy } from '../graph/contextQuery'
 import { cardById, cardLabel, cardText, membersOf } from '../graph/graphHelpers'
 import type {
   AppliedMod,
@@ -25,6 +25,7 @@ import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from
 import { chosenDigestVersion, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
 import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
+import { modScope } from './modScope'
 
 export type CompiledInstruction = {
   text: string
@@ -305,6 +306,7 @@ function assembleConnectedThought(
   contextPolicy: ContextPolicy = CONNECTED_THOUGHT_POLICY,
 ): CompiledInstruction {
   const selection = gatherContext(board, askAiCardId, contextPolicy)
+  const strongChain = strongChainCardIds(board, selection)
   const askCard = cardById(board, askAiCardId)
 
   const directHelps: Gathered[] = []
@@ -321,10 +323,12 @@ function assembleConnectedThought(
       continue
     }
     const connection = board.connections.find((candidate) => candidate.id === entry.connectionId)
+    const strong = entry.relation === 'feeds-strong'
+      || (entry.relation === 'feeds-weak' && entry.hop > 1 && strongChain.has(entry.cardId))
     const gathered: Gathered = {
       card,
       strength:
-        entry.relation === 'feeds-strong' || (entry.relation === 'constrains' && connection?.strength === 'strong')
+        strong || (entry.relation === 'constrains' && connection?.strength === 'strong')
           ? 'strong'
           : 'weak',
       connectionId: entry.connectionId,
@@ -332,7 +336,7 @@ function assembleConnectedThought(
       relation:
         entry.relation === 'constrains'
           ? 'avoid'
-          : entry.relation === 'feeds-strong'
+          : strong
             ? 'direct'
             : 'light',
       hop: entry.hop,
@@ -342,16 +346,25 @@ function assembleConnectedThought(
     }
     if (entry.relation === 'constrains') {
       avoidConnections.push(gathered)
-    } else if (entry.relation === 'feeds-strong') {
+    } else if (strong) {
       directHelps.push(gathered)
     } else {
       lightHelps.push(gathered)
     }
   }
 
+  const scopeLabels = new Map<string, string>()
+  for (const { card, groupMode } of [...directHelps, ...lightHelps]) {
+    for (const member of groupMode ? membersOf(board, card.id) : []) {
+      if (!scopeLabels.has(member.id)) scopeLabels.set(member.id, contextLabel(board, groupMode === 'compress' ? card : member))
+    }
+    scopeLabels.set(card.id, contextLabel(board, card))
+  }
+  const wholeIds = new Set([askAiCardId])
   const modApplications = modCards.flatMap<ModApplication>((input) => {
     if (!isV2ModCard(input.card)) return []
-    const context = readModContext(input.card.modV2)
+    const scope = modScope(board, input.card, wholeIds, scopeLabels)
+    const context: ModContext = { ...readModContext(input.card.modV2), ...(input.hop > 1 && scope ? { scope } : {}) }
     return [{
       input,
       context,
@@ -428,7 +441,7 @@ function assembleConnectedThought(
     const allEntries = [...sections.buildOn, ...sections.influences, ...sections.alreadyExplored]
     const inputs: BudgetEntryInput[] = allEntries.map((entry) => ({
       cardId: entry.cardId,
-      strength: entry.strength ?? 'weak',
+      strength: (entry.hop ?? 1) > 1 ? 'weak' : entry.strength ?? 'weak',
       orderIndex: entry.orderIndex ?? 0,
       fullTokens: estimateTokens(renderCard(entry, 'strong')),
       compactTokens: estimateTokens(

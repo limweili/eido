@@ -337,7 +337,7 @@ function expectFullBoardContext(instruction: string, label: string) {
   expect(strong.indexOf('Launch facts'), label).toBeLessThan(strong.indexOf('UNTITLED'))
   expect(strong, label).toContain('GROUP-MEMBER: member text.')
   expect(light, label).toContain('<card title="Weak hunch" strength="light">\nWEAK: partners might slip.\n</card>')
-  expect(light, label).toContain('<card title="Facts source" strength="light">\nINDIRECT: upstream of facts.\n</card>')
+  expect(strong, label).toContain('<card title="Facts source" strength="strong">\nINDIRECT: upstream of facts.\n</card>')
   expect(cardsWith('avoid', instruction), label).toContain(AVOIDED)
   expect(instruction, label).not.toContain('UNCONNECTED')
 }

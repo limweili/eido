@@ -904,7 +904,7 @@ describe('graph grouping', () => {
     expect(sectionCount(words.strong)).toBe('3')
     await showPrompt(user)
     expect(rawText()!.match(/<card title="Twice wired" strength="strong">\nSaid twice\./g)).toHaveLength(2)
-    expect(rawText()!.match(/<card title="Child" strength="light">\nChild text\./g)).toHaveLength(1)
+    expect(rawText()!.match(/<card title="Child" strength="strong">\nChild text\./g)).toHaveLength(1)
   })
 
   it('renders a Group child with its chip, never walks through a Group parent, and keeps an orphan read-only', () => {

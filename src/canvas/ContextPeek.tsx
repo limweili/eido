@@ -31,6 +31,7 @@ import {
   answerPrompt,
   chatPrompt,
   debatePrivateCardIds, privateBriefText,
+  debateSpeakerMods,
   debateSpeakerSeat,
   debateTaintedGroupIds,
 } from '../brain/askV3Prompt'
@@ -47,8 +48,6 @@ import type {
 } from '../graph/types'
 import type { ModKind } from '../mods/model'
 import { ModKindIcon } from '../mods/ModKindIcon'
-import { isV2ModCard } from '../mods/card'
-import { readModContext } from '../mods/prompt'
 import { renderModBlockEntry } from '../brain/modBlock'
 import { writeTextToClipboard } from '../shared/clipboardText'
 import { chatHistoryLabel, contextFit, words } from '../shared/words'
@@ -854,9 +853,9 @@ function buildOverview(input: ProjectionInput): ContextOverview {
       seatBoard.connections,
       participant.id,
       usedKeys,
-    ).concat(mods.flatMap(mod => {
-      if (!isV2ModCard(mod)) return []
-      const context = readModContext(mod.modV2)
+    ).concat(debateSpeakerMods({ board: seatBoard, participants, participant }).flatMap((context, modIndex) => {
+      const mod = mods[modIndex]
+      if (!mod) return []
       const key = `private:${participant.id}:${mod.id}`
       return [{
         kind: 'private-note' as const, key: uniqueKey(usedKeys, key, key), cardId: mod.id, title: context.title,

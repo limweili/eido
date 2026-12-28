@@ -228,6 +228,15 @@ describe('Native room privacy', () => {
     expect(heard(right)).toEqual([unit, unit, unit, 0, 0])
   })
 
+  it('ties a Mod to the private supporting Card it sits on, not to the whole answer', () => {
+    const tone = (id: string) => ({ ...card(id, '', { kind: 'mod' as const, modV2: { ...createSeedMod('switch'), title: id } }) })
+    const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), tone('own-mod'), tone('detail-mod')], [
+      ...board.connections, feed('own-mod', 'left', { role: 'modifies' }), feed('detail-mod', 'upstream', { role: 'modifies' }),
+    ])
+    const { mods } = turn(tuned, [], seats, left).current
+    expect(mods?.match(/^### .*$/gm)).toEqual(['### own-mod', '### detail-mod (only for how you use "upstream")'])
+  })
+
   it('gives a Mod on an AI Card to that AI alone, and a Mod on a shared Note to everyone', () => {
     const tone = (id: string) => ({ ...card(id, '', { kind: 'mod' as const, modV2: { ...createSeedMod('switch'), title: id } }) })
     const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), tone('left-mod'), tone('upstream-mod'), tone('common-mod')], [

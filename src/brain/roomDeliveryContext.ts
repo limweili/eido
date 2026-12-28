@@ -1,7 +1,5 @@
 import { cardById, membersOf } from '../graph/graphHelpers'
 import type { Card, SavedBoard } from '../graph/types'
-import { isV2ModCard } from '../mods/card'
-import { readModContext } from '../mods/prompt'
 import { stableContentHash } from '../shared/stableHash'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import {
@@ -58,9 +56,8 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     track(note.id, compact
       ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, c.blocks])]
       : ['brief', brief])
-    for (const mod of mods) {
-      if (isV2ModCard(mod)) track(mod.id, ['mod', renderModBlockEntry(readModContext(mod.modV2))])
-    }
+    const contexts = debateSpeakerMods({ board, participants, participant: speaker })
+    mods.forEach((mod, index) => track(mod.id, ['mod', renderModBlockEntry(contexts[index]!)]))
   }
   for (const mod of compiled.preview.mods) track(mod.cardId, ['mod', mod.markdown])
   for (const entry of compiled.preview.context) {

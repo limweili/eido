@@ -32,6 +32,7 @@ import { isV2ModCard } from '../mods/card'
 import { readModContext, type ModContext } from '../mods/prompt'
 import { leftOutLine, withLeftOut } from './leftOut'
 import { renderModsBlock } from './modBlock'
+import { modScope } from './modScope'
 
 export {
   chatTranscript,
@@ -277,8 +278,18 @@ export function debateSpeakerBrief({ participant, participants, board, addressed
 }
 
 export function debateSpeakerMods({ participant, participants, board }: SpeakerBrief): ModContext[] {
-  return debateSpeakerSeat(participant, board, participants).mods
-    .flatMap((mod) => isV2ModCard(mod) ? [readModContext(mod.modV2)] : [])
+  const { note, privateNotes, mods } = debateSpeakerSeat(participant, board, participants)
+  if (!note || !mods.length) return []
+  const labels = new Map(board.cards
+    .filter((card) => card.groupId && privateNotes.some((source) => source.id === card.groupId))
+    .map((card) => [card.id, cardLabel(card)] as const))
+  for (const source of privateNotes) labels.set(source.id, cardLabel(source))
+  const wholeIds = new Set([note.id, ...board.cards.filter((card) => card.groupId === note.id).map((card) => card.id)])
+  return mods.flatMap((mod) => {
+    if (!isV2ModCard(mod)) return []
+    const scope = modScope(board, mod, wholeIds, labels)
+    return [{ ...readModContext(mod.modV2), ...(scope ? { scope } : {}) }]
+  })
 }
 
 export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
