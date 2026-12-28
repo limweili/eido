@@ -639,6 +639,23 @@ describe('Native room privacy', () => {
         }
       })
 
+      it('starts over when an AI loses a shared Result Card, even while it reads the chat of the Ask AI Card behind it', () => {
+        const chat = writeAskV3Meta(undefined, { standaloneParticipants: [], versions: [{ id: 'v', number: 1, messages: [
+          { id: 'q', role: 'user', text: 'Asked', createdAt }, { id: 'a', role: 'assistant', text: 'Chat reply', createdAt },
+          { id: 'q2', role: 'user', text: 'Asked more', createdAt }, { id: 'a2', role: 'assistant', text: 'Chat reply again', createdAt },
+        ] }] })
+        const base = answered(ask({ meta: chat }), [{ ...feed('asked', 'right'), id: 'w-asked-right' }])
+        const cut = { ...base, cards: base.cards.map(c => c.id === 'reply' ? { ...c, groupId: 'crew' } : c), connections: base.connections.filter(c => c.id !== 'w-reply') }
+        const open = { ...cut, connections: [...cut.connections, { ...feed('reply'), id: 'w-reply-ask' }] }
+        const first = turn(open, [], people, right)
+        expect(text(first.current)).toContain('Earlier answer')
+        expect(text(first.current)).toContain('Chat reply again')
+        const next = turn(cut, [answer(first.receipt, right)], people, right)
+        expect(text(next.current)).not.toContain('Earlier answer')
+        expect(text(next.current)).toContain('Chat reply again')
+        expect(next.reset).toBe(true)
+      })
+
       it('does not open its Result Card to the AI whose Group holds it once it is another AI\'s perspective', () => {
         const scenario = answered(ask({ groupId: 'crew' }), [{ ...feed('asked'), id: 'w-asked-ask' }])
         const seated = [...people, { ...primary, id: 'wire:w-asked-ask', noteId: 'asked' }]
