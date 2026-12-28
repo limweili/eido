@@ -31,6 +31,7 @@ function fakeChild(pid?: number): FakeChild {
   const child = new EventEmitter() as FakeChild
   Object.assign(child, {
     pid,
+    spawnfile: 'synthetic-tool.exe',
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     exitCode: null,

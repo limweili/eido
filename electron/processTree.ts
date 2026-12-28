@@ -1,4 +1,5 @@
 import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process'
+import path from 'node:path'
 import { Effect } from 'effect'
 
 const TASKKILL_LIMIT_MS = 5_000
@@ -6,7 +7,8 @@ const TASKKILL_ATTEMPTS = 2
 const EXIT_NOTICE_MS = 250
 const POWERSHELL_LIMIT_MS = 10_000
 const KILL_LIMIT_MS = 1_500
-const COMMAND_SHELL = /(?:^|[\\/])cmd(?:\.exe)?$/i
+const COMMAND_SHELL = 'cmd.exe'
+const PLAIN_PROGRAM_NAME = /^[\w .-]+$/
 
 type TaskkillOutcome = Readonly<{ stopped: boolean; finished: boolean; named: readonly number[] }>
 
@@ -32,10 +34,11 @@ const taskkill = (program: string, pid: number) => runWindowsProgram(program, ['
 
 const processIdsIn = (text: string | undefined): number[] => (text?.match(/\d+/g) ?? []).map(Number)
 
-export const stopToolsScript = (shell: number, owner: number): string => [
+export const stopToolsScript = (shell: number, owner: number, shellName: string): string => [
   "$ErrorActionPreference = 'Stop'",
+  `$shellNames = '${COMMAND_SHELL}', '${shellName}'`,
   `$shells = @(Get-CimInstance Win32_Process -Filter 'ProcessId = ${shell}' |
-    Where-Object { $_.Name -eq 'cmd.exe' -and $_.ParentProcessId -eq ${owner} })`,
+    Where-Object { $shellNames -contains $_.Name -and $_.ParentProcessId -eq ${owner} })`,
   "if ($shells.Count) { 'starter found' }",
   '$tools = @()',
   `while ($shells.Count) {
@@ -44,13 +47,13 @@ export const stopToolsScript = (shell: number, owner: number): string => [
         Where-Object { $_.Name -ne 'conhost.exe' -and $_.CreationDate -ge $parent.CreationDate }
     })
     $tools += $children
-    $shells = @($children | Where-Object { $_.Name -eq 'cmd.exe' })
+    $shells = @($children | Where-Object { $shellNames -contains $_.Name })
   }`,
   '$tools | ForEach-Object { $_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
 ].join('\n')
 
-const stopToolsStartedBy = (powershell: string, shell: number) => (
-  runWindowsProgram(powershell, ['-NoProfile', '-NonInteractive', '-Command', stopToolsScript(shell, process.pid)], POWERSHELL_LIMIT_MS).pipe(
+const stopToolsStartedBy = (powershell: string, shell: number, shellName: string) => (
+  runWindowsProgram(powershell, ['-NoProfile', '-NonInteractive', '-Command', stopToolsScript(shell, process.pid, shellName)], POWERSHELL_LIMIT_MS).pipe(
     Effect.map(({ error, stdout }) => ({ complete: !error && stdout.includes('starter found'), tools: processIdsIn(stdout) })),
   )
 )
@@ -73,12 +76,21 @@ export const stopWindowsTree = Effect.fnUntraced(function* (child: ChildProcess,
   return false
 })
 
+function commandShellName(program: string): string | undefined {
+  const name = path.win32.basename(program).toLowerCase()
+  if (name === 'cmd' || name === COMMAND_SHELL) return COMMAND_SHELL
+  return program === process.env.comspec ? name : undefined
+}
+
 export const stopWindowsToolOnly = Effect.fnUntraced(function* (child: ChildProcess, powershell: string | undefined) {
   const running = () => hasNotExited(child)
   if (!child.pid || !running()) return true
   let toolsGone = true
-  if (COMMAND_SHELL.test(child.spawnfile)) {
-    const { complete, tools } = powershell ? yield* stopToolsStartedBy(powershell, child.pid) : { complete: false, tools: [] }
+  const shellName = commandShellName(child.spawnfile)
+  if (shellName) {
+    const { complete, tools } = powershell && PLAIN_PROGRAM_NAME.test(shellName)
+      ? yield* stopToolsStartedBy(powershell, child.pid, shellName)
+      : { complete: false, tools: [] }
     const starterEnded = !running()
     toolsGone = (yield* waitUntilGone(() => tools.some(processExists), KILL_LIMIT_MS)) && (complete || starterEnded)
   }
