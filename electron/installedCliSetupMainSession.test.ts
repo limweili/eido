@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { assertCliSetupRequest, cliModelList, createInstalledCliSetupBridge, type CliSetupResult } from './cliSetupBridgeContract'
+import { assertCliSetupRequest, cliModelList, CLI_SETUP_STOPPING_CHANNEL, createInstalledCliSetupBridge, type CliSetupResult } from './cliSetupBridgeContract'
 import { createInstalledCliSetupMainSession } from './installedCliSetupMainSession'
 import type { listCliModels, runCliSetup } from './cliSetupProcess'
 
@@ -57,6 +57,7 @@ describe('desktop AI setup', () => {
     run.mockResolvedValueOnce('signed-out').mockResolvedValueOnce('ready').mockResolvedValueOnce('ready')
     await expect(bridge.request('codex', 'login')).resolves.toBe('ready')
     expect(run.mock.calls.map(c => c[1])).toEqual(['status', 'install', 'status', 'status', 'login', 'status'])
+    expect(run.mock.calls.map(c => typeof c[3])).toEqual(['undefined', 'function', 'undefined', 'undefined', 'function', 'undefined'])
     expect(run.mock.calls.every(c => c[0] === 'codex')).toBe(true)
   })
 
@@ -113,6 +114,7 @@ describe('desktop AI setup', () => {
     await vi.waitFor(() => expect(answers.size).toBe(2))
     limits.get('codex')!()
     expect(stopping).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledExactlyOnceWith(CLI_SETUP_STOPPING_CHANNEL, 'codex')
     expect(other).not.toHaveBeenCalled()
     send.mockImplementation(() => { throw new Error('window closed') })
     expect(limits.get('antigravity')!).not.toThrow()
@@ -137,6 +139,51 @@ describe('desktop AI setup', () => {
     await login.catch(() => undefined)
     receive('codex')
     expect(stopping).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['the first check', 2_000, 1],
+    ['a sign-in', 2_000, 2],
+    ['a sign-in', 60_000, 2],
+    ['the last check', 2_000, 3],
+    ['a model list', 2_000, 0],
+  ])('waits at quit until %s has stopped, for at most 3 seconds (%i)', async (_what, needs, slowCall) => {
+    vi.useFakeTimers()
+    try {
+      const { bridge, run, models, session } = fixture()
+      const stops = <T>(signal: AbortSignal, answer: T, after = needs) => new Promise<T>(resolve => {
+        signal.addEventListener('abort', () => setTimeout(resolve, after, answer), { once: true })
+      })
+      const answers = ['signed-out', 'ready', 'ready'] as const
+      run.mockImplementation((_provider, _action, signal) => {
+        const call = run.mock.calls.length
+        return call === slowCall ? stops(signal, answers[call - 1]!) : Promise.resolve(answers[call - 1]!)
+      })
+      models.mockImplementation((provider, signal) => stops(signal, [], provider === 'antigravity' ? 0 : needs)
+        .then(list => provider === 'antigravity' ? Promise.reject(new Error('stopped')) : list))
+      void bridge.models('antigravity')
+      void (slowCall ? bridge.request('codex', 'login') : bridge.models('codex'))
+      await vi.advanceTimersByTimeAsync(10)
+      expect(run).toHaveBeenCalledTimes(slowCall)
+      const closed = vi.fn()
+      void session.close().then(closed)
+      await vi.advanceTimersByTimeAsync(Math.min(needs, 3_000) - 100)
+      expect(closed).not.toHaveBeenCalled()
+      void session.close().then(closed)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(closed).toHaveBeenCalledTimes(2)
+      expect(run).toHaveBeenCalledTimes(slowCall)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not wait at quit for an open question or for tools that have ended', async () => {
+    const { bridge, run, confirmInstall, session } = fixture()
+    run.mockResolvedValue('missing')
+    confirmInstall.mockReturnValue(new Promise(() => undefined))
+    await bridge.request('antigravity', 'status')
+    void bridge.request('codex', 'install')
+    await vi.waitFor(() => expect(confirmInstall).toHaveBeenCalledOnce())
+    await session.close()
   })
 
   it.each(['status', 'login', 'install'] as const)('does not call a tool cancelled when its %s did not stop', async (stuck) => {

@@ -1,8 +1,11 @@
+import { Effect } from 'effect'
 import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import type { listCliModels, runCliSetup } from './cliSetupProcess'
 import { assertCliSetupRequest, CLI_SETUP_STOPPING_CHANNEL, type CliModel, type CliSetupAction, type CliSetupResult } from './cliSetupBridgeContract'
 import { isTrustedAppUrl, type RendererBridgeEvent, type RendererBridgeWebContents } from './security'
 import { hasProfileReviewPolicyMarker } from '../src/shared/profileReviewPolicy'
+
+const SHUTDOWN_LIMIT_MS = 3_000
 
 type Pending = {
   action: CliSetupAction
@@ -16,7 +19,7 @@ const answerAfterStop = (result: CliSetupResult, signal: AbortSignal): CliSetupR
 
 export type InstalledCliSetupMainSession = Readonly<{
   route(event: RendererBridgeEvent, args: readonly unknown[]): Promise<CliSetupResult | readonly CliModel[]>
-  close(): void
+  close(): Promise<void>
 }>
 
 export function createInstalledCliSetupMainSession({ target, run, models, confirmInstall }: {
@@ -27,26 +30,33 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
 }): InstalledCliSetupMainSession {
   const pending = new Map<LocalHarnessId, Pending>()
   const listing = new Map<LocalHarnessId, Promise<readonly CliModel[]>>()
+  const tools = new Set<Promise<unknown>>()
   const shutdown = new AbortController()
   let closed = false
+  let closing: Promise<void> | undefined
 
   function reportStopping(provider: LocalHarnessId) {
     try { target.send(CLI_SETUP_STOPPING_CHANNEL, provider) } catch { }
   }
 
+  function track<T>(tool: Promise<T>): Promise<T> {
+    tools.add(tool)
+    return tool
+  }
+
   async function perform(
     provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal,
   ): Promise<CliSetupResult> {
-    const before = await run(provider, 'status', signal)
+    const before = await track(run(provider, 'status', signal))
     if (signal.aborted || action === 'status' || before === 'ready') return answerAfterStop(before, signal)
     if (action === 'install') {
       if (before !== 'missing') return before
       if (!await confirmInstall(provider) || signal.aborted) return 'cancelled'
     } else if (before !== 'signed-out') return before
 
-    const result = await run(provider, action, signal, () => reportStopping(provider))
+    const result = await track(run(provider, action, signal, () => reportStopping(provider)))
     if (signal.aborted || (result !== 'installed' && result !== 'ready')) return answerAfterStop(result, signal)
-    const after = await run(provider, 'status', signal)
+    const after = await track(run(provider, 'status', signal))
     return result === 'installed' && after === 'missing' ? 'installed' : after
   }
 
@@ -59,7 +69,7 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
       if (operation === 'models') {
         const current = listing.get(provider)
         if (current) return current
-        const result = models(provider, shutdown.signal).catch(() => []).finally(() => listing.delete(provider))
+        const result = track(models(provider, shutdown.signal)).catch(() => []).finally(() => listing.delete(provider))
         listing.set(provider, result)
         return result
       }
@@ -81,6 +91,10 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
       closed = true
       shutdown.abort()
       for (const entry of pending.values()) entry.controller.abort()
+      closing ??= Effect.runPromise(Effect.promise(() => Promise.allSettled(tools)).pipe(
+        Effect.timeoutOption(SHUTDOWN_LIMIT_MS), Effect.asVoid,
+      ))
+      return closing
     },
   })
 }
