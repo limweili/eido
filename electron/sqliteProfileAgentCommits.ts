@@ -28,6 +28,7 @@ import {
 } from '../src/persistence/profileAgentEvent'
 import {
   enumerateProfileLogicalAssetIds,
+  isReservedForBoardRecord,
   validateProfileLogicalDocument,
   type ProfileLogicalDocument,
   type ProfileLogicalRecordSpec,
@@ -165,6 +166,7 @@ export function createAgentCommandCommit(
         )
         if (!validation.ok) return validation
         const request = validation.value
+        if (!hasStorableIdentities(request)) return profileServiceFailure('invalid', { currentRevision })
         if (request.expectedRevision !== current.head.revision) {
           return profileServiceFailure('conflict', { currentRevision })
         }
@@ -362,6 +364,16 @@ function planningAgentCommand<Planned>(plan: () => Planned): Planned {
     if (error instanceof AgentEvidenceTooLarge) throw error
     throw new AgentCommandRefused({ cause: error })
   }
+}
+
+function hasStorableIdentities(request: ProfileAgentCommandRequest): boolean {
+  const newTemplateIds = request.commands.flatMap((command) => (
+    command.name === 'mod-template.create' ? [command.payload.templateId] : []
+  ))
+  return newTemplateIds.every((id) => id.trim().length > 0 && !isReservedForBoardRecord(id))
+    && [request.idempotencyKey, ...newTemplateIds].every((id) => (
+      !id.includes('\0') && Buffer.from(id, 'utf8').toString('utf8') === id
+    ))
 }
 
 type AgentCommitAttempt = Readonly<{

@@ -3501,12 +3501,19 @@ function compatibilityRecordId(profileId: string): string {
   return `compatibility:${profileId}`
 }
 
+const BOARD_SETTINGS_PREFIX = 'board-settings:'
+const COMPACTION_SUMMARY_PREFIX = 'compaction-summary:'
+
+export function isReservedForBoardRecord(recordId: string): boolean {
+  return recordId.startsWith(BOARD_SETTINGS_PREFIX) || recordId.startsWith(COMPACTION_SUMMARY_PREFIX)
+}
+
 function boardSettingsRecordId(boardId: string): string {
-  return `board-settings:${boardId}`
+  return `${BOARD_SETTINGS_PREFIX}${boardId}`
 }
 
 function compactionSummaryRecordId(boardId: string, cardId: string): string {
-  return `compaction-summary:${boardId}:${cardId}`
+  return `${COMPACTION_SUMMARY_PREFIX}${boardId}:${cardId}`
 }
 
 function fail(message: string): never {
