@@ -85,6 +85,10 @@ class AgentEvidenceTooLarge extends Data.TaggedError('AgentEvidenceTooLarge')<{
   message: string
 }> {}
 
+class AgentCommandRefused extends Data.TaggedError('AgentCommandRefused')<{
+  cause: unknown
+}> {}
+
 export type SqliteProfileAgentCommandCommit = (
   request: ProfileAgentCommandRequest,
   transport: ProfileAgentInstalledTransport,
@@ -184,7 +188,7 @@ export function createAgentCommandCommit(
           client: trustedActor?.client ?? options.agentActor?.client ?? `eido-${transport}`,
           sessionId: trustedActor?.sessionId ?? options.agentActor?.sessionId ?? fallbackAgentSessionId,
         }
-        const planned = planProfileAgentCommandBatch(
+        const planned = planningAgentCommand(() => planProfileAgentCommandBatch(
           currentLogical,
           request,
           {
@@ -198,84 +202,89 @@ export function createAgentCommandCommit(
             ...(committedAt === undefined ? {} : { stampedAt: committedAt }),
           },
           agentCommandSurfaceVersion,
-        )
+        ))
         if (!planned.ok) return planned
         if (request.dryRun) {
           return {
             ok: true,
-            value: createAgentDryRunReceipt(planned.value, agentCommandSurfaceVersion),
+            value: planningAgentCommand(() => (
+              createAgentDryRunReceipt(planned.value, agentCommandSurfaceVersion)
+            )),
           }
         }
 
-        const nativePlan = attachAgentClaimedTransitionEvidence(
-          request,
-          planned.value,
-          {
-            installedSurfaceVersion: agentCommandSurfaceVersion,
-            profileId: current.head.profileId,
-            actorId: PROFILE_AGENT_INSTALLED_ACTOR_ID,
-            transport,
-            actor: agentActor,
+        const { revisionPlan, receipt, commandBindings, requestJson, changesJson } = planningAgentCommand(() => {
+          const nativePlan = attachAgentClaimedTransitionEvidence(
+            request,
+            planned.value,
+            {
+              installedSurfaceVersion: agentCommandSurfaceVersion,
+              profileId: current.head.profileId,
+              actorId: PROFILE_AGENT_INSTALLED_ACTOR_ID,
+              transport,
+              actor: agentActor,
+              clientTxnId,
+              commitId: commitId!,
+              committedAt: committedAt!,
+            },
+            logicalRecordDigest,
+          )
+          if (!nativePlan) {
+            throw new ProfileRevisionCorruptionError('Agent native transition claims are invalid')
+          }
+          const revisionPlan = materializeAgentRevisionPlan(
+            current,
+            nativePlan,
+            committedAt!,
+            commitId!,
             clientTxnId,
-            commitId: commitId!,
-            committedAt: committedAt!,
-          },
-          logicalRecordDigest,
-        )
-        if (!nativePlan) {
-          throw new ProfileRevisionCorruptionError('Agent native transition claims are invalid')
-        }
-        const revisionPlan = materializeAgentRevisionPlan(
-          current,
-          nativePlan,
-          committedAt!,
-          commitId!,
-          clientTxnId,
-          createIntentEventId,
-          createProfileAgentEventId,
-        )
-        const receipt = createAgentAppliedReceipt(
-          nativePlan,
-          revisionPlan,
-          commitId!,
-          agentCommandSurfaceVersion,
-        )
-        const commandBindings = auditAgentCommandRevision(
-          request,
-          receipt,
-          revisionPlan.recordChanges,
-          {
-            installedSurfaceVersion: agentCommandSurfaceVersion,
-            profileId: current.head.profileId,
-            clientTxnId,
-            committedAt: committedAt!,
+            createIntentEventId,
+            createProfileAgentEventId,
+          )
+          const receipt = createAgentAppliedReceipt(
+            nativePlan,
+            revisionPlan,
+            commitId!,
+            agentCommandSurfaceVersion,
+          )
+          const commandBindings = auditAgentCommandRevision(
+            request,
+            receipt,
+            revisionPlan.recordChanges,
+            {
+              installedSurfaceVersion: agentCommandSurfaceVersion,
+              profileId: current.head.profileId,
+              clientTxnId,
+              committedAt: committedAt!,
+              transport,
+              actor: agentActor,
+              baseDocument: currentLogical,
+            },
+            {
+              deriveId: deriveProfileAgentRecordId,
+              contentSha256: sha256Hex,
+              recordDigest: logicalRecordDigest,
+            },
+          )
+          if (!commandBindings) {
+            throw new Error('Agent result bindings do not close over the native plan')
+          }
+          const requestJson = agentRequestEvidenceJson(
+            request,
+            current.head.profileId,
             transport,
-            actor: agentActor,
-            baseDocument: currentLogical,
-          },
-          {
-            deriveId: deriveProfileAgentRecordId,
-            contentSha256: sha256Hex,
-            recordDigest: logicalRecordDigest,
-          },
-        )
-        if (!commandBindings) {
-          throw new Error('Agent result bindings do not close over the native plan')
-        }
-        const requestJson = agentRequestEvidenceJson(
-          request,
-          current.head.profileId,
-          transport,
-          clientTxnId,
-          agentActor,
-        )
-        const changesJson = canonicalProfileJson(revisionPlan.recordChanges)
-        if (Buffer.byteLength(changesJson, 'utf8')
-          > PROFILE_AGENT_COMMAND_RESULT_LIMITS.maxDurableChangeBytes) {
-          throw new AgentEvidenceTooLarge({
-            message: 'Agent durable change evidence exceeds its bound',
-          })
-        }
+            clientTxnId,
+            agentActor,
+          )
+          const changesJson = canonicalProfileJson(revisionPlan.recordChanges)
+          if (Buffer.byteLength(changesJson, 'utf8')
+            > PROFILE_AGENT_COMMAND_RESULT_LIMITS.maxDurableChangeBytes) {
+            throw new AgentEvidenceTooLarge({
+              message: 'Agent durable change evidence exceeds its bound',
+            })
+          }
+          return { revisionPlan, receipt, commandBindings, requestJson, changesJson }
+        })
         if (agentCommandSurfaceVersion === 5) {
           ensureAgentHistorySurfaceV5Schema(connection)
         } else if (agentCommandSurfaceVersion === 4) {
@@ -346,6 +355,15 @@ export function createAgentCommandCommit(
   }
 }
 
+function planningAgentCommand<Planned>(plan: () => Planned): Planned {
+  try {
+    return plan()
+  } catch (error) {
+    if (error instanceof AgentEvidenceTooLarge) throw error
+    throw new AgentCommandRefused({ cause: error })
+  }
+}
+
 type AgentCommitAttempt = Readonly<{
   result: ProfileServiceResult<ProfileAgentCommandBatchReceipt>
   needsDisk: boolean
@@ -365,6 +383,7 @@ function agentCommitFailure(
   if (error instanceof AggregateError) {
     return commitFailure(error, currentRevision, 'corrupt-or-recovery-required')
   }
+  if (error instanceof AgentCommandRefused) return commitFailure(error, currentRevision, 'invalid')
   return error instanceof AgentEvidenceTooLarge
     ? commitFailure(error, currentRevision, 'capability-denied')
     : commitFailure(error, currentRevision)
