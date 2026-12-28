@@ -1667,9 +1667,9 @@ function addsNothingToFile(location: string, verifiedLocation: string): boolean 
       const verified = Buffer.allocUnsafe(COMPARED_BLOCK_BYTES)
       for (let position = 0; ; position += COMPARED_BLOCK_BYTES) {
         reportProfileProgress()
-        const count = readSync(file, block, 0, COMPARED_BLOCK_BYTES, position)
+        const count = readUntilFull(file, block, COMPARED_BLOCK_BYTES, position)
         if (count === 0) return true
-        const verifiedCount = readSync(verifiedFile, verified, 0, count, position)
+        const verifiedCount = readUntilFull(verifiedFile, verified, count, position)
         const written = block.subarray(0, count)
         if (!written.equals(verified.subarray(0, verifiedCount))
           && !written.equals(NEVER_WRITTEN_BLOCK.subarray(0, count))) return false
@@ -1680,6 +1680,16 @@ function addsNothingToFile(location: string, verifiedLocation: string): boolean 
   } finally {
     closeSync(file)
   }
+}
+
+function readUntilFull(descriptor: number, bytes: Buffer, length: number, position: number): number {
+  let read = 0
+  while (read < length) {
+    const count = readSync(descriptor, bytes, read, length - read, position + read)
+    if (count === 0) break
+    read += count
+  }
+  return read
 }
 
 function fileDigest(location: string): Readonly<{ sha256: string; size: number }> {

@@ -31,6 +31,7 @@ const roots: string[] = []
 const owners: SqliteProfileOwnerCoordinator[] = []
 const lockedFolders = vi.hoisted(() => new Set<string>())
 const unreadableFolders = vi.hoisted(() => new Set<string>())
+const positionedReads = vi.hoisted(() => ({ longest: Infinity }))
 
 vi.mock('./windowsFsRetry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./windowsFsRetry')>()
@@ -51,12 +52,26 @@ vi.mock('node:fs', async (importOriginal) => {
       if (unreadableFolders.has(path.basename(String(target)))) throw new Error('synthetic unreadable folder')
       return actual.readdirSync(target, options)
     },
+    readSync: (
+      descriptor: number,
+      bytes: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null,
+    ) => actual.readSync(
+      descriptor,
+      bytes,
+      offset,
+      position === null ? length : Math.min(length, positionedReads.longest),
+      position,
+    ),
   }
 })
 
 afterEach(async () => {
   lockedFolders.clear()
   unreadableFolders.clear()
+  positionedReads.longest = Infinity
   await Promise.allSettled(owners.splice(0).map((owner) => owner.close()))
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -99,6 +114,33 @@ describe('startup copies left by an interrupted open', () => {
     open(databasePath)
 
     expect(startupCopies(databasePath)).toEqual([left])
+  })
+
+  it.each([
+    ['other bytes', Buffer.from('only here')],
+    ['an emptied page', Buffer.alloc(4_096)],
+  ])('stay when each read returns only a part of a block and the copy holds %s', async (_content, bytes) => {
+    const databasePath = await closedProfile()
+    const left = interruptOpen(databasePath)
+    const file = openSync(copyFile(databasePath, left), 'r+')
+    writeSync(file, bytes, 0, bytes.length, 8_192)
+    closeSync(file)
+    expect(readFileSync(copyFile(databasePath, left)).equals(readFileSync(databasePath))).toBe(false)
+    positionedReads.longest = 4_096
+
+    open(databasePath)
+
+    expect(startupCopies(databasePath)).toEqual([left])
+  })
+
+  it('are removed when each read returns only a part of a block', async () => {
+    const databasePath = await closedProfile()
+    interruptOpen(databasePath)
+    positionedReads.longest = 1_000
+
+    open(databasePath)
+
+    expect(startupCopies(databasePath)).toEqual([])
   })
 
   it('stay when they are longer than the Profile', async () => {
