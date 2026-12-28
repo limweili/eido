@@ -531,7 +531,7 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
             {(provider === 'openrouter' ? pinnedModels : modelChoices).map((model) => (
               <MenuItem key={model} disabled={profileReview} onClick={() => addStandalone(model)}>
                 <span className="ask-add-menu__icon" aria-hidden="true"><AiRoleIcon provider={provider} size={14} /></span>
-                <span className="ask-add-menu__label">{displayModelName(model)}</span>
+                <span className="ask-add-menu__label ask-add-menu__label--wrap">{displayModelName(model)}</span>
               </MenuItem>
             ))}
             <MenuItem className="ask-add-menu__browse" disabled={profileReview} onClick={() => {

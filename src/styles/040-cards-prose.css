@@ -2313,6 +2313,9 @@ mark.painted-highlight {
   flex: none;
   color: var(--e-ink-soft);
 }
+.ask-add-menu .e-menu__item:disabled .ask-add-menu__icon {
+  color: inherit;
+}
 .ask-add-menu__icon .lucide-paperclip {
   transform: translateY(-1px);
 }
@@ -2325,6 +2328,9 @@ mark.painted-highlight {
   background: var(--e-wash);
   font-weight: 600;
 }
+.ask-add-menu .ask-add-menu__browse:disabled {
+  background: transparent;
+}
 .ask-add-menu .ask-add-menu__browse:is(:hover:not(:disabled), :focus-visible) {
   background: color-mix(in srgb, var(--e-ink) 12%, transparent);
 }
@@ -2332,6 +2338,10 @@ mark.painted-highlight {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ask-add-menu__label--wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 :is(.card.askAi, .ask-thread-pane) .ask-composer-input {
