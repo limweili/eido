@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+
+import '@testing-library/jest-dom/vitest'
+import { ReactFlowProvider } from '@xyflow/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useGraph } from '../graph/store'
+import { words } from '../shared/words'
+import { OverlayProvider } from '../ui/overlays'
+import { Board } from './Board'
+
+const { admitNewContent, warnWhenNearlyFull } = useGraph.getState()
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
+  useGraph.setState({ hydrated: true, cards: [], connections: [], outputs: [], runs: [], profileRoomNotice: null })
+  openBoard()
+})
+
+function openBoard() {
+  render(
+    <OverlayProvider>
+      <ReactFlowProvider>
+        <Board theme="light" reducedMotion />
+      </ReactFlowProvider>
+    </OverlayProvider>,
+  )
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  useGraph.setState({ admitNewContent, warnWhenNearlyFull, cards: [], profileRoomNotice: null })
+})
+
+function refuseFiles() {
+  const refuse = vi.fn((bytes: number) => {
+    if (bytes === 0) return true
+    useGraph.setState((state) => ({ profileRoomNotice: { id: (state.profileRoomNotice?.id ?? 0) + 1, kind: 'full' } }))
+    return false
+  })
+  useGraph.setState({ admitNewContent: refuse })
+  return refuse
+}
+
+function pastePdf() {
+  const pdf = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'paper.pdf', { type: 'application/pdf' })
+  fireEvent.paste(document.body, {
+    clipboardData: {
+      items: [{ kind: 'file', type: pdf.type, getAsFile: () => pdf }],
+      files: [pdf],
+      getData: () => '',
+    },
+  })
+}
+
+it('says that the Boards are almost full as soon as they open', () => {
+  cleanup()
+  useGraph.setState({
+    warnWhenNearlyFull: () => useGraph.setState({ profileRoomNotice: { id: 1, kind: 'nearly-full' } }),
+  })
+  openBoard()
+  expect(screen.getByText(words.profileNearlyFull)).toBeInTheDocument()
+})
+
+it('adds a Card for a pasted PDF', async () => {
+  pastePdf()
+  await waitFor(() => expect(useGraph.getState().cards[0]?.assets).toHaveLength(1))
+})
+
+it('says that the Boards are full and leaves no empty Card', async () => {
+  const refuse = refuseFiles()
+  pastePdf()
+  expect(await screen.findByText(words.profileFull)).toBeInTheDocument()
+  expect(refuse).toHaveBeenCalledOnce()
+  expect(useGraph.getState().cards).toEqual([])
+})
+
+it('does not repeat an old notice when the Board opens again', async () => {
+  refuseFiles()
+  pastePdf()
+  expect(await screen.findByText(words.profileFull)).toBeInTheDocument()
+  cleanup()
+  openBoard()
+  expect(screen.queryByText(words.profileFull)).toBeNull()
+  pastePdf()
+  expect(await screen.findByText(words.profileFull)).toBeInTheDocument()
+})

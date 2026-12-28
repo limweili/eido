@@ -660,6 +660,14 @@ function decodeAssetDataUrl(asset: CardAsset): Buffer {
   return bytes
 }
 
+export function sqliteProfileBlobRoot(profileDatabasePath: string): string {
+  return `${canonicalizeSqliteProfileDatabasePath(profileDatabasePath)}.blobs`
+}
+
+export function sqliteProfileBlobPath(blobRoot: string, digest: string): string {
+  return path.join(blobRoot, 'sha256', digest.slice(0, 2), digest)
+}
+
 function finalBlobPath(hashRoot: string, digest: string): string {
   if (!isSha256(digest)) throw new SqliteProfileBlobCorruptionError('Profile blob digest is invalid')
   const prefixRoot = path.join(hashRoot, digest.slice(0, 2))

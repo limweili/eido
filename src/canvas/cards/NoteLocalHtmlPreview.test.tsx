@@ -125,6 +125,19 @@ describe('NoteLocalHtmlPreview inside a Note', () => {
     })
   })
 
+  it('does not say that a refreshed picture is ready when Eido has no room for it', async () => {
+    const { settleLocalHtmlPreview } = useGraph.getState()
+    useGraph.setState({ cards: [readyCard()], settleLocalHtmlPreview: () => false })
+    Object.defineProperty(window, 'eidoLinkPreviews', {
+      configurable: true,
+      value: { loadLocal: vi.fn(async () => ({ sourceId: 'source-1' })), openLocal: vi.fn(async () => true) },
+    })
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('File unavailable'))
+    useGraph.setState({ settleLocalHtmlPreview })
+  })
+
   it('removes only the local preview and its private screenshot asset', async () => {
     const card = readyCard()
     card.assets?.push({

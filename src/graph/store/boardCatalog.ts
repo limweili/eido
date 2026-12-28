@@ -26,6 +26,7 @@ import {
 import type { BackgroundWrites } from './backgroundWrites'
 import { settleBoardSnapshotForDuplicate } from './boardNormalization'
 import type { BoardSaving } from './boardSaving'
+import type { ProfileRoomChecks } from './profileRoom'
 import {
   isBoardDeletingForCatalogOp,
   enqueueStoreCatalogOp,
@@ -81,7 +82,9 @@ export function createBoardCatalogActions(
     applyVersionChunkBatchToLive,
     applyVersionChunkBatchToSaved,
     flushBufferedBackgroundChunksForIdea,
-  }: BoardSaving & FollowUpDestinations & ProfileAuthority & BackgroundWrites & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
+    boardRoomUsed,
+    admitNewContent,
+  }: BoardSaving & ProfileRoomChecks & FollowUpDestinations & ProfileAuthority & BackgroundWrites & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
 ): BoardCatalogActions {
   return {
     hydrate: async () => {
@@ -469,6 +472,7 @@ export function createBoardCatalogActions(
       if (profilePersistence) {
         const opSeq = ++shared.catalogAdmissionSeq
         if (isBoardDeletingForCatalogOp(id, opSeq)) return
+        if (!admitNewContent(boardRoomUsed(id))) return
         if (id === get().currentIdeaId) {
           shared.stopLiveFollowUpStreams(get().outputs.flatMap((output) => output.versions.map((v) => v.id)))
         }

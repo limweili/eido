@@ -60,6 +60,7 @@ import {
   createSqliteProfileRevisionStore,
   inspectSqliteProfileRevisionDatabase,
 } from './sqliteProfileRevisionStore'
+import { ProfileTooLarge } from './sqliteProfileRoom'
 import { attachAgentClaimedTransitionEvidence } from './sqliteProfileAgentCommandAudit'
 import * as sqliteProfileAgentCommandAudit from './sqliteProfileAgentCommandAudit'
 import {
@@ -5361,6 +5362,17 @@ WHERE record_id = 'board:idea-main'
       code: 'corrupt-or-recovery-required',
     })
     malformedStore.close()
+  })
+
+  it('does not keep a change that is too large for a later retry', async () => {
+    const store = createStore(disposableDatabasePath(), assetFreeSnapshot(), () => {
+      throw new ProfileTooLarge({ message: 'injected' })
+    })
+    expect(await store.applyCommandBatch(revisionEightBatch()))
+      .toMatchObject({ ok: false, code: 'idea-remap-too-large', currentRevision: 7 })
+    expect(store.retryableWork()).toEqual([])
+    expect(await store.status()).toMatchObject({ ok: true, value: { revision: 7, dirty: 'clean' } })
+    store.close()
   })
 
   it('rolls back an injected precommit failure and retains one live-owner retry', async () => {

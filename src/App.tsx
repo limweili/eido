@@ -247,15 +247,18 @@ export function ProfileStartupSurface({ state }: { state: ProfileStartupState })
   }
 
   const failed = state === 'failed'
+  const tooLarge = profileStartupErrorKind === 'too-large'
+  const failedTitle = tooLarge ? words.profileChangeTooLargeTitle : words.profileUnavailableTitle
+  const failedHint = tooLarge ? words.profileChangeTooLargeHint : words.profileUnavailableHint
   return (
     <main className="app">
       <div className="board-wrap">
         <section className="empty" role={failed ? 'alert' : 'status'} aria-live="polite">
           <h2 className="t-display">
-            {failed ? words.profileUnavailableTitle : words.profileLoadingTitle}
+            {failed ? failedTitle : words.profileLoadingTitle}
           </h2>
           <p className="t-hint">
-            {failed ? words.profileUnavailableHint : words.profileLoadingHint}
+            {failed ? failedHint : words.profileLoadingHint}
           </p>
         </section>
       </div>

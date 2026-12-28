@@ -545,7 +545,7 @@ function exactConfirmation(value: unknown): value is ProfileGuiRevisionConfirmat
 
 const PROFILE_GUI_CAPTURE_MAX_DEPTH = 64
 const PROFILE_GUI_CAPTURE_MAX_NODES = 10_000_000
-export const PROFILE_GUI_CAPTURE_MAX_BYTES = 128 * 1024 * 1024
+export const PROFILE_GUI_CAPTURE_MAX_BYTES = 384 * 1024 * 1024
 
 export class ProfileGuiJsonCaptureError extends Error {
   constructor(message: string) {
@@ -734,7 +734,7 @@ function appendProfileGuiCapturePath(path: string, key: string): string {
   return `${path}.${segment}`
 }
 
-function jsonStringUtf8Bytes(value: string): number {
+export function jsonStringUtf8Bytes(value: string): number {
   let bytes = 2
   if (value.length >= LONG_JSON_STRING_LENGTH && !JSON_ESCAPED_OR_NON_ASCII.test(value)) {
     return bytes + value.length

@@ -28,6 +28,7 @@ import {
   unavailableAssetHydrator,
   unavailableAssetProjector,
 } from './sqliteProfileRecords'
+import { measureProfileRoom } from './sqliteProfileRoom'
 import { readInteger, readString } from './sqliteProfileRowValues'
 import {
   CREATE_SCHEMA_SQL,
@@ -295,6 +296,7 @@ export function openSqliteProfileSession(options: SqliteProfileRevisionStoreOpti
         )
         seedProfile(connection, toRevisionDocument(projected), now())
       }
+      measureProfileRoom(connection, options.databasePath)
       bindSqliteProfileOwnershipCapability(
         options.ownershipCapability,
         connection,

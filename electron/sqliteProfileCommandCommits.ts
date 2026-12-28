@@ -21,6 +21,7 @@ import {
   ProfileHeadMoved,
   writePlanRecords,
 } from './sqliteProfileRecords'
+import { ProfileTooLarge } from './sqliteProfileRoom'
 import { parseJson, sha256Hex } from './sqliteProfileRowValues'
 import { randomId, type SqliteProfileSession } from './sqliteProfileSession'
 import { commitFailure } from './sqliteProfileStoreFailures'
@@ -92,7 +93,7 @@ export function createCommandCommits(session: SqliteProfileSession) {
       }
       return result
     } catch (error) {
-      pending.set(batch.idempotencyKey, batch)
+      if (!(error instanceof ProfileTooLarge)) pending.set(batch.idempotencyKey, batch)
       session.stopIfRollbackUncertain(error)
       return error instanceof ProfileLogicalProjectionError
         ? commitFailure(error, currentRevision, 'internal')

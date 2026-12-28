@@ -294,6 +294,7 @@ INSERT INTO profile_gui_idea_authorizations (
             revision: trustedCandidate.head.revision,
             activeIdeaId: trustedCandidate.head.activeIdeaId,
             updatedAt: evidence.request.committedAt,
+            mayUseSpareRoom: true,
           })) {
             throw new ProfileHeadMoved({
               message: 'SQLite GUI Profile revision compare-and-swap failed',

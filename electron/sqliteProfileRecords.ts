@@ -33,6 +33,7 @@ import {
   requireString,
   sha256Hex,
 } from './sqliteProfileRowValues'
+import { keepProfileOpenable } from './sqliteProfileRoom'
 import type { SqliteRow, SqliteRuntime } from './sqliteRuntime'
 
 class ProfileHeadMissing extends Data.TaggedError('ProfileHeadMissing')<{
@@ -451,7 +452,9 @@ export function moveProfileHead(runtime: SqliteRuntime, move: Readonly<{
   revision: number
   activeIdeaId: string
   updatedAt: string
+  mayUseSpareRoom?: boolean
 }>): boolean {
+  keepProfileOpenable(runtime, move)
   const result = runtime.prepare(`
 UPDATE profile_meta
 SET current_revision = ?, active_idea_id = ?, updated_at = ?

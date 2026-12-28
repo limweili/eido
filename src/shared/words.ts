@@ -106,6 +106,12 @@ export const words = {
   profileLoadingHint: 'Eido is checking everything before the canvas opens.',
   profileUnavailableTitle: "Eido couldn't open your Ideas.",
   profileUnavailableHint: 'Close Eido and try again.',
+  profileNearlyFull: 'Eido is almost full. To make room, delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
+  profileFull:
+    'Eido has no room for that, so nothing was added. To make room, delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
+  profileChangeTooLargeTitle: "Eido couldn't save your last change.",
+  profileChangeTooLargeHint:
+    'Eido has no room for it. Close Eido and open it again. Then delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
   profileRecoveryTitle: 'Your Ideas need repair.',
   profileRecoveryHint: 'Choose an earlier copy, or a backup file you saved, to reopen them.',
   profileRecoveryEmpty: 'No earlier copy is available on this computer.',

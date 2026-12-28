@@ -7,6 +7,7 @@ import {
 import type { FollowUpInput, FollowUpMessage, OutputVersion, ReasoningEffort, RunRecord, RunToolStep } from '../graph/types'
 import { newId } from '../shared/ids'
 import { isValidFollowUpInputs } from '../persistence/profileLogicalProjection'
+import { filesRoomUsed } from '../persistence/profileRoom'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
   aiAccessFailure,
@@ -430,6 +431,9 @@ export async function runFollowUp(
   const inputs = opts.inputs?.length ? structuredClone(opts.inputs) : undefined
   const messageText = followUpContent(trimmed, inputs)
   const newAssets = inputs?.flatMap(input => input.assets ?? []) ?? []
+  if (newAssets.length > 0 && !useGraph.getState().admitNewContent(2 * filesRoomUsed(newAssets))) {
+    return { ok: false, reason: 'failed', message: 'profileFull' }
+  }
   const replayAssets = () => [
     ...discussion.flatMap(message => message.inputs?.flatMap(input => input.assets ?? []) ?? []),
     ...newAssets,

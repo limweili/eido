@@ -26,6 +26,7 @@ import {
 import { enqueueStoreCatalogOp } from './catalogQueue'
 import type { FollowUpDestinations } from './followUps'
 import type { ProfileAuthority } from './profileAuthority'
+import type { ProfileRoomChecks } from './profileRoom'
 import {
   flushDeferredPackagedProfileState,
   cancelDeferredPackagedProfileCapture,
@@ -62,8 +63,16 @@ export function createBoardTransferActions(
     clearReconciledPackagedCatalogState,
     markProfileFailure,
     restorePackagedSaveStateAfterPicker,
-  }: FollowUpDestinations & ProfileAuthority & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
+    tellProfileRoom,
+  }: ProfileRoomChecks & FollowUpDestinations & ProfileAuthority & Pick<GraphCore, 'boardWithResolvedAiSettings' | 'replaceBoardWithSettings'>,
 ): BoardTransferActions {
+  const tellTooLarge = (error: unknown): boolean => {
+    if (!(error instanceof ProfileRendererPersistenceError) || error.failure?.code !== 'idea-remap-too-large') return false
+    restorePackagedSaveStateAfterPicker()
+    tellProfileRoom('full')
+    return true
+  }
+
   const replaceAllBoards = (
     restore: (persistence: ProfileRendererPersistence) => Promise<
       Readonly<{ cancelled: true }> | Readonly<{ hydration: ProfileRendererHydration }>
@@ -123,6 +132,7 @@ export function createBoardTransferActions(
                 }
                 return false
               }
+              if (tellTooLarge(error)) return false
               markProfileFailure(error)
               if (transferIpcStarted
                 && !(error instanceof ProfileRendererPersistenceError && error.beforeTransferIpc)) {
@@ -277,6 +287,10 @@ export function createBoardTransferActions(
                 }
                 return true
               } catch (error) {
+                if (tellTooLarge(error)) {
+                  shared.pendingNativeImportRequest = undefined
+                  return false
+                }
                 markProfileFailure(error)
                 if (transferIpcStarted
                   && !(error instanceof ProfileRendererPersistenceError && error.beforeTransferIpc)) {

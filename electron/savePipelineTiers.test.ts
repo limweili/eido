@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSeedMod } from '../src/mods'
 import { createCompleteProfileFixture } from '../src/persistence/fixtures/profileLogicalProjectionFixture'
 import { GUI_PROFILE_PROJECTION_VERSION } from '../src/persistence/profileGuiProjection'
@@ -22,6 +22,11 @@ import { createProfileUtilityHost } from './profileUtilityHost'
 import { createProfileUtilityRequest } from './profileUtilityProtocol'
 import { acquireSqliteProfileOwner } from './sqliteProfileOwnerCoordinator'
 import { openSqliteRuntime } from './sqliteRuntime'
+
+vi.mock('../src/persistence/profileGuiSaveScheduler', async (original) => ({
+  ...await original<typeof import('../src/persistence/profileGuiSaveScheduler')>(),
+  PROFILE_GUI_CAPTURE_MAX_BYTES: 128 * 1024 * 1024,
+}))
 
 const tempRoots: string[] = []
 

@@ -30,6 +30,15 @@ describe('installed Profile startup surfaces', () => {
     expect(screen.getByText(words.profileUnavailableHint)).toBeInTheDocument()
   })
 
+  it('says that the last change had no room when Eido is full', () => {
+    useGraph.setState({ profileStartupErrorKind: 'too-large' })
+    render(<ProfileStartupSurface state="failed" />)
+    useGraph.setState({ profileStartupErrorKind: null })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeTitle)
+    expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeHint)
+  })
+
   it('offers only verified recovery candidates and invokes the constrained restore action', async () => {
     const restoreProfileRecovery = vi.fn(async () => {})
     useGraph.setState({
