@@ -1,7 +1,7 @@
 import { forwardRef, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react'
 import { BookOpen, ChevronDown, Folder, FolderPlus, TriangleAlert, X } from 'lucide-react'
 import { Button, IconButton, Popover, Toggle, Tooltip } from '../ui/primitives'
-import type { FolderRefusal } from '../../electron/workspaceBridgeContract'
+import type { BoardFolders, FolderRefusal } from '../../electron/workspaceBridgeContract'
 import { subscribeWorkingFolders, workingInFolder } from '../brain/cliWork'
 import { changeBoardFolders, useBoardFolderControl } from './useBoardFolders'
 import './BoardFolders.css'
@@ -17,6 +17,15 @@ const REFUSALS: Record<FolderRefusal, string> = {
   'other-drive': 'A read-only folder can’t have the same path as an editable folder on another drive.',
   'hidden-share': 'Eido can’t tell if a network folder overlaps a read-only folder. Remove any missing folder first, or choose the folder by its path on this computer.',
   network: 'AI tools can’t read a network folder as read-only. Copy it to this computer first.',
+  protected: 'Choose a project folder, not your home folder, a whole drive or Eido’s own data.',
+  unchecked: 'Eido couldn’t compare this folder with your home folder and its own data, so nothing changed. If your home folder is on a network computer, check that it is on. Then try again.',
+}
+
+function folderStatus({ unchecked, silent, unavailable, readOnly }: BoardFolders['folders'][number]): string {
+  if (unchecked) return 'Not checked'
+  if (silent) return 'Not reachable'
+  if (unavailable) return 'Missing'
+  return readOnly ? 'Read only' : 'Can edit'
 }
 
 function folderAccess(editable: number, readOnly: number): string {
@@ -57,6 +66,7 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
   const busy = status === 'changing' || status === 'loading'
   const missing = folders.some(f => f.unavailable && !f.silent)
   const silent = folders.some(f => f.silent)
+  const unreachable = folders.some(f => f.silent && !f.unchecked)
   const failed = status === 'error'
   const editable = folders.filter(f => !f.readOnly).length
   const readOnly = folders.length - editable
@@ -65,7 +75,8 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
     void changeBoardFolders(ideaId, { kind: 'add', readOnly })
   }
   const hint = failed ? 'Couldn’t open that folder. Try again.' : !main
-    ? 'Let agents read or edit a folder on this computer' : missing ? 'A folder is unavailable' : silent ? 'A folder is not reachable right now' : main.name
+    ? 'Let agents read or edit a folder on this computer' : missing ? 'A folder is unavailable' : unreachable ? 'A folder is not reachable right now'
+    : silent ? 'Eido couldn’t check a folder' : main.name
   const Icon = failed || missing || silent ? TriangleAlert : !main ? FolderPlus : main.readOnly ? BookOpen : Folder
   const trigger = (
     <FolderTrigger size="compact" variant="ghost" hint={hint}
@@ -93,7 +104,7 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
               <span className="board-folders-name">{folder.name}</span>
             </Tooltip>
             {index === 0 && editable > 1 && !folder.unavailable && <span className="t-hint">Main</span>}
-            <span className="t-hint">{folder.silent ? 'Not reachable' : folder.unavailable ? 'Missing' : folder.readOnly ? 'Read only' : 'Can edit'}</span>
+            <span className="t-hint">{folderStatus(folder)}</span>
             <Toggle label={'Let agents edit ' + folder.name} checked={!folder.readOnly}
               disabled={busy || active > 0 || folder.unavailable}
               onCheckedChange={(canEdit) => {
@@ -119,7 +130,9 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
         {failed ? 'Couldn’t change folders. Try again.' : active ? 'Finish active work to change folders.'
           : state.refused ? REFUSALS[state.refused]
           : missing ? 'Reconnect the drive or choose the missing folder again.'
-          : silent ? 'Check that the computer or drive is on and connected, and that the folder is still shared.' : folderAccess(editable, readOnly)}
+          : unreachable ? 'Check that the computer or drive is on and connected, and that the folder is still shared.'
+          : silent ? 'Eido couldn’t compare a folder with your home folder and its own data, so agents can’t use it. If your home folder is on a network computer, check that it is on.'
+          : folderAccess(editable, readOnly)}
       </div>
     </div>
   </Popover>

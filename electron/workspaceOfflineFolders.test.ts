@@ -194,18 +194,22 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
       const long = createWorkspaceService({
         root: path.join(root, 'cache'), homeDirectory: path.join(root, 'home'), protectedDirectories: [`\\\\?\\${path.join(root, 'link')}`], chooseDirectory: async () => path.join(root, 'private'),
       })
-      await expect(long.addBoardFolder('local')).rejects.toThrow('outside Eido app data')
+      await expect(long.addBoardFolder('local')).resolves.toMatchObject({ refused: 'protected' })
     })
 
     it('refuses a network folder instead of guessing, also after a quick failure', async () => {
       const { instance, workspace } = await guarded()
       network.refusing = 'nas'
-      await expect(instance.resolveWorkspaceRoots(workspace('shared'), 'shared')).rejects.toThrow('did not answer')
+      await expect(instance.resolveWorkspaceRoots(workspace('shared'), 'shared')).rejects.toThrow('could not compare this folder')
+      await expect(instance.boardFolders('shared')).resolves.toMatchObject({ folders: [{ unavailable: true, silent: true, unchecked: true }] })
+      network.refusing = 'office'
+      const { folders } = await instance.boardFolders('shared')
+      expect(folders.map(({ silent, unchecked }) => [silent, unchecked])).toEqual([[true, undefined]])
       network.refusing = ''
       network.offline.add('nas')
       const run = instance.resolveWorkspaceRoots(workspace('shared'), 'shared').catch(error => String(error.message))
       await giveUpWaiting(1)
-      expect(await run).toBe('The network folder did not answer')
+      expect(await run).toContain('could not compare this folder')
     })
   })
 })

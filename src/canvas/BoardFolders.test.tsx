@@ -148,6 +148,15 @@ describe('Board folder access', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reconnect the drive'))
   })
 
+  it.each([['protected', 'not your home folder'], ['unchecked', 'so nothing changed']] as const)('says why a folder was refused as %s instead of only that it failed', async (refused, reason) => {
+    addBoardFolder.mockResolvedValueOnce({ ...empty, refused })
+    render(<BoardFolderButton />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Board folders' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add folder' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(reason))
+    expect(screen.getByRole('status')).not.toHaveTextContent('Couldn’t change folders')
+  })
+
   describe('with a folder that is not reachable', () => {
     const silent: BoardFolders = { ...first, folders: [{ ...first.folders[0]!, unavailable: true, silent: true }] }
     const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
@@ -185,6 +194,43 @@ describe('Board folder access', () => {
       expect(await screen.findByText('Can edit')).toBeVisible()
       await later(600_000)
       expect(boardFolders).toHaveBeenCalledTimes(7)
+    })
+
+    it('does not blame the folder when only the check against the home folder failed', async () => {
+      boardFolders.mockResolvedValue({ ...silent, folders: [{ ...silent.folders[0]!, unchecked: true }] })
+      render(<BoardFolderButton />)
+      const button = await screen.findByRole('button', { name: 'Board folders' })
+      await waitFor(() => expect(button).toHaveAccessibleDescription('Eido couldn’t check a folder'))
+      fireEvent.click(button)
+      expect(await screen.findByText('Not checked')).toBeVisible()
+      expect(screen.queryByText('Not reachable')).toBeNull()
+      expect(screen.getByRole('status')).toHaveTextContent('If your home folder is on a network computer')
+      boardFolders.mockResolvedValue(first)
+      await later(5_000)
+      expect(screen.getByText('Can edit')).toBeVisible()
+    })
+
+    it('starts no check while a folder change runs', async () => {
+      const button = await openMenu()
+      let choose!: (set: BoardFolders) => void
+      addBoardFolder.mockImplementationOnce(() => new Promise(resolve => { choose = resolve }))
+      fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
+      const before = boardFolders.mock.calls.length
+      fireEvent.click(button)
+      fireEvent.click(button)
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before)
+      await act(async () => choose({ ...silent, folders: [...silent.folders, ...second.folders] }))
+      expect(screen.getByRole('button', { name: 'Remove Workshop' })).toBeEnabled()
+    })
+
+    it('does not say that a change failed when only an automatic check failed', async () => {
+      await openMenu()
+      boardFolders.mockRejectedValueOnce(new Error('late'))
+      const before = boardFolders.mock.calls.length
+      await later(3_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 1)
+      expect(screen.getByRole('status')).toHaveTextContent('Check that the computer or drive')
     })
 
     it('stays usable when the menu opens during a load that then fails', async () => {

@@ -550,7 +550,7 @@ describe('native workspace binding and preview', () => {
         homeDirectory: home,
         protectedDirectories: [appData],
       })
-      await expect(instance.addBoardFolder('board-a')).rejects.toThrow('Choose a project folder outside Eido app data')
+      await expect(instance.addBoardFolder('board-a')).resolves.toMatchObject({ refused: 'protected' })
     }
   })
 
@@ -623,7 +623,7 @@ describe('native workspace binding and preview', () => {
         chooseDirectory: async () => selected, homeDirectory: home,
         protectedDirectories: [appDataAlias],
       })
-      await expect(instance.addBoardFolder('board-a')).rejects.toThrow('Choose a project folder outside Eido app data')
+      await expect(instance.addBoardFolder('board-a')).resolves.toMatchObject({ refused: 'protected' })
     }
   })
 
