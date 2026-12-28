@@ -9,7 +9,7 @@ export const AI_HARNESS_REQUEST_MAX_BYTES = 24 * 1024 * 1024
 export const AI_HARNESS_MAX_ASSETS = 32
 export const AI_HARNESS_ASSET_MAX_BYTES = 12 * 1024 * 1024
 
-const AI_HARNESS_ERRORS = ['unavailable', 'failed', 'canceled', 'incompatible-output', 'busy', 'needs-history', 'workspace-unavailable', 'repeating'] as const
+const AI_HARNESS_ERRORS = ['unavailable', 'failed', 'canceled', 'incompatible-output', 'busy', 'needs-history', 'workspace-unavailable', 'repeating', 'read-only-unsupported'] as const
 export type AiHarnessError = typeof AI_HARNESS_ERRORS[number]
 
 export type AiHarnessAsset = Readonly<{

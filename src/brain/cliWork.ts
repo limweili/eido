@@ -141,8 +141,10 @@ export async function captureCliWorkFiles(key: string, ideaId: string | null): P
   try {
     const current = await window.eidoWorkspaces?.boardFolders?.(ideaId)
     if (!current?.workspaceId || current.workspaceId !== work.workspaceId) return []
+    const editable = current.folders.filter(folder => !folder.readOnly)
+    const roots = editable.length ? editable : [{ id: BOARD_FILES_ID, unavailable: false }]
     return validCliWorkFileReferences(work.files.flatMap(file => {
-      const folder = current.folders[file.rootIndex]
+      const folder = roots[file.rootIndex]
       return folder && !folder.unavailable ? [{ folderId: folder.id, path: file.path }] : []
     }))
   } catch { return [] }

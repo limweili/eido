@@ -19,7 +19,7 @@ async function openDesktop(page: Page) {
     const prompts: unknown[] = []
     const emptyFolders = async () => ({ folders: [] })
     Object.assign(window, { checks, prompts, tools, eidoWorkspaces: {
-      boardFolders: emptyFolders, addBoardFolder: emptyFolders, removeBoardFolder: emptyFolders,
+      boardFolders: emptyFolders, addBoardFolder: emptyFolders, addReadOnlyBoardFolder: emptyFolders, removeBoardFolder: emptyFolders,
       describe: async () => null,
       skills: async () => [{ name: 'brief', description: 'Write a brief' }],
     }, eidoCliSetup: {
@@ -84,7 +84,7 @@ async function start(page: Page) {
 test('a first question needs no key and only the explicit Send shares it', async ({ page }) => {
   const { send, calls, dialog, ask, input } = await start(page)
   expect(await calls()).toEqual({ checks: [], prompts: [] })
-  await expect(page.getByRole('button', { name: 'Add folder', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Board folders', exact: true })).toBeVisible()
   await send.click()
   await expect(dialog.getByText('Work in your folders', { exact: true })).toBeVisible()
   await expect(dialog.getByText('Can’t open your folders', { exact: true })).toBeVisible()

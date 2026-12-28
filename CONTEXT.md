@@ -35,7 +35,7 @@
 - **Mod Template:** A reusable Mod saved in a Profile; each copy placed on a Board is independent.
 - **Web mode and Research mode:** Ask AI Card settings that enable web search or multi-step research runs.
 - **Tool Step:** A single tool action recorded during a Run, such as a web search or page read.
-- **Working folder:** A local folder attached to a Board that local AI tools can read and modify.
+- **Working folder:** A local folder attached to a Board that local AI tools can read and modify, or only read if it is attached as read-only.
 - **Native AI Session:** The persistent conversation kept by a local AI CLI tool for one question.
 - **Bring your own key (BYOK):** You pay your AI or search provider directly; keys stay on your computer outside exports.
 

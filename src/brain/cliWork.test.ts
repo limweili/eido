@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BOARD_FILES_ID } from '../../electron/workspaceBridgeContract'
 import { CLI_WORK_LIMITS, captureCliWorkFiles, previewCliWorkFile, validCliWorkFileReferences, cliWorkActivity, cliWorkActivityLabel, cliWorkStep, cliWorkDuration, cliWorkWritesFile, getCliWork, startCliWork, subscribeCliWork, workingInFolder } from './cliWork'
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -123,6 +124,18 @@ describe('durable file references', () => {
     expect(await captureCliWorkFiles('durable-files', 'board')).toEqual([{ folderId: primary, path: 'report.md' }, { folderId: extra, path: 'report.md' }])
     boardFolders.mockResolvedValue({ workspaceId: 'changed-set', folders: [{ id: primary }, { id: extra }] })
     expect(await captureCliWorkFiles('durable-files', 'board')).toEqual([])
+  })
+
+  it('never reports a file in a read-only folder as made, and files work without an editable folder under the Board', async () => {
+    const run = startCliWork('read-only-files', 'codex', 'set')
+    run.activity({ kind: 'edit', label: 'Editing a file', path: 'report.md' })
+    run.activity({ kind: 'edit', label: 'Editing a file', path: 'refused.md', rootIndex: 1 })
+    run.finish('done')
+    const boardFolders = vi.fn().mockResolvedValue({ workspaceId: 'set', folders: [{ id: primary }, { id: extra, readOnly: true }] })
+    vi.stubGlobal('window', { eidoWorkspaces: { boardFolders } })
+    expect(await captureCliWorkFiles('read-only-files', 'board')).toEqual([{ folderId: primary, path: 'report.md' }])
+    boardFolders.mockResolvedValue({ workspaceId: 'set', folders: [{ id: extra, readOnly: true }] })
+    expect(await captureCliWorkFiles('read-only-files', 'board')).toEqual([{ folderId: BOARD_FILES_ID, path: 'report.md' }])
   })
 
   it('uses stable folder identity after promotion and rejects removed or copied Board grants', async () => {

@@ -10,11 +10,12 @@ describe('installed workspace bridge', () => {
     const event = { sender: target, senderFrame: target.mainFrame }
     const service = {
       describe: vi.fn(async () => ({ id, name: 'Project' })),
-      resolveWorkspaceRoots: vi.fn(async () => ['/unused']),
+      resolveWorkspaceRoots: vi.fn(async () => ({ editable: ['/unused'], readOnly: [] })),
       boardFolders: vi.fn(async () => ({ workspaceId: id, folders: [{ id, name: 'Project' }] })),
       addBoardFolder: vi.fn(async () => ({ workspaceId: id, folders: [{ id, name: 'Project' }] })),
       forgetBoardFolders: vi.fn(async () => ({ folders: [] })),
       removeBoardFolder: vi.fn(async () => ({ folders: [] })),
+      setBoardFolderAccess: vi.fn(async () => ({ workspaceId: id, folders: [{ id, name: 'Project' }] })),
       preview: vi.fn(async () => ({ kind: 'text' as const, content: 'Preview', name: 'file.txt' })),
       boardFilesDirectory: vi.fn(async () => '/unused'),
       previewBoardFile: vi.fn(async () => ({ kind: 'text' as const, content: 'Private', name: 'report.txt' })),
@@ -42,8 +43,24 @@ describe('installed workspace bridge', () => {
     expect('choose' in bridge).toBe(false)
     await expect(bridge.boardFolders!('board-a')).resolves.toEqual({ workspaceId: id, folders: [{ id, name: 'Project' }] })
     await expect(bridge.addBoardFolder!('board-a')).resolves.toMatchObject({ workspaceId: id })
+    expect(service.addBoardFolder).toHaveBeenLastCalledWith('board-a')
+    await expect(bridge.addReadOnlyBoardFolder('board-a')).resolves.toMatchObject({ workspaceId: id })
+    expect(service.addBoardFolder).toHaveBeenLastCalledWith('board-a', true)
+    const folder = { id, name: 'Project', readOnly: true as const }
+    service.boardFolders.mockResolvedValueOnce({ workspaceId: id, folders: [folder], refused: 'overlap' } as never)
+    await expect(bridge.boardFolders('board-a')).resolves.toEqual({ workspaceId: id, folders: [folder], refused: 'overlap' })
+    service.boardFolders.mockResolvedValueOnce({ workspaceId: id, folders: [{ ...folder, readOnly: 'no' }] } as never)
+    await expect(bridge.boardFolders('board-a')).rejects.toThrow('denied')
+    service.boardFolders.mockResolvedValueOnce({ workspaceId: id, folders: [folder], refused: 'other' } as never)
+    await expect(bridge.boardFolders('board-a')).rejects.toThrow('denied')
+    service.describe.mockResolvedValueOnce(folder)
+    await expect(bridge.describe(id)).resolves.toEqual(folder)
+    service.describe.mockResolvedValueOnce({ ...folder, readOnly: 'no' } as never)
+    await expect(bridge.describe(id)).rejects.toThrow('denied')
     await expect(bridge.removeBoardFolder!('board-a', id)).resolves.toEqual({ folders: [] })
     expect(service.removeBoardFolder).toHaveBeenCalledWith('board-a', id)
+    await expect(bridge.setBoardFolderAccess('board-a', id, true)).resolves.toMatchObject({ workspaceId: id })
+    expect(service.setBoardFolderAccess).toHaveBeenCalledWith('board-a', id, true)
     await expect(bridge.forgetBoardFolders('board-a')).resolves.toEqual({ folders: [] })
     expect(service.forgetBoardFolders).toHaveBeenCalledWith('board-a')
   })
@@ -66,6 +83,11 @@ describe('installed workspace bridge', () => {
       { version: 1, operation: 'skills', provider: 'unknown' },
       { version: 1, operation: 'addBoardFolder', ideaId: 'board-a', path: '/injected' },
       { version: 1, operation: 'removeBoardFolder', ideaId: 'board-a', folderId: '/injected' },
+      { version: 1, operation: 'addReadOnlyBoardFolder', ideaId: 'board-a', readOnly: false },
+      { version: 1, operation: 'setBoardFolderAccess', ideaId: 'board-a', folderId: id },
+      { version: 1, operation: 'setBoardFolderAccess', ideaId: 'board-a', folderId: id, readOnly: 'no' },
+      { version: 1, operation: 'setBoardFolderAccess', ideaId: 'board-a', folderId: '/injected', readOnly: true },
+      { version: 1, operation: 'setBoardFolderAccess', ideaId: 'board-a', folderId: id, readOnly: false, confirmed: true },
       { version: 1, operation: 'boardFolders', ideaId: '' },
       { version: 1, operation: 'preview', id, path: 'file.txt' },
       { version: 1, operation: 'previewBoardFile', path: 'report.txt' },

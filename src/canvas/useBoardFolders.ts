@@ -12,7 +12,8 @@ type Snapshot = BoardFolders & {
 }
 const useFolders = create<Snapshot>(() => ({ ...empty, ideaId: null, status: 'ready' }))
 
-type Operation = { kind: 'load' } | { kind: 'add' } | { kind: 'remove'; id: string }
+type Operation = { kind: 'load' } | { kind: 'add'; readOnly?: boolean } | { kind: 'remove'; id: string }
+  | { kind: 'access'; id: string; readOnly: boolean }
 let latest = 0
 export async function changeBoardFolders(ideaId: string, action: Operation) {
   const bridge = window.eidoWorkspaces
@@ -24,10 +25,19 @@ export async function changeBoardFolders(ideaId: string, action: Operation) {
   const before = previous.ideaId === ideaId ? previous : empty
   useFolders.setState({ ...before, ideaId, status: action.kind === 'load' ? 'loading' : 'changing' }, true)
   try {
-    const next = action.kind === 'add' ? await duringFileOperation(() => bridge.addBoardFolder(ideaId))
+    const next = action.kind === 'add' ? await duringFileOperation(() => action.readOnly
+      ? bridge.addReadOnlyBoardFolder(ideaId) : bridge.addBoardFolder(ideaId))
+      : action.kind === 'access' ? await duringFileOperation(() => bridge.setBoardFolderAccess(ideaId, action.id, action.readOnly))
       : action.kind === 'remove' ? await bridge.removeBoardFolder(ideaId, action.id)
         : await bridge.boardFolders(ideaId)
-    if (request === latest) useFolders.setState({ ...next, ideaId, status: 'ready' }, true)
+    if (request !== latest) {
+      if (action.kind !== 'load') await changeBoardFolders(ideaId, { kind: 'load' })
+      return
+    }
+    const missing = next.folders.some(folder => folder.unavailable)
+    useFolders.setState({
+      ...next, ...(action.kind === 'load' && before.refused && !missing ? { refused: before.refused } : {}), ideaId, status: 'ready',
+    }, true)
   } catch {
     if (request === latest) useFolders.setState({ ...before, ideaId, status: 'error' }, true)
   }

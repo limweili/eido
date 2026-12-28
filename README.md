@@ -18,7 +18,7 @@ The Windows installer is not signed with a Windows code-signing certificate yet,
 - **Boards and Cards:** A **Board** is a canvas workspace. Each item on a Board is a **Card**, such as a note, image, title, group, Mod, or AI question and answer.
 - **Connections control AI context:** When you ask an AI a question, Eido follows **Strong** Connections back through linked Cards to build context and skips anything marked with an **Avoid** Connection. Follow-up messages in the same thread also send Cards that changed since the previous turn.
 - **Optional AI providers:** AI is optional. Connect Claude Code, Codex, or Antigravity installed on your computer using your own login, or add an OpenRouter API key in **Settings**. Add a Linkup API key for web search. You pay each provider directly.
-- **Working folders:** Attach local folders to a Board so local AI tools can read and edit files inside them. All local AI tools on that Board share its attached folders, so attach only folders you trust.
+- **Working folders:** Attach local folders to a Board so local AI tools can read and edit files inside them, or add them as read-only so the tools can read but not change them. On Windows, a read-only folder cannot be a network folder, and Codex needs version 0.162.0 or later and Windows 11 24H2 or later with the latest updates to use one. All local AI tools on that Board share its attached folders, so attach only folders you trust.
 
 ## Privacy and network access
 

@@ -12,6 +12,7 @@ import {
   type AiHarnessCancelRequest,
 } from './aiHarnessBridgeContract'
 import { createInstalledAiHarnessMainSession } from './aiHarnessMainSession'
+import type { WorkspaceRoots } from './workspaceBridgeContract'
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -44,8 +45,8 @@ function fakeChild(): FakeChild {
   return emitter as FakeChild
 }
 
-async function resolveSyntheticWorkspaceRoots(): Promise<string[]> {
-  return [process.platform === 'win32' ? 'C:\\synthetic-workspace' : '/synthetic-workspace']
+async function resolveSyntheticWorkspaceRoots() {
+  return { editable: [process.platform === 'win32' ? 'C:\\synthetic-workspace' : '/synthetic-workspace'], readOnly: [] }
 }
 
 function trustedRenderer() {
@@ -203,7 +204,7 @@ describe('installed AI harness main session', () => {
     const { event, target } = trustedRenderer()
     const directory = path.resolve('/synthetic-board-files')
     const boardFilesDirectory = vi.fn(async () => directory)
-    const session = createInstalledAiHarnessMainSession({ target, spawnProcess: spawnProcess as never, resolveWorkspaceRoots: async () => [], boardFilesDirectory })
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess: spawnProcess as never, resolveWorkspaceRoots: async () => ({ editable: [], readOnly: [] }), boardFilesDirectory })
     try {
       const request = { ...createAiHarnessRunRequest(harness, 'tool', 'default', 'medium', 'Prompt', []), ideaId: 'synthetic-board' }
       await expect(session.route(event, [request])).resolves.toEqual({ ok: true, text: 'done' })
@@ -891,7 +892,7 @@ describe('installed AI harness main session', () => {
 
   it('launches a Board turn only after confirming its expected folderless state', async () => {
     const child = fakeChild()
-    const resolveWorkspaceRoots = vi.fn(async () => [])
+    const resolveWorkspaceRoots = vi.fn(async () => ({ editable: [], readOnly: [] }))
     const spawnProcess = vi.fn(() => {
       expect(resolveWorkspaceRoots).toHaveBeenCalledWith(undefined, 'folderless-board')
       complete(child, { type: 'result', subtype: 'success', result: 'done' })
@@ -918,7 +919,7 @@ describe('installed AI harness main session', () => {
       return child
     })
     const { event, target } = trustedRenderer()
-    const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async () => ['/primary', '/private/second folder'] })
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async () => ({ editable: ['/primary', '/private/second folder'], readOnly: [] }) })
     try {
       const request = { ...createAiHarnessRunRequest(harness, 'tool', 'default', 'medium', 'Prompt', []), workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481', ideaId: 'synthetic-board' }
       await expect(session.route(event, [request])).resolves.toEqual({ ok: true, text: 'done' })
@@ -927,6 +928,117 @@ describe('installed AI harness main session', () => {
       expect(activities[0].activity).toEqual({ kind: 'edit', label: 'Editing a file', path: 'report.md', rootIndex: 1, step: 1 })
       expect(JSON.stringify(activities)).not.toContain('/private')
     } finally { await session.close() }
+  })
+
+  describe.each([
+    ['darwin', '/Projects/Main folder', '/Library/Notes [v1]', '//Library/Notes \\[v1\\]/**', '/Eido/board-files'],
+    ['win32', 'C:\\Projects\\Main folder', 'D:\\Library\\Notes [v1]', '//d/Library/Notes \\[v1\\]/**', 'C:\\Eido\\board-files'],
+  ] as const)('read-only folders on %s', (platformName, editable, reference, pattern, boardFiles) => {
+    async function launch(harness: 'claude-code' | 'codex' | 'antigravity', roots: WorkspaceRoots, attachments?: string) {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const child = fakeChild()
+      let input = ''
+      let launched: { args: string[]; cwd: string } | undefined
+      child.stdin.on('data', (chunk) => {
+        input += String(chunk)
+        for (const [id, result] of [[1, { userAgent: 'eido/0.178.0 (Windows)' }], [2, { thread: { id: 's' } }]] as const) {
+          if (harness === 'codex' && String(chunk).includes(`"id":${id},`)) child.stdout.write(JSON.stringify({ id, result }) + '\n')
+        }
+        if (String(chunk).includes('"id":3,')) child.emit('close', 1)
+      })
+      const spawnProcess = vi.fn((_command: string, args: string[], options: { cwd: string }) => {
+        launched = { args, cwd: options.cwd }
+        if (harness === 'claude-code') complete(child, { type: 'result', subtype: 'success', result: 'done' })
+        if (harness === 'antigravity') complete(child, { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
+        return child
+      })
+      const { event, target } = trustedRenderer()
+      const session = createInstalledAiHarnessMainSession({ target, spawnProcess: spawnProcess as never,
+        resolveWorkspaceRoots: async () => roots, boardFilesDirectory: async () => boardFiles,
+        ...(attachments ? { prepareHarnessAssets: async () => ({ directory: attachments, allPaths: [`${attachments}/a.pdf`], imagePaths: [] }) } : {}) })
+      try {
+        Object.defineProperty(process, 'platform', { ...platform, value: platformName })
+        const result = await session.route(event, [{ ...createAiHarnessRunRequest(harness, 'tool', 'default', 'medium', 'Prompt', []), workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481', ideaId: 'synthetic-board' }])
+        const settings = launched!.args.indexOf('--settings')
+        const frames = harness === 'codex' ? input.trim().split('\n').map(line => JSON.parse(line)) : []
+        return { ...launched!, input, result, settings: settings < 0 ? undefined : JSON.parse(launched!.args[settings + 1]!),
+          thread: frames.find(frame => frame.id === 2)?.params, turn: frames.find(frame => frame.id === 3)?.params }
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+        await session.close()
+      }
+    }
+
+    it('lets Claude read the folder and blocks every edit, without adding it to the workspace', async () => {
+      const { args, cwd, settings, input } = await launch('claude-code', { editable: [editable], readOnly: [reference] })
+      expect(cwd).toBe(editable)
+      expect(args).not.toContain('--add-dir')
+      expect(settings.permissions.allow).toContain(`Read(${pattern})`)
+      expect(settings.permissions.deny).toContain(`Edit(${pattern})`)
+      expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true)
+      if (platformName === 'win32') expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash', 'PowerShell']))
+      else expect(settings.sandbox.filesystem.denyWrite).toEqual([reference])
+      expect(input).toContain('READ-ONLY FOLDERS')
+      expect(input).toContain(reference)
+    })
+
+    it('lets Antigravity read the folder and blocks every edit, without adding it to the workspace', async () => {
+      const { args, cwd, settings } = await launch('antigravity', { editable: [editable], readOnly: [reference] })
+      expect(cwd).toBe(editable)
+      expect(args).not.toContain('--add-dir')
+      expect(settings.permissions.allow).toContain(`read_file(${reference})`)
+      expect(settings.permissions.deny).toEqual([`write_file(${reference})`])
+    })
+
+    it('keeps the folder out of the places Codex can write, in a sandbox that also stops deletes on Windows', async () => {
+      const { args, turn } = await launch('codex', { editable: [editable], readOnly: [reference] })
+      expect(turn.sandboxPolicy.writableRoots).toEqual([editable])
+      expect(JSON.stringify(turn.input)).toContain('READ-ONLY FOLDERS')
+      expect(args.slice(0, 2)).toEqual(platformName === 'win32' ? ['-c', 'windows.sandbox=mxc'] : ['app-server', '--listen'])
+      const plain = await launch('codex', { editable: [editable], readOnly: [] })
+      expect(plain.args[0]).toBe('app-server')
+      expect(JSON.stringify(plain.turn.input)).not.toContain('READ-ONLY FOLDERS')
+    })
+
+    it('protects every read-only folder, also when a file is attached', async () => {
+      const [second, secondPattern, stage] = platformName === 'win32'
+        ? ['E:\\Archive', '//e/Archive/**', 'C:\\stage'] : ['/Archive', '//Archive/**', '/stage']
+      const roots = { editable: [editable], readOnly: [reference, second] }
+      const claude = await launch('claude-code', roots, stage)
+      expect(claude.settings.permissions.allow).toEqual(expect.arrayContaining([`Read(${pattern})`, `Read(${secondPattern})`]))
+      expect(claude.settings.permissions.deny).toEqual(expect.arrayContaining([`Edit(${pattern})`, `Edit(${secondPattern})`]))
+      if (platformName === 'darwin') expect(claude.settings.sandbox.filesystem.denyWrite).toEqual([stage, reference, second])
+      const antigravity = await launch('antigravity', roots, stage)
+      expect(antigravity.settings.permissions.allow).toEqual(['read_url(*)', `read_file(${stage})`, `read_file(${reference})`, `read_file(${second})`])
+      expect(antigravity.settings.permissions.deny).toEqual([`write_file(${reference})`, `write_file(${second})`])
+      const codex = await launch('codex', roots, stage)
+      expect(codex.turn.sandboxPolicy.writableRoots).toEqual([editable])
+    })
+
+    it('names the Windows requirement only when Codex fails before it answers with a read-only folder', async () => {
+      const blocked = await launch('codex', { editable: [editable], readOnly: [reference] })
+      expect(blocked.result).toEqual({ ok: false, error: platformName === 'win32' ? 'read-only-unsupported' : 'failed' })
+      const plain = await launch('codex', { editable: [editable], readOnly: [] })
+      expect(plain.result).toEqual({ ok: false, error: 'failed' })
+    })
+
+    it('refuses a read-only folder that has no full path', async () => {
+      await expect(launch('codex', { editable: [editable], readOnly: ['relative'] })).rejects.toThrow()
+    })
+
+    it('works in the private Board folder, without commands, when every folder is read-only', async () => {
+      const roots = { editable: [], readOnly: [reference] }
+      const claude = await launch('claude-code', roots)
+      expect(claude.cwd).toBe(boardFiles)
+      expect(claude.settings.permissions.deny).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Monitor', `Edit(${pattern})`]))
+      const antigravity = await launch('antigravity', roots)
+      expect(antigravity.cwd).toBe(boardFiles)
+      expect(antigravity.settings.permissions.deny).toEqual([`write_file(${reference})`, 'command(*)'])
+      const codex = await launch('codex', roots)
+      expect(codex.cwd).toBe(boardFiles)
+      expect(codex.turn.sandboxPolicy.writableRoots).toEqual([boardFiles])
+      expect(codex.thread.config).toEqual({ project_doc_max_bytes: 0 })
+    })
   })
 
   it.each([
@@ -949,7 +1061,7 @@ describe('installed AI harness main session', () => {
           return child
         })
         const { event, target } = trustedRenderer()
-        const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async () => roots })
+        const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async () => ({ editable: roots, readOnly: [] }) })
         try {
           const request = { ...createAiHarnessRunRequest(harness, 'tool', 'default', 'medium', 'Prompt', []), workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481', ideaId: 'synthetic-board' }
           await expect(session.route(event, [request])).resolves.toEqual({ ok: true, text: 'done' })
@@ -981,7 +1093,7 @@ describe('installed AI harness main session', () => {
   it.each([{ roots: [] }, { roots: ['/absolute', 'relative'] }])('fails before launch for invalid native roots $roots', async ({ roots }) => {
     const spawnProcess = vi.fn()
     const { event, target } = trustedRenderer()
-    const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async () => roots })
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots: async () => ({ editable: roots, readOnly: [] }) })
     try {
       const request = { ...createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', []), workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481', ideaId: 'synthetic-board' }
       await expect(session.route(event, [request])).resolves.toEqual({ ok: false, error: 'workspace-unavailable' })
@@ -1013,7 +1125,7 @@ describe('installed AI harness main session', () => {
     const spawnProcess = vi.fn()
     const { event, target } = trustedRenderer()
     let release: () => void = () => undefined
-    const roots = new Promise<string[]>((resolve) => { release = () => resolve([path.resolve('synthetic-workspace')]) })
+    const roots = new Promise<WorkspaceRoots>((resolve) => { release = () => resolve({ editable: [path.resolve('synthetic-workspace')], readOnly: [] }) })
     const resolveWorkspaceRoots = vi.fn(() => roots)
     const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots })
     try {
@@ -1044,7 +1156,7 @@ describe('installed AI harness main session', () => {
       return child
     })
     const { event, target } = trustedRenderer()
-    const resolveWorkspaceRoots = vi.fn(async () => ['/selected-repository'])
+    const resolveWorkspaceRoots = vi.fn(async () => ({ editable: ['/selected-repository'], readOnly: [] }))
     const session = createInstalledAiHarnessMainSession({ target, spawnProcess, resolveWorkspaceRoots })
     const request = { ...createAiHarnessRunRequest(harness, 'tool', 'default', 'medium', 'Connected board context', []), workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481', ideaId: 'synthetic-board', skill: { name: 'native-review', args: 'private arguments' } }
     await expect(session.route(event, [request])).resolves.toEqual({ ok: true, text: 'done' })
@@ -1117,7 +1229,7 @@ describe('installed AI harness main session', () => {
     if (process.platform === 'win32') await writeFile(shim, `@echo off\r\n"${process.execPath}" "%~dp0synthetic harness.cjs" %*\r\n`)
     else await chmod(program, 0o700)
     const { event, target } = trustedRenderer()
-    const session = createInstalledAiHarnessMainSession({ target, resolveWorkspaceRoots: async () => roots })
+    const session = createInstalledAiHarnessMainSession({ target, resolveWorkspaceRoots: async () => ({ editable: roots, readOnly: [] }) })
     try {
       const request = { ...createAiHarnessRunRequest(harness, shim, 'default', 'medium', 'Prompt', []), workspaceId: '46f1b189-6fd8-4da2-bc29-f27767517481', ideaId: 'synthetic-board' }
       const result = await session.route(event, [request])
@@ -1274,7 +1386,7 @@ describe('installed AI harness main session', () => {
     const launches: { args: string[]; input: string }[] = []
     const session = createInstalledAiHarnessMainSession({
       target,
-      resolveWorkspaceRoots: async () => [],
+      resolveWorkspaceRoots: async () => ({ editable: [], readOnly: [] }),
       spawnProcess: (_command, args) => {
         const child = fakeChild()
         const launch = { args, input: '' }

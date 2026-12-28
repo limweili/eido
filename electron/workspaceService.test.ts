@@ -4,7 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOARD_FILES_ID } from './workspaceBridgeContract'
-import { createWorkspaceService, isProtectedWorkspacePath } from './workspaceService'
+import { createWorkspaceService, folderRefusal, isProtectedWorkspacePath } from './workspaceService'
 
 describe('native workspace binding and preview', () => {
   let root: string
@@ -28,7 +28,7 @@ describe('native workspace binding and preview', () => {
     first.close()
     const reopened = service()
     await expect(reopened.boardFolders('board-a')).resolves.toEqual(selected)
-    await expect(reopened.resolveWorkspaceRoots(selected.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    await expect(reopened.resolveWorkspaceRoots(selected.workspaceId!, 'board-a')).resolves.toEqual({ editable: [await realpath(workspace)], readOnly: [] })
     expect(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8')).toContain(selected.workspaceId!)
     reopened.close()
   })
@@ -114,15 +114,15 @@ describe('native workspace binding and preview', () => {
 
   it('keeps ordered Board folders local, rotates authority, and restores them after restart', async () => {
     const instance = service()
-    await expect(instance.resolveWorkspaceRoots(undefined, 'board-a')).resolves.toEqual([])
+    await expect(instance.resolveWorkspaceRoots(undefined, 'board-a')).resolves.toEqual({ editable: [], readOnly: [] })
     await expect(instance.boardFolders('board-a')).resolves.toEqual({ folders: [] })
     const first = await instance.addBoardFolder('board-a')
     expect(first.folders).toEqual([{ id: expect.any(String), name: 'chosen-project' }])
     expect(first.workspaceId).not.toBe(first.folders[0].id)
     await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-b')).rejects.toThrow('Choose')
     await expect(instance.resolveWorkspaceRoots(undefined, 'board-a')).rejects.toThrow('Choose')
-    await expect(instance.resolveWorkspaceRoots(undefined, 'board-b')).resolves.toEqual([])
-    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    await expect(instance.resolveWorkspaceRoots(undefined, 'board-b')).resolves.toEqual({ editable: [], readOnly: [] })
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).resolves.toEqual({ editable: [await realpath(workspace)], readOnly: [] })
     await expect(instance.addBoardFolder('board-a')).resolves.toEqual(first)
     const primary = workspace
     workspace = path.join(root, 'second project')
@@ -131,7 +131,7 @@ describe('native workspace binding and preview', () => {
     expect(second.workspaceId).not.toBe(first.workspaceId)
     expect(second.folders.map(folder => folder.name)).toEqual(['chosen-project', 'second project'])
     await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).rejects.toThrow('Choose')
-    await expect(instance.resolveWorkspaceRoots(second.workspaceId!, 'board-a')).resolves.toEqual([await realpath(primary), await realpath(workspace)])
+    await expect(instance.resolveWorkspaceRoots(second.workspaceId!, 'board-a')).resolves.toEqual({ editable: [await realpath(primary), await realpath(workspace)], readOnly: [] })
     await expect(instance.boardFolders('copied-board')).resolves.toEqual({ folders: [] })
     const other = await instance.addBoardFolder('board-b')
     expect(other.workspaceId).not.toBe(second.workspaceId)
@@ -143,10 +143,233 @@ describe('native workspace binding and preview', () => {
     expect(removed.folders).toEqual([second.folders[1]])
     expect(removed.workspaceId).not.toBe(second.workspaceId)
     await expect(reopened.resolveWorkspaceRoots(second.workspaceId!, 'board-a')).rejects.toThrow('Choose')
-    await expect(reopened.resolveWorkspaceRoots(removed.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    await expect(reopened.resolveWorkspaceRoots(removed.workspaceId!, 'board-a')).resolves.toEqual({ editable: [await realpath(workspace)], readOnly: [] })
     await expect(reopened.boardFolders('board-b')).resolves.toEqual(other)
     await expect(reopened.removeBoardFolder('board-a', removed.folders[0].id)).resolves.toEqual({ folders: [] })
     await expect(reopened.resolveWorkspaceRoots(removed.workspaceId!, 'board-a')).rejects.toThrow('Choose')
+  })
+
+  it('keeps read-only folders apart from editable ones, after them, and across a restart', async () => {
+    const asked: boolean[] = []
+    const open = () => createWorkspaceService({ root: path.join(root, 'device-cache'), homeDirectory: path.join(root, 'home'),
+      chooseDirectory: async (readOnly) => { asked.push(readOnly); return workspace } })
+    const instance = open()
+    const reference = workspace
+    await mkdir(path.join(reference, '.agents', 'skills', 'reference-skill'), { recursive: true })
+    await writeFile(path.join(reference, '.agents', 'skills', 'reference-skill', 'SKILL.md'), '---\nname: reference-skill\ndescription: Not for agents\n---\n')
+    await writeFile(path.join(reference, 'notes.md'), '# Notes')
+    const alone = await instance.addBoardFolder('board-a', true)
+    expect(alone.folders).toEqual([{ id: expect.any(String), name: 'chosen-project', readOnly: true }])
+    await expect(instance.resolveWorkspaceRoots(alone.workspaceId, 'board-a')).resolves.toEqual({ editable: [], readOnly: [await realpath(reference)] })
+    await expect(instance.skills('codex', alone.workspaceId)).resolves.toEqual([])
+    await expect(instance.preview(alone.workspaceId!, 'notes.md', alone.folders[0].id)).resolves.toMatchObject({ content: '# Notes' })
+    workspace = path.join(root, 'work')
+    await mkdir(workspace)
+    const both = await instance.addBoardFolder('board-a')
+    expect(both.folders).toEqual([{ id: expect.any(String), name: 'work' }, alone.folders[0]])
+    expect(asked).toEqual([true, false])
+    instance.close()
+    const reopened = open()
+    await expect(reopened.boardFolders('board-a')).resolves.toEqual(both)
+    await expect(reopened.resolveWorkspaceRoots(both.workspaceId, 'board-a')).resolves.toEqual({ editable: [await realpath(workspace)], readOnly: [await realpath(reference)] })
+    reopened.close()
+  })
+
+  it('changes access only when the folder is chosen again, and revokes the earlier grant', async () => {
+    const instance = service()
+    const editable = await instance.addBoardFolder('board-a')
+    const readOnly = await instance.addBoardFolder('board-a', true)
+    expect(readOnly.folders).toEqual([{ id: expect.any(String), name: 'chosen-project', readOnly: true }])
+    await expect(instance.resolveWorkspaceRoots(editable.workspaceId, 'board-a')).rejects.toThrow('Choose')
+    await expect(instance.resolveWorkspaceRoots(readOnly.workspaceId, 'board-a')).resolves.toEqual({ editable: [], readOnly: [await realpath(workspace)] })
+    await expect(instance.addBoardFolder('board-a', true)).resolves.toEqual(readOnly)
+  })
+
+  it.each([[false, true], [true, false]])('refuses a folder inside one with different access (outer read-only: %s, inner read-only: %s)', async (outer, inner) => {
+    const instance = service()
+    const parent = workspace
+    const child = path.join(parent, 'inside')
+    await mkdir(child)
+    const first = await instance.addBoardFolder('board-a', outer)
+    workspace = child
+    await expect(instance.addBoardFolder('board-a', inner)).resolves.toEqual({ ...first, refused: 'overlap' })
+    const second = await instance.addBoardFolder('board-b', inner)
+    workspace = parent
+    await expect(instance.addBoardFolder('board-b', outer)).resolves.toEqual({ ...second, refused: 'overlap' })
+    await expect(instance.boardFolders('board-a')).resolves.toEqual(first)
+    workspace = child
+    await expect(instance.addBoardFolder('board-a', outer)).resolves.toMatchObject({ folders: [{ name: 'chosen-project' }, { name: 'inside' }] })
+  })
+
+  it.each([
+    ['win32', 'C:\\Projects\\Site', 'D:\\Projects\\Site', 'other-drive'],
+    ['win32', 'C:\\Projects\\Site', 'd:\\projects', 'other-drive'],
+    ['win32', 'C:\\Projects\\Site', 'D:\\Projects\\Site old', undefined],
+    ['win32', 'C:\\Projects\\Site', 'C:\\Projects', 'overlap'],
+    ['win32', 'C:\\Projects\\Site', '\\\\nas\\share\\notes', 'network'],
+    ['darwin', '/Projects/Site', '/Volumes/Backup/Projects/Site', undefined],
+    ['darwin', '/Projects/Site', '/Projects/Site/docs', 'overlap'],
+  ] as const)('on %s, with %s editable, answers a read-only %s with %s', (platform, editable, reference, answer) => {
+    const folder = (at: string, inode: string, readOnly?: true) => ({ path: at, device: '1', inode, ...(readOnly ? { readOnly } : {}) })
+    const work = folder(editable, '1')
+    expect(folderRefusal(folder(reference, '2', true), [work], platform)).toBe(answer)
+    if (answer !== 'network') expect(folderRefusal(work, [folder(reference, '2', true)], platform)).toBe(answer)
+    expect(folderRefusal(folder(reference, '2'), [work], platform)).toBeUndefined()
+    expect(folderRefusal(folder('/elsewhere', '1', true), [work], platform)).toBe('overlap')
+  })
+
+  type SavedFolder = Record<string, unknown>
+  it.each([
+    ['an unknown access value', (folder: SavedFolder) => ({ ...folder, readOnly: 'yes' })],
+    ['a read-only folder inside an editable one', (_folder: SavedFolder, inside: SavedFolder) => inside],
+  ])('grants nothing from saved folders with %s', async (_name, change) => {
+    const instance = service()
+    await instance.addBoardFolder('board-a')
+    workspace = path.join(root, 'reference')
+    await mkdir(workspace)
+    const { workspaceId } = await instance.addBoardFolder('board-a', true)
+    workspace = path.join(root, 'chosen-project', 'inside')
+    await mkdir(workspace)
+    await instance.addBoardFolder('board-b', true)
+    instance.close()
+    const file = path.join(root, 'device-cache', 'boards.json')
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    const [a, b] = ['board-a', 'board-b'].map(id => saved.boards.find((board: { ideaId: string }) => board.ideaId === id))
+    a.folders[1] = change(a.folders[1], b.folders[0])
+    await writeFile(file, JSON.stringify(saved))
+    await expect(service().resolveWorkspaceRoots(workspaceId, 'board-a')).rejects.toThrow('Choose')
+  })
+
+  it('says whether the first folder can be edited, and revokes a read-only folder that was replaced', async () => {
+    const instance = service()
+    const { workspaceId } = await instance.addBoardFolder('board-a', true)
+    await expect(instance.describe(workspaceId!)).resolves.toEqual({ id: workspaceId, name: 'chosen-project', readOnly: true })
+    await rename(workspace, `${workspace}-old`)
+    await mkdir(workspace)
+    await expect(instance.resolveWorkspaceRoots(workspaceId, 'board-a')).rejects.toThrow('Choose')
+  })
+
+  describe('switching a folder between edit and read-only access', () => {
+    const open = (confirmEditing?: (folder: string) => Promise<boolean>, beforeFolderChange?: () => void) => createWorkspaceService({
+      root: path.join(root, 'device-cache'), homeDirectory: path.join(root, 'home'),
+      chooseDirectory: async () => workspace, confirmEditing, beforeFolderChange,
+    })
+
+    it('removes edit access at once, and gives it back only after the user confirms', async () => {
+      const confirmEditing = vi.fn(async () => false)
+      const instance = open(confirmEditing)
+      const editable = await instance.addBoardFolder('board-a')
+      const id = editable.folders[0]!.id
+      const readOnly = await instance.setBoardFolderAccess('board-a', id, true)
+      expect(readOnly.folders).toEqual([{ id, name: 'chosen-project', readOnly: true }])
+      expect(confirmEditing).not.toHaveBeenCalled()
+      await expect(instance.resolveWorkspaceRoots(editable.workspaceId, 'board-a')).rejects.toThrow('Choose')
+      await expect(instance.setBoardFolderAccess('board-a', id, false)).resolves.toEqual(readOnly)
+      expect(confirmEditing).toHaveBeenCalledExactlyOnceWith(await realpath(workspace))
+      confirmEditing.mockResolvedValue(true)
+      const again = await instance.setBoardFolderAccess('board-a', id, false)
+      expect(again.folders).toEqual(editable.folders)
+      await expect(instance.resolveWorkspaceRoots(readOnly.workspaceId, 'board-a')).rejects.toThrow('Choose')
+      await expect(instance.setBoardFolderAccess('board-a', id, false)).resolves.toEqual(again)
+      expect(confirmEditing).toHaveBeenCalledTimes(2)
+      instance.close()
+      const reopened = open()
+      await expect(reopened.boardFolders('board-a')).resolves.toEqual(again)
+      const locked = await reopened.setBoardFolderAccess('board-a', id, true)
+      await expect(reopened.setBoardFolderAccess('board-a', id, false)).resolves.toEqual(locked)
+    })
+
+    it('makes the next editable folder the main one', async () => {
+      const instance = open()
+      const first = (await instance.addBoardFolder('board-a')).folders[0]!
+      workspace = path.join(root, 'second')
+      await mkdir(workspace)
+      await instance.addBoardFolder('board-a')
+      const changed = await instance.setBoardFolderAccess('board-a', first.id, true)
+      expect(changed.folders).toMatchObject([{ name: 'second' }, { name: 'chosen-project', readOnly: true }])
+      await expect(instance.setBoardFolderAccess('board-b', first.id, true)).resolves.toEqual({ folders: [] })
+    })
+
+    it('refuses a switch that would overlap, without asking', async () => {
+      const confirmEditing = vi.fn(async () => true)
+      const instance = open(confirmEditing)
+      const parent = (await instance.addBoardFolder('board-a', true)).folders[0]!
+      workspace = path.join(workspace, 'inside')
+      await mkdir(workspace)
+      const both = await instance.addBoardFolder('board-a', true)
+      await expect(instance.setBoardFolderAccess('board-a', parent.id, false)).resolves.toEqual({ ...both, refused: 'overlap' })
+      expect(confirmEditing).not.toHaveBeenCalled()
+    })
+
+    it('grants nothing if the folder is replaced, or the Board loses it, before the user confirms', async () => {
+      const answers: (() => void)[] = []
+      const instance = open(() => new Promise(resolve => { answers.push(() => resolve(true)) }))
+      const { folders: [folder] } = await instance.addBoardFolder('board-a', true)
+      const late = instance.setBoardFolderAccess('board-a', folder!.id, false)
+      await vi.waitFor(() => expect(answers).toHaveLength(1))
+      await instance.removeBoardFolder('board-a', folder!.id)
+      answers[0]!()
+      await expect(late).resolves.toEqual({ folders: [] })
+      const { folders: [added] } = await instance.addBoardFolder('board-a', true)
+      const forgotten = instance.setBoardFolderAccess('board-a', added!.id, false)
+      await vi.waitFor(() => expect(answers).toHaveLength(2))
+      await instance.forgetBoardFolders('board-a')
+      answers[1]!()
+      await expect(forgotten).resolves.toEqual({ folders: [] })
+      const { folders: [last] } = await instance.addBoardFolder('board-a', true)
+      await rename(workspace, `${workspace}-old`)
+      await mkdir(workspace)
+      await expect(instance.setBoardFolderAccess('board-a', last!.id, false)).rejects.toThrow('Choose')
+      expect(answers).toHaveLength(2)
+    })
+
+    it.each(['remove first', 'switch first'])('never skips the question when the overlap is removed at the same time (%s)', async (order) => {
+      const confirmEditing = vi.fn(async () => false)
+      const instance = open(confirmEditing)
+      const parent = (await instance.addBoardFolder('board-a', true)).folders[0]!
+      workspace = path.join(workspace, 'inside')
+      await mkdir(workspace)
+      const inside = (await instance.addBoardFolder('board-a', true)).folders.find(folder => folder.id !== parent.id)!
+      const remove = () => instance.removeBoardFolder('board-a', inside.id)
+      const change = () => instance.setBoardFolderAccess('board-a', parent.id, false)
+      await Promise.all((order === 'remove first' ? [remove, change] : [change, remove]).map(start => start()))
+      await expect(instance.boardFolders('board-a')).resolves.toMatchObject({ folders: [{ id: parent.id, readOnly: true }] })
+    })
+
+    it('adds no other folder while the user is asked, so the answer covers the folders they saw', async () => {
+      const overlapping = vi.fn()
+      const instance = open(async () => { await overlapping(); return true })
+      const parent = (await instance.addBoardFolder('board-a', true)).folders[0]!
+      overlapping.mockImplementation(async () => {
+        workspace = path.join(workspace, 'inside')
+        await mkdir(workspace)
+        await instance.addBoardFolder('board-a', true)
+      })
+      const changed = await instance.setBoardFolderAccess('board-a', parent.id, false)
+      expect(overlapping).toHaveBeenCalledOnce()
+      expect(changed.folders).toEqual([{ id: parent.id, name: 'chosen-project' }])
+    })
+
+    it('grants nothing if another folder takes its place while the user is asked', async () => {
+      const instance = open(async () => {
+        await rename(workspace, `${workspace}-old`)
+        await mkdir(workspace)
+        return true
+      })
+      const { folders: [folder] } = await instance.addBoardFolder('board-a', true)
+      const changed = await instance.setBoardFolderAccess('board-a', folder!.id, false)
+      expect(changed.folders).toMatchObject([{ id: folder!.id, unavailable: true }])
+      await expect(instance.resolveWorkspaceRoots(changed.workspaceId, 'board-a')).rejects.toThrow('Choose')
+    })
+
+    it('keeps the access while agents work', async () => {
+      let busy = false
+      const instance = open(async () => true, () => { if (busy) throw new Error('Busy') })
+      const before = await instance.addBoardFolder('board-a', true)
+      busy = true
+      await expect(instance.setBoardFolderAccess('board-a', before.folders[0]!.id, false)).rejects.toThrow()
+      await expect(instance.boardFolders('board-a')).resolves.toEqual(before)
+    })
   })
 
   it('keeps cancellation and missing-folder removal safe without redirecting to replacements', async () => {
@@ -220,7 +443,7 @@ describe('native workspace binding and preview', () => {
     expect(renewed.folders[0].id).not.toBe(first.folders[0].id)
     expect(renewed.workspaceId).not.toBe(first.workspaceId)
     await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).rejects.toThrow('Choose')
-    await expect(instance.resolveWorkspaceRoots(renewed.workspaceId!, 'board-a')).resolves.toEqual([await realpath(workspace)])
+    await expect(instance.resolveWorkspaceRoots(renewed.workspaceId!, 'board-a')).resolves.toEqual({ editable: [await realpath(workspace)], readOnly: [] })
   })
 
   it('refuses home, home ancestors, volume roots and all Eido app-data overlaps', async () => {
@@ -279,7 +502,7 @@ describe('native workspace binding and preview', () => {
     await symlink(original, workspace, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(instance.addBoardFolder('board-a')).resolves.toEqual(first)
     expect(JSON.parse(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8')).boards).toHaveLength(1)
-    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).resolves.toEqual([await realpath(original)])
+    await expect(instance.resolveWorkspaceRoots(first.workspaceId!, 'board-a')).resolves.toEqual({ editable: [await realpath(original)], readOnly: [] })
   })
 
   it('canonicalizes picker and protected-directory aliases before checking the boundary', async () => {
@@ -444,7 +667,7 @@ describe('native workspace binding and preview', () => {
       const own = (await current.boardFilesDirectory('a'))!
       const deleting = current.forgetBoardFolders('a')
       await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
-      await expect(current.resolveWorkspaceRoots(undefined, 'a')).resolves.toEqual([])
+      await expect(current.resolveWorkspaceRoots(undefined, 'a')).resolves.toEqual({ editable: [], readOnly: [] })
       await writeFile(path.join(own, 'late.md'), 'late')
       finish()
       await deleting

@@ -153,6 +153,7 @@ it('waits while the Add folder window is open', async () => {
   } })
   useGraph.setState({ currentIdeaId: 'board' })
   show(<BoardFolderButton />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Board folders' }))
   const add = await screen.findByRole('button', { name: 'Add folder' })
   await waitFor(() => expect(add).toBeEnabled())
   fireEvent.click(add)

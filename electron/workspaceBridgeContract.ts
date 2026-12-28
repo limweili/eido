@@ -3,11 +3,15 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 export const WORKSPACE_BRIDGE_CHANNEL = 'eido:workspaces:v1' as const
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export const BOARD_FILES_ID = '00000000-0000-4000-8000-000000000000' as const
-export type WorkspaceDescription = Readonly<{ id: string; name: string }>
+export type WorkspaceDescription = Readonly<{ id: string; name: string; readOnly?: true }>
+const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network'] as const
+export type FolderRefusal = typeof FOLDER_REFUSALS[number]
 export type BoardFolders = Readonly<{
   workspaceId?: string
   folders: readonly (WorkspaceDescription & { unavailable?: boolean })[]
+  refused?: FolderRefusal
 }>
+export type WorkspaceRoots = Readonly<{ editable: readonly string[]; readOnly: readonly string[] }>
 export type WorkspacePreview = Readonly<{
   kind: 'text' | 'markdown' | 'html' | 'image' | 'pdf'
   content: string
@@ -24,8 +28,9 @@ export type WorkspaceRequest =
   | Readonly<{ version: 1; operation: 'locate'; ideaId: string; target: string }>
   | Readonly<{ version: 1; operation: 'openFile'; ideaId: string; folderId: string; path: string; mode: WorkspaceOpenMode }>
   | Readonly<{ version: 1; operation: 'skills'; provider: LocalHarnessId; workspaceId?: string }>
-  | Readonly<{ version: 1; operation: 'boardFolders' | 'addBoardFolder' | 'forgetBoardFolders'; ideaId: string }>
+  | Readonly<{ version: 1; operation: 'boardFolders' | 'addBoardFolder' | 'addReadOnlyBoardFolder' | 'forgetBoardFolders'; ideaId: string }>
   | Readonly<{ version: 1; operation: 'removeBoardFolder'; ideaId: string; folderId: string }>
+  | Readonly<{ version: 1; operation: 'setBoardFolderAccess'; ideaId: string; folderId: string; readOnly: boolean }>
 
 export type InstalledWorkspacesBridge = Readonly<{
   describe(id: string): Promise<WorkspaceDescription | null>
@@ -37,7 +42,9 @@ export type InstalledWorkspacesBridge = Readonly<{
   boardFolders(ideaId: string): Promise<BoardFolders>
   forgetBoardFolders(ideaId: string): Promise<BoardFolders>
   addBoardFolder(ideaId: string): Promise<BoardFolders>
+  addReadOnlyBoardFolder(ideaId: string): Promise<BoardFolders>
   removeBoardFolder(ideaId: string, folderId: string): Promise<BoardFolders>
+  setBoardFolderAccess(ideaId: string, folderId: string, readOnly: boolean): Promise<BoardFolders>
 }>
 
 export function assertWorkspaceRequest(value: unknown): WorkspaceRequest {
@@ -45,12 +52,17 @@ export function assertWorkspaceRequest(value: unknown): WorkspaceRequest {
   switch (value.operation) {
     case 'boardFolders':
     case 'addBoardFolder':
+    case 'addReadOnlyBoardFolder':
     case 'forgetBoardFolders':
       if (exact(value, ['version', 'operation', 'ideaId']) && validWorkspaceBoardId(value.ideaId)) return value as WorkspaceRequest
       break
     case 'removeBoardFolder':
       if (exact(value, ['version', 'operation', 'ideaId', 'folderId']) && validWorkspaceBoardId(value.ideaId)
         && validId(value.folderId)) return value as WorkspaceRequest
+      break
+    case 'setBoardFolderAccess':
+      if (exact(value, ['version', 'operation', 'ideaId', 'folderId', 'readOnly']) && validWorkspaceBoardId(value.ideaId)
+        && validId(value.folderId) && typeof value.readOnly === 'boolean') return value as WorkspaceRequest
       break
     case 'describe':
       if (exact(value, ['version', 'operation', 'id']) && validId(value.id)) return value as WorkspaceRequest
@@ -88,7 +100,9 @@ export function createInstalledWorkspacesBridge(
     boardFolders: async (ideaId) => boardFolders(await invoke(assertWorkspaceRequest({ version: 1, operation: 'boardFolders', ideaId }))),
     forgetBoardFolders: async (ideaId) => boardFolders(await invoke(assertWorkspaceRequest({ version: 1, operation: 'forgetBoardFolders', ideaId }))),
     addBoardFolder: async (ideaId) => boardFolders(await invoke(assertWorkspaceRequest({ version: 1, operation: 'addBoardFolder', ideaId }))),
+    addReadOnlyBoardFolder: async (ideaId) => boardFolders(await invoke(assertWorkspaceRequest({ version: 1, operation: 'addReadOnlyBoardFolder', ideaId }))),
     removeBoardFolder: async (ideaId, folderId) => boardFolders(await invoke(assertWorkspaceRequest({ version: 1, operation: 'removeBoardFolder', ideaId, folderId }))),
+    setBoardFolderAccess: async (ideaId, folderId, readOnly) => boardFolders(await invoke(assertWorkspaceRequest({ version: 1, operation: 'setBoardFolderAccess', ideaId, folderId, readOnly }))),
     describe: async (id) => description(await invoke(assertWorkspaceRequest({ version: 1, operation: 'describe', id }))),
     preview: async (id, path, folderId) => filePreview(await invoke(assertWorkspaceRequest({ version: 1, operation: 'preview', id, path, folderId }))),
     previewBoardFile: async (ideaId, path) => filePreview(await invoke(assertWorkspaceRequest({ version: 1, operation: 'previewBoardFile', ideaId, path }))),
@@ -126,10 +140,12 @@ function filePreview(value: unknown): WorkspacePreview | null {
 }
 
 function boardFolders(value: unknown): BoardFolders {
-  if (!record(value) || !exact(value, ['folders', ...(value.workspaceId === undefined ? [] : ['workspaceId'])])
+  if (!record(value) || !exact(value, ['folders', ...['workspaceId', 'refused'].filter(key => value[key] !== undefined)])
+    || (value.refused !== undefined && !FOLDER_REFUSALS.includes(value.refused as FolderRefusal))
     || (value.workspaceId !== undefined && !validId(value.workspaceId)) || !Array.isArray(value.folders)
     || value.folders.some(folder => !record(folder)
-      || !exact(folder, ['id', 'name', ...(folder.unavailable === undefined ? [] : ['unavailable'])])
+      || !exact(folder, ['id', 'name', ...['readOnly', 'unavailable'].filter(key => folder[key] !== undefined)])
+      || (folder.readOnly !== undefined && folder.readOnly !== true)
       || !validId(folder.id) || !validName(folder.name)
       || (folder.unavailable !== undefined && typeof folder.unavailable !== 'boolean'))
     || new Set(value.folders.map(folder => folder.id)).size !== value.folders.length
@@ -143,7 +159,8 @@ export function validWorkspaceBoardId(value: unknown): value is string {
 
 function description(value: unknown): WorkspaceDescription | null {
   if (value === null) return null
-  if (!record(value) || !exact(value, ['id', 'name']) || !validId(value.id) || !validName(value.name)) return denied()
+  if (!record(value) || !exact(value, ['id', 'name', ...(value.readOnly === undefined ? [] : ['readOnly'])])
+    || (value.readOnly !== undefined && value.readOnly !== true) || !validId(value.id) || !validName(value.name)) return denied()
   return value as WorkspaceDescription
 }
 

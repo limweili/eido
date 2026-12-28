@@ -59,7 +59,7 @@ describe('starting the AI tool a person chose', () => {
     const tool = toolProcess()
     const run = start({
       spawnProcess: () => tool.child,
-      resolveWorkspaceRoots: async (id) => id ? [folder] : [],
+      resolveWorkspaceRoots: async (id) => ({ editable: id ? [folder] : [], readOnly: [] }),
       boardFilesDirectory: async () => folder,
     })
     const done = run({
