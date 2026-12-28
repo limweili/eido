@@ -1640,7 +1640,7 @@ function agentStructuralOrdinalNormalization(
   if (change.changeKind !== 'update'
     || !change.before
     || !change.after
-    || !['card', 'connection', 'output', 'highlight'].includes(change.before.kind)
+    || !['card', 'connection', 'output', 'highlight', 'mod-template'].includes(change.before.kind)
     || change.before.kind !== change.after.kind) return false
   const { ordinal: _beforeOrdinal, ...before } = change.before
   const { ordinal: _afterOrdinal, ...after } = change.after
@@ -1656,7 +1656,7 @@ function agentOrdinalShiftMatchesClaimedDeletes(
   if (change.changeKind !== 'update'
     || !change.before
     || !change.after
-    || !['card', 'connection', 'output', 'highlight'].includes(change.before.kind)
+    || !['card', 'connection', 'output', 'highlight', 'mod-template'].includes(change.before.kind)
     || change.before.kind !== change.after.kind) return false
   const collectionKey = agentRecordCollectionKey(change.before)
   const precedingDeletes = changes.filter((candidate) => (
@@ -2653,6 +2653,9 @@ function deriveProfileAgentTransitionCommitments(
     mapped: AgentMappedIntentEvent
     claim: AgentClaimedTransitionShape['claim']
   }>>()
+  const deletedTemplateIds = new Set(changes.flatMap((change) => (
+    change.changeKind === 'delete' && change.before?.kind === 'mod-template' ? [change.recordId] : []
+  )))
   for (const change of changes) {
     const record = change.after ?? change.before
     if (!isProfileAgentSemanticRecordKind(record?.kind)) return undefined
@@ -2678,6 +2681,20 @@ function deriveProfileAgentTransitionCommitments(
         ? [commandIndex]
         : []
     })
+    if (agentStructuralOrdinalNormalization(change, changes, deletedTemplateIds)) {
+      const owner = [...mappedByCommand].reverse().find(([index]) => {
+        const command = request.commands[index]
+        return command?.name === 'mod-template.delete' && changes.some((candidate) => (
+          candidate.recordId === command.payload.templateId
+          && candidate.before !== null
+          && candidate.before.ordinal < change.before!.ordinal
+        ))
+      })
+      if (!owner) return undefined
+      const [commandIndex, mapped] = owner
+      ownerByRecordId.set(change.recordId, Object.freeze({ commandIndex, mapped, claim: 'delete-reindex' }))
+      continue
+    }
     const commandIndex = record.kind === 'idea' || record.kind === 'board'
       ? change.changeKind === 'insert'
         ? matchingIndexes.find((index) => request.commands[index]?.name === 'idea.create')
