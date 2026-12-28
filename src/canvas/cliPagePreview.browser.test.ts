@@ -68,3 +68,31 @@ test('normal pages still show and their scripts never run', async ({ page }) => 
   expect(table.needsBrowser).toBe(false)
   expect(table.html?.match(/<tr>/g)).toHaveLength(24_000)
 })
+
+test('selecting text past the edge of the panel keeps it open', async ({ page }) => {
+  await page.evaluate(async () => {
+    const load = (path: string) => import(/* @vite-ignore */ path)
+    const [{ CliWorkPreview }, { OverlayProvider }, { createElement, useState }, { createRoot }] = await Promise.all([
+      load('/src/canvas/CliWorkPreview.tsx'), load('/src/ui/overlays/index.ts'), load('/@id/react').then(module => module.default), load('/@id/react-dom/client').then(module => module.default),
+    ])
+    const Panel = () => {
+      const [open, setOpen] = useState(true)
+      return open ? createElement(CliWorkPreview, {
+        name: 'notes.txt', document: { kind: 'text', name: 'notes.txt', content: 'words to select\n'.repeat(60) },
+        loading: false, onRetry() {}, onClose: () => setOpen(false),
+      }) : null
+    }
+    createRoot(document.body.appendChild(document.createElement('div'))).render(createElement(OverlayProvider, null, createElement(Panel)))
+  })
+  const text = page.getByLabel('File contents')
+  const { x, y } = (await text.boundingBox())!
+  const outside = { x: x - 120, y: y + 200 }
+  await page.mouse.move(x + 90, y + 100)
+  await page.mouse.down()
+  await page.mouse.move(outside.x, outside.y, { steps: 6 })
+  await page.mouse.up()
+  await expect(text).toBeVisible()
+  expect(await page.evaluate(() => getSelection()!.toString())).toContain('words to select')
+  await page.mouse.click(outside.x, outside.y)
+  await expect(text).toBeHidden()
+})
