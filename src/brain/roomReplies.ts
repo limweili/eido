@@ -14,8 +14,10 @@ export function replySelection(message: RoomMessage, selected: string): RoomRepl
   const words = value.match(/[\p{L}\p{N}]+/gu)
   if (!words?.length) return
   const source = [...message.text.matchAll(/[\p{L}\p{N}]+/gu)]
-  const first = source.findIndex((m, i) => m[0] === words[0] && words.every((w, n) => source[i + n]?.[0] === w))
-  if (first < 0) return
+  const lines = ['', ...source.map(m => m[0]), ''].join('\n')
+  const at = lines.indexOf(['', ...words, ''].join('\n'))
+  if (at < 0) return
+  const first = lines.slice(0, at).split('\n').length - 1
   const last = source[first + words.length - 1]
   return { id: message.id, range: [source[first].index!, last.index! + last[0].length] }
 }

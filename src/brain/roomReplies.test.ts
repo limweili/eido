@@ -27,6 +27,18 @@ describe('flat thread references', () => {
     expect(sent.text).toBe('@Claude rewrite')
   })
 
+  it('selects whole words only, and without stalling when a word repeats', () => {
+    const near = { ...answer, text: 'A **good** timer, some good. A **good** time' }
+    expect(replySelection(near, 'good time')).toEqual({ id: near.id, range: [33, 44] })
+    expect(replySelection({ ...near, text: 'a **b** a **b**' }, 'a b')).toEqual({ id: near.id, range: [0, 5] })
+    expect(replySelection(near, 'ood time')).toBeUndefined()
+    expect(replySelection(near, 'good tim')).toBeUndefined()
+    const repeated = { ...answer, text: '**a** '.repeat(60_000) }
+    const start = performance.now()
+    expect(replySelection(repeated, 'a '.repeat(30_000) + 'b')).toBeUndefined()
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
   it('shortens a long parent without leaving half a link', () => {
     const long = { ...answer, text: 'Thanks, glad it was useful! If you share the page, open it in a browser first: ' +
       '[claude-5.6-reception-report.html](claude-5.6-reception-report.html), since nobody has checked it.' }

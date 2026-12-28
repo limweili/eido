@@ -209,6 +209,20 @@ function blankMarkup(text: string): string {
   return result + text.slice(copied)
 }
 
+function composeAccents(text: string): string {
+  const runEnd = nextMatch(text, /\P{M}/gu)
+  const longRun = /\p{M}{31}/gu
+  let result = ''
+  let copied = 0
+  let match: RegExpExecArray | null
+  while ((match = longRun.exec(text))) {
+    const end = runEnd(longRun.lastIndex)
+    result += text.slice(copied, match.index) + [...new Set(text.slice(match.index, end)), '\u034f'].join('')
+    copied = longRun.lastIndex = end
+  }
+  return (result + text.slice(copied)).normalize('NFC')
+}
+
 function authoredLines(text: string) {
   let fence = ''
   const lines = text.split(/\r?\n/).map(line => {
@@ -234,7 +248,7 @@ export function roomMentions(text: string, roster: readonly RoomAddress[], sende
   let all = false
   const lookup = new Map(roster.map(p => [p.name.toLowerCase(), p.id]))
   const pattern = /(?:^|[\s([,;:!?*])@([\p{L}\p{N}_-]+)(?=$|[\s)\]},:;!?*…]|\.(?![\p{L}\p{N}_-]))/gu
-  for (const match of authoredLines(text.normalize('NFC')).matchAll(pattern)) {
+  for (const match of authoredLines(composeAccents(text)).matchAll(pattern)) {
     const name = match[1].toLowerCase()
     const id = lookup.get(name)
     if (name === 'all') { all = true; roster.forEach(p => targets.add(p.id)) }
