@@ -211,7 +211,7 @@ function blankMarkup(text: string): string {
 
 function composeAccents(text: string): string {
   const runEnd = nextMatch(text, /\P{M}/gu)
-  const longRun = /\p{M}{31}/gu
+  const longRun = /(?<!\p{M})\p{M}{31}/gu
   let result = ''
   let copied = 0
   let match: RegExpExecArray | null
