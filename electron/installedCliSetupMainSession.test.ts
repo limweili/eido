@@ -140,34 +140,36 @@ describe('desktop AI setup', () => {
   })
 
   it.each([
-    ['the first check', 5_000, 1],
-    ['a sign-in', 5_000, 2],
+    ['the first check', 2_000, 1],
+    ['a sign-in', 2_000, 2],
     ['a sign-in', 60_000, 2],
-    ['the last check', 5_000, 3],
-    ['a model list', 5_000, 0],
-  ])('waits at quit until %s has stopped, for at most 14 seconds (%i)', async (_what, needs, slowCall) => {
+    ['the last check', 2_000, 3],
+    ['a model list', 2_000, 0],
+  ])('waits at quit until %s has stopped, for at most 3 seconds (%i)', async (_what, needs, slowCall) => {
     vi.useFakeTimers()
     try {
       const { bridge, run, models, session } = fixture()
-      const stops = <T>(signal: AbortSignal, answer: T) => new Promise<T>(resolve => {
-        signal.addEventListener('abort', () => setTimeout(resolve, needs, answer), { once: true })
+      const stops = <T>(signal: AbortSignal, answer: T, after = needs) => new Promise<T>(resolve => {
+        signal.addEventListener('abort', () => setTimeout(resolve, after, answer), { once: true })
       })
       const answers = ['signed-out', 'ready', 'ready'] as const
       run.mockImplementation((_provider, _action, signal) => {
         const call = run.mock.calls.length
         return call === slowCall ? stops(signal, 'cancelled' as const) : Promise.resolve(answers[call - 1]!)
       })
-      models.mockImplementation((_provider, signal) => stops(signal, []))
+      models.mockImplementation((provider, signal) => stops(signal, [], provider === 'antigravity' ? 0 : needs)
+        .then(list => provider === 'antigravity' ? Promise.reject(new Error('stopped')) : list))
+      void bridge.models('antigravity')
       void (slowCall ? bridge.request('codex', 'login') : bridge.models('codex'))
       await vi.advanceTimersByTimeAsync(10)
       expect(run).toHaveBeenCalledTimes(slowCall)
       const closed = vi.fn()
       void session.close().then(closed)
-      const waits = Math.min(needs, 14_000)
-      await vi.advanceTimersByTimeAsync(waits - 100)
+      await vi.advanceTimersByTimeAsync(Math.min(needs, 3_000) - 100)
       expect(closed).not.toHaveBeenCalled()
+      void session.close().then(closed)
       await vi.advanceTimersByTimeAsync(200)
-      expect(closed).toHaveBeenCalledOnce()
+      expect(closed).toHaveBeenCalledTimes(2)
     } finally { vi.useRealTimers() }
   })
 

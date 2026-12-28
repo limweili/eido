@@ -176,6 +176,13 @@ describe('stopping a Windows sign-in without its browser', () => {
     } finally { exists.mockRestore() }
   })
 
+  it('waits for a starter that needs 9 seconds to end', async () => {
+    const child = signIn('cmd.exe')
+    child.kill.mockImplementation(() => { setTimeout(() => { child.exitCode = 1 }, 9_000); return true })
+    powershellAnswers(null, 'starter found')
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(true)
+  })
+
   it('says so when the starter itself does not end', async () => {
     const child = signIn('cmd.exe')
     child.kill.mockReturnValue(false)
@@ -265,8 +272,9 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
     const script = [
       `$processes = @(${PROCESSES.join('; ')})`,
       `function Get-CimInstance { param($Class, $Filter) ${lookup} }`,
-      `function Get-Process { param($Id, $ErrorAction) ${open}; [pscustomobject]@{ Id = $Id; StartTime = $start } | Add-Member -PassThru ScriptProperty Handle { $global:held += @($this.Id) } }`,
-      `function Stop-Process { param($InputObject, [switch]$Force, $ErrorAction) ${stop}; if ($held -contains $InputObject.Id) { "stopped $($InputObject.Id)" } }`,
+      `function Get-Process { param($Id, $ErrorAction) ${open}; [pscustomobject]@{ Id = $Id; Start = $start } | Add-Member -PassThru ScriptProperty Handle { $global:held += @($this.Id) } | Add-Member -PassThru ScriptProperty StartTime { if ($held -contains $this.Id) { $this.Start } } }`,
+      `function Stop-Process { param($InputObject, [switch]$Force, $ErrorAction) ${stop}; if ($Force -and $held -contains $InputObject.Id) { "stopped $($InputObject.Id)" } }`,
+      "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'",
       ...scripts,
     ].join('\n')
     return new Promise<{ failed: boolean; lines: string[] }>((resolve) => {
@@ -276,7 +284,7 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
     })
   }
 
-  it('ends only the tools that the starter of Eido started', async () => {
+  it('ends only the tools that the starter of Eido started, also where PowerShell is restricted', async () => {
     const scripts = [100, 200, 300, 400].flatMap((starter) => [`'starter ${starter}'`, stopToolsScript(starter, EIDO, 'cmd.exe')])
     await expect(run([...scripts, "'starter 500'", stopToolsScript(500, EIDO, 'other shell.exe')])).resolves.toEqual({ failed: false, lines: [
       'starter 100', 'starter found', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104',
@@ -286,8 +294,9 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
   }, 30_000)
 
   it.each([
-    ['another program that got its id', '$start = [datetime]::Now', []],
-    ['a tool that has ended', 'return', []],
+    ['a later program that got its id', '$start = ($processes | Where-Object { $_.ProcessId -eq $Id }).CreationDate.AddMilliseconds(2)', []],
+    ['an earlier program with its id', '$start = ($processes | Where-Object { $_.ProcessId -eq $Id }).CreationDate.AddMilliseconds(-2)', []],
+    ['a tool that has ended', "Write-Error 'gone' -ErrorAction $ErrorAction; return", []],
     ['a tool that Eido may not look into', '$start = $null', ['102', '103', '104']],
   ])('does not end %s', async (_what, open, lines) => {
     await expect(run([stopToolsScript(100, EIDO, 'cmd.exe')], LIST_PROCESSES, open)).resolves.toEqual({ failed: false, lines: ['starter found', ...lines] })

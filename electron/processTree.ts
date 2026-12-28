@@ -54,7 +54,8 @@ export const stopToolsScript = (shell: number, owner: number, shellName: string)
     if (!$process) { continue }
     $null = $process.Handle
     $known = $null -ne $process.StartTime
-    if ($known -and [Math]::Abs(($process.StartTime - $tool.CreationDate).TotalMilliseconds) -ge 1) { continue }
+    $lag = if ($known) { ($process.StartTime - $tool.CreationDate).TotalMilliseconds }
+    if ($known -and ($lag -ge 1 -or $lag -le -1)) { continue }
     $tool.ProcessId
     if ($known) { try { Stop-Process -InputObject $process -Force } catch { } }
   }`,

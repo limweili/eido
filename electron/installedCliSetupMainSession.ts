@@ -5,7 +5,7 @@ import { assertCliSetupRequest, CLI_SETUP_STOPPING_CHANNEL, type CliModel, type 
 import { isTrustedAppUrl, type RendererBridgeEvent, type RendererBridgeWebContents } from './security'
 import { hasProfileReviewPolicyMarker } from '../src/shared/profileReviewPolicy'
 
-const SHUTDOWN_LIMIT_MS = 14_000
+const SHUTDOWN_LIMIT_MS = 3_000
 
 type Pending = {
   action: CliSetupAction
@@ -33,6 +33,7 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
   const tools = new Set<Promise<unknown>>()
   const shutdown = new AbortController()
   let closed = false
+  let closing: Promise<void> | undefined
 
   function reportStopping(provider: LocalHarnessId) {
     try { target.send(CLI_SETUP_STOPPING_CHANNEL, provider) } catch { }
@@ -90,9 +91,10 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
       closed = true
       shutdown.abort()
       for (const entry of pending.values()) entry.controller.abort()
-      return Effect.runPromise(Effect.promise(() => Promise.allSettled(tools)).pipe(
+      closing ??= Effect.runPromise(Effect.promise(() => Promise.allSettled(tools)).pipe(
         Effect.timeoutOption(SHUTDOWN_LIMIT_MS), Effect.asVoid,
       ))
+      return closing
     },
   })
 }
