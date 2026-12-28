@@ -100,6 +100,25 @@ describe('Context delivered to a native AI', () => {
     expect(turn(off).current.mods).toBe('')
   })
 
+  for (const groupMode of ['full', 'compress'] as const) {
+    it(`restarts the session when a ${groupMode} Group with a Mod becomes Avoid, so the Mod stops applying`, () => {
+      const board = scene([
+        card('pack', '', { kind: 'group' }), card('fact', 'Fact', { groupId: 'pack' }),
+        card('tone', '', { kind: 'mod', groupId: 'pack', modV2: createSeedMod('switch') }),
+      ], [feed('pack', 'ask', { meta: { groupMode } })])
+      const first = turn(board)
+      expect(first.current.mods).toContain('- CITE SOURCES.')
+      expect(first.receipt.sourceIds).toContain('tone')
+      expect(turn(board, [answer(first.receipt)]).reset).toBe(false)
+      const avoided = { ...board, connections: [feed('pack', 'ask', { polarity: 'pushesAgainst', meta: { groupMode } })] }
+      const next = turn(avoided, [answer(first.receipt)])
+      expect(next.reset).toBe(true)
+      expect(next.delta.mods).toBe('')
+      expect(next.receipt.sourceIds).toContain('fact')
+      expect(next.receipt.sourceIds).not.toContain('tone')
+    })
+  }
+
   it('says the Mods it sends replace the earlier ones, so a Mod that went quiet stops applying', () => {
     const tone = (id: string, on: boolean) => {
       const seed = createSeedMod('switch')

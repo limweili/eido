@@ -45,7 +45,7 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     parts.push({ cardId: id, fingerprint: stableContentHash(material) })
   }
   const trackMembers = (safe: SavedBoard, parent: Card) => {
-    for (const member of membersOf(safe, parent.id)) sources.add(member.id)
+    for (const member of membersOf(safe, parent.id)) if (member.kind !== 'mod') sources.add(member.id)
   }
   if (note) {
     for (const upstream of privateNotes) sources.add(upstream.id)
