@@ -11,6 +11,7 @@ import {
   createAiHarnessRunRequest,
   type AiHarnessCancelRequest,
 } from './aiHarnessBridgeContract'
+import { antigravityVersion } from './cliSetupProcess'
 import { createInstalledAiHarnessMainSession } from './aiHarnessMainSession'
 import type { WorkspaceRoots } from './workspaceBridgeContract'
 
@@ -1593,6 +1594,31 @@ describe('installed AI harness main session', () => {
       vi.mocked(execFile).mockReset()
       vi.useRealTimers()
     }
+  })
+
+  it('says after Stop that a version check may still run', async () => {
+    let endCheck = () => {}
+    vi.mocked(antigravityVersion).mockImplementationOnce((_command, _env, _signal, onStillRunning) => new Promise((resolve) => {
+      endCheck = () => {
+        onStillRunning?.()
+        resolve(undefined)
+      }
+    }))
+    const spawnProcess = vi.fn(() => fakeChild())
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({
+      target, spawnProcess, resolveWorkspaceRoots: async () => ({ editable: [], readOnly: [] }),
+    })
+    const request = {
+      ...createAiHarnessRunRequest('antigravity', path.resolve('synthetic-agy'), 'gemini-3.7-flash', 'medium', 'Prompt', []),
+      ideaId: 'synthetic-board',
+    }
+    const result = session.route(event, [request])
+    await vi.waitFor(() => expect(antigravityVersion).toHaveBeenCalled())
+    await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+    endCheck()
+    await expect(result).resolves.toEqual({ ok: false, error: 'still-running' })
+    expect(spawnProcess).not.toHaveBeenCalled()
   })
 
   it.each(['win32', 'linux'] as const)('says after Stop that a helper may still run when only the tool itself ended (%s)', async (system) => {
