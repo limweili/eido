@@ -10,7 +10,7 @@ import { snapshotModValues } from '../mods/snapshot'
 import { renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
 import { groupContentMembers, groupMemberCompressionText, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
-import { membersOf } from '../graph/graphHelpers'
+import { cardLabel, membersOf } from '../graph/graphHelpers'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { quotedNames } from './modScope'
 import { completedDiscussion } from './followUpDelivery'
@@ -191,7 +191,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const sawOriginal = originallySelected && !originallyDropped
   const originalMatches = sawOriginal && (original ? original.hash === sourceHash : assets.length === 0)
   const originalFull = originalMatches && links.length === 0
-    && ((groupId !== undefined && original !== undefined && !originallySummarized)
+    && ((groupId !== undefined && original?.label === cardLabel(card) && !originallySummarized)
       || originalContains(context, card, entry, body, role))
   const onlyMods = groupMods !== '' && !groupContentMembers(context.graph.membersOf(card.id)).length
   const needsSummary = groupMode === 'compress' && !isGroupDigestCurrent(context.board, card)
@@ -202,7 +202,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
         : originalFull ? 'already-included' : sawOriginal && originallySummarized ? 'summarized'
           : sawOriginal ? 'changed' : 'available'
   const suggested = Boolean(prior) || (!isAvoidedMod(context, card)
-    && (context.connections.has(card.id) || (sawOriginal && !isCoveredByGroup(context, card))))
+    && (context.connections.has(card.id) || ((sawOriginal || (originallySelected && connection !== undefined)) && !isCoveredByGroup(context, card))))
   const replaces = prior?.fingerprint ?? (sawOriginal ? original?.hash : undefined)
   return {
     candidate: {

@@ -254,6 +254,21 @@ describe('explicit follow-up context snapshots', () => {
       expect(state(swap(old, { ...member, blocks: [{ id: 'new', text: 'New fact' }] }), 'member')?.state).toBe('changed')
     })
 
+    it('are changed after a new title', () => {
+      const before = frozenBoard([group, member], [connection('group')])
+      const live = swap(before, { ...member, title: 'New name' })
+      expect(state(live, 'member')?.state).toBe('changed')
+      expect(materializeFollowUpInput(live, 'version', 'member')).toMatchObject({ ok: true })
+    })
+
+    it('are suggested when their Group was left out and is too large now', () => {
+      const huge = card('huge', 'x'.repeat(FOLLOW_UP_INPUT_LIMITS.maxTextLength), { groupId: 'group' })
+      const before = frozenBoard([group, member, huge], [connection('group')])
+      const run = { ...before.runs[0], contextBudget: { compactedCardIds: [], droppedCardIds: ['group'] } as unknown as RunRecord['contextBudget'] }
+      expect(suggested({ ...before, runs: [run] })).toEqual(['member'])
+      expect(suggested({ ...before, runs: [run], connections: [] })).toEqual([])
+    })
+
     it('take the strength of their Group when a person adds one', () => {
       const board = frozenBoard([group, member], [connection('group', 'ask', { strength: 'weak' })])
       expect(state(board, 'member')?.role).toBe('light')
