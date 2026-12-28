@@ -518,6 +518,34 @@ describe('Conversation Result and Group shared result chrome', () => {
       expect(unsentTextOutOfView()).toBeUndefined()
     })
 
+    it('does not wait again for the message of a deleted Result when another Board is opened', async () => {
+      const { finish } = holdRun()
+      const board = useGraph.getState().currentIdeaId!
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      await finish(groupFailure)
+      const { cards } = useGraph.getState()
+      useGraph.setState({ cards: cards.filter(({ id }) => id !== conversationResult.id) })
+      useGraph.setState({ cards: [], currentIdeaId: 'other-board', ideas: [{ id: board }, { id: 'other-board' }] as never })
+      expect(unsentTexts()).toEqual([])
+      useGraph.setState({ cards, currentIdeaId: board })
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+    })
+
+    it('does not show the reason of an earlier Conversation after the Result is linked to another one', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      await finish(groupFailure)
+      expect(screen.getByText(namedReason)).toBeInTheDocument()
+      act(() => useGraph.setState((state) => ({
+        cards: [...state.cards, { ...conversation, id: 'other-conversation' }],
+        connections: [{ ...conversationConnection, from: { cardId: 'other-conversation' } }],
+      })))
+      expect(screen.queryByText(namedReason)).not.toBeInTheDocument()
+    })
+
     it('asks for a key and keeps the message when there is no key', async () => {
       const { finish } = holdRun()
       resultCard()

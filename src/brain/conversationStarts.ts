@@ -40,8 +40,8 @@ export function conversationStart(
 ): ConversationStart | undefined {
   const own = conversationCardId === undefined ? undefined : starts.get(keyOf({ ideaId, cardId: conversationCardId }))
   if (own) return own
-  return [...starts].find(([key, { conversationCardId: cardId, startedFrom }]) => (
-    startedFrom === shownOn && key === keyOf({ ideaId, cardId })
+  return [...starts].find(([key, { conversationCardId: cardId, startedFrom, active }]) => (
+    startedFrom === shownOn && (active || conversationCardId === undefined) && key === keyOf({ ideaId, cardId })
   ))?.[1]
 }
 
@@ -59,13 +59,23 @@ export function takeReturnedConversationMessage(ideaId: string | null, cardId: s
   return returned.text
 }
 
-function isDeleted({ ideaId, cardId }: CardOnBoard): boolean {
-  const { currentIdeaId, ideas, graph } = useGraph.getState()
-  return currentIdeaId === ideaId ? !graph().cardById(cardId) : !ideas.some(({ id }) => id === ideaId)
-}
-
-function holdMessage(card: CardOnBoard, text: string, outOfView?: string): () => void {
-  return holdUnsentText(() => isDeleted(card) ? [] : [text], () => isDeleted(card) ? undefined : outOfView)
+function holdMessage({ ideaId, cardId }: CardOnBoard, text: string, outOfView?: string): () => void {
+  let cardDeleted = false
+  const lookAtCard = () => {
+    const { currentIdeaId, cards } = useGraph.getState()
+    if (currentIdeaId === ideaId) cardDeleted = !cards.some(({ id }) => id === cardId)
+  }
+  const isDeleted = () => {
+    const { currentIdeaId, ideas } = useGraph.getState()
+    return cardDeleted || (currentIdeaId !== ideaId && !ideas.some(({ id }) => id === ideaId))
+  }
+  lookAtCard()
+  const stopLooking = useGraph.subscribe((state, before) => { if (state.cards !== before.cards) lookAtCard() })
+  const release = holdUnsentText(() => isDeleted() ? [] : [text], () => isDeleted() ? undefined : outOfView)
+  return () => {
+    stopLooking()
+    release()
+  }
 }
 
 function giveBack(card: CardOnBoard, message: string): void {

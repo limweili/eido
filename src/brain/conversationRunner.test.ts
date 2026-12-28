@@ -1217,6 +1217,76 @@ describe('runConversation with a changed Group', () => {
     expect(useGraph.getState().runs.filter(({ status }) => status === 'running')).toEqual([])
   })
 
+  it('goes on when its own new version changes a Group that is linked to it', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = compaction('NEW SUMMARY')
+    await runConversation('conv', { stream: fake.stream, compactionStream })
+    useGraph.setState((state) => ({
+      cards: state.cards.map((item) => item.kind === 'result' ? { ...item, groupId: 'facts' } : item.id === 'solo' ? { ...item, title: '' } : item),
+    }))
+    fake.instructions.length = 0
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream, generateSpeakerName: async () => 'Critic' }))
+      .toMatchObject({ ok: true, status: 'done' })
+    expect(fake.instructions).toHaveLength(1)
+  })
+
+  it.each([
+    ['unlinked', () => useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))],
+    ['deleted', () => useGraph.getState().deleteCard('facts')],
+  ])('sends nothing and does not talk about compacting when the Group is %s while names are made', async (_how, change) => {
+    changedGroup()
+    useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item) }))
+    const fake = fakeStream()
+    expect(await runConversation('conv', {
+      stream: fake.stream, compactionStream: compaction('NEW SUMMARY'), generateSpeakerName: async () => { change(); return 'Critic' },
+    })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('keeps a title that the person types while the names are made', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({
+      cards: [...state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item), card('two', 'askAi')],
+      connections: [...state.connections, feed('c-two', 'two', 'conv')],
+    }))
+    let names = 0
+    await runConversation('conv', {
+      stream: fakeStream().stream, compactionStream: compaction('NEW SUMMARY'),
+      generateSpeakerName: async () => {
+        names += 1
+        if (names === 2) useGraph.getState().setCardTitle('solo', 'My own title')
+        return `Name ${names}`
+      },
+    })
+    expect(useGraph.getState().cards.filter(({ kind }) => kind === 'askAi').map(({ title }) => title)).toEqual(['My own title', 'Name 2'])
+  })
+
+  it('makes every variation when the person chooses another default model meanwhile', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
+    let replies = 0
+    const stream: ConversationStream = async (_instruction, options) => {
+      replies += 1
+      useGraph.setState((state) => ({ settings: { ...state.settings, model: 'other/model' } }))
+      options.onChunk('reply')
+      return 'reply'
+    }
+    expect(await makeConversationVariations('conv', 3, { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(replies).toBe(3)
+  })
+
+  it('sends nothing on another Board that is opened before the first request', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
+    const fake = fakeStream()
+    const run = runConversation('conv', { stream: fake.stream })
+    useGraph.setState({ currentIdeaId: 'other-board' })
+    expect(await run).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(fake.instructions).toEqual([])
+    expect(useGraph.getState().runs).toEqual([])
+  })
+
   it('goes on when the new speaker name belongs to a Card in the Group', async () => {
     changedGroup()
     useGraph.setState((state) => ({
@@ -1259,7 +1329,7 @@ describe('runConversation with a changed Group', () => {
       queueMicrotask(() => useGraph.setState({ currentIdeaId: 'other-board' }))
       return 'NEW SUMMARY'
     })
-    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
     expect(fake.instructions).toEqual([])
   })
 
