@@ -218,12 +218,15 @@ export function debateSpeakerSeat(
     .filter((other) => other.id !== participant.id)
     .map((other) => seatReading(other, board, participants).read)
   const othersRead = new Set(otherReads.flatMap((ids) => [...ids]))
+  const heldBack = ({ id, groupId }: Card) => groupId !== undefined && read.has(groupId)
+    && otherReads.some((ids) => ids.has(groupId) && ids.has(id))
   const members = [...(note ? [note] : []), ...privateNotes]
-    .flatMap((group) => (group.kind === 'group' ? membersOf(board, group.id) : [])
-      .filter((card) => !otherReads.some((ids) => ids.has(group.id) && ids.has(card.id))))
+    .flatMap((card) => (card.kind === 'group' ? membersOf(board, card.id) : []))
+    .filter((card) => !heldBack(card))
   const answers = [...(note ? [note] : []), ...privateNotes, ...members]
     .filter((card) => card.kind === 'askAi' && !blocked.has(card.id))
     .flatMap((card) => resultCardFor(board, card.id) ?? [])
+    .filter((card) => !heldBack(card))
   const own = new Set([...members, ...answers].map((card) => card.id).filter((id) => !blocked.has(id)))
   const hidden = (card: Card) => !read.has(card.id) && !own.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
     || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId) && !shared(card.groupId)))
