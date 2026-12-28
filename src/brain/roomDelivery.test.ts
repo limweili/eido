@@ -704,6 +704,7 @@ describe('native Ask turns', () => {
     const first = request(0)
     const key = JSON.stringify(['room', 'board', 'ask', version().id, 'default'])
     expect(first).toMatchObject({ harness: 'codex', workspaceId: folder, conversation: { key, history: [] } })
+    expect(first.cardId).toBe('ask')
     expect(first.prompt).toContain('SAVED-MATERIAL')
     expect(first.conversation!.message).toContain('Write the draft')
     expect(version().messages[1]).toMatchObject({ provider: 'codex', participantId: 'default', text: 'Final-1' })

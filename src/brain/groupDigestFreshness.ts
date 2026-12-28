@@ -11,6 +11,7 @@ import { isSingleAnswer, readAskV3State } from './askMode'
 import { askInlineOutputText, chosenInlineAnswer, isSettledInlineAnswer, resolvedAskAnswerInfo } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
 import { leftOutLine, sendableAssets } from './leftOut'
+import { singleLineName } from './modScope'
 
 export const DEFAULT_COMPRESSION_PROMPT =
   'Shorten these Cards so another AI can use them in place of the originals. Keep each Card\'s name and every fact, '
@@ -37,7 +38,7 @@ export function compressionPromptFor(group: Pick<Card, 'compressionPrompt'>): st
 
 export function groupMemberCompressionText(board: SavedBoard, member: Card): string {
   const parts: string[] = []
-  const title = member.title?.trim()
+  const title = singleLineName(member.title?.trim() ?? '')
   const text = cardText(member)
   const leftOut = leftOutLine(member)
   if (unreadableCard(member)) return [title && `Title: ${title}`, leftOut].filter(Boolean).join('\n')
@@ -110,7 +111,7 @@ export function groupMemberCompressionText(board: SavedBoard, member: Card): str
 
 export function groupDigestInput(board: SavedBoard, _group: Card, members: readonly Card[]): string {
   return groupContentMembers(members)
-    .map((member, index) => `${index + 1}. ${digestCardLabel(member, board)}\n${groupMemberCompressionText(board, member)}`)
+    .map((member, index) => `${index + 1}. ${singleLineName(digestCardLabel(member, board))}\n${groupMemberCompressionText(board, member)}`)
     .join('\n\n')
     .trim()
 }
@@ -130,7 +131,7 @@ function digestInstruction(
   const relationships = groupRelationshipText(board, group, members) || '(No direct relationships inside this group.)'
   return (
     `${prompt}\n\n` +
-    `Group: ${cardLabel(group)}\n\n` +
+    `Group: ${singleLineName(cardLabel(group))}\n\n` +
     `How to read these cards:\n${wording.guide}\n\n` +
     `Cards in this group:\n${input}\n\n` +
     `Relationships in this group:\n${relationships}\n\n` +
@@ -405,5 +406,5 @@ function digestCardLabel(
 }
 
 function sentenceLabel(label: string): string {
-  return label.trim().replace(/[.!?]+$/, '')
+  return singleLineName(label).trim().replace(/[.!?]+$/, '')
 }

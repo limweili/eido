@@ -813,6 +813,18 @@ describe('user edits that change what a Mod means', () => {
     expect(texts(mod).join(' ')).toContain('Candour')
   })
 
+  it('stays fast on a very long run of spaces in a part', () => {
+    const long = `A${' '.repeat(60_000)}B`
+    const select = seed('select')
+    select.state.options[select.state.picked]!.label = `${long} : `
+    const order = seed('order')
+    order.state.items.forEach((item) => { item.frame = `${long} .` })
+    const started = performance.now()
+    expect(texts(select)[0]).toContain(`${long}.`)
+    expect(texts(order)[0]).toContain(`${long}, then `)
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
   it('sends a new part that has a prompt but no name', () => {
     const slider = seed('slider')
     growMod(slider, { createId: () => 'grown' })

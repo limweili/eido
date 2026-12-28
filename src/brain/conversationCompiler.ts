@@ -24,6 +24,7 @@ import {
 import type { ModContext } from '../mods/prompt'
 import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModsBlock } from './modBlock'
+import { singleLineName } from './modScope'
 import { transcriptForPrompt } from './transcript'
 
 const STYLE_GUIDANCE: Record<ConversationStyle, string> = {
@@ -298,7 +299,8 @@ function sharedCards(sharedContext: readonly SharedContextEntry[], alreadyExplor
 }
 
 export function buildTurnPrompt(input: TurnPromptInput): string {
-  const { settings, participant, speakerName, sharedContext, topLevelModContexts, transcript, turn } = input
+  const { settings, participant, sharedContext, topLevelModContexts, transcript, turn } = input
+  const speakerName = singleLineName(input.speakerName)
   const remaining = Math.max(0, turn.totalTurns - turn.currentTurn)
   const turnLines = [
     `You get ${turn.totalTurns} turn(s) in total in this conversation.`,

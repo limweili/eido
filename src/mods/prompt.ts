@@ -73,7 +73,7 @@ function leadIn(label: string): string {
 function plainName(label: string): string {
   return label.trim()
     .replace(/\{value\}/gi, 'value')
-    .replace(/[\s:]+$/, '')
+    .replace(/(?<![\s:])[\s:]+$/, '')
 }
 
 function fullStop(text: string): string {
@@ -233,7 +233,7 @@ function switchOnText(item: SwitchItem): string {
 }
 
 function listPhrase(text: string): string {
-  return text.trim().replace(/[\s.,;:]+$/, '')
+  return text.trim().replace(/(?<![\s.,;:])[\s.,;:]+$/, '')
 }
 
 function orderPhrase(item: OrderItem): string {

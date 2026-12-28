@@ -1,5 +1,6 @@
 import { newId } from '../shared/ids'
 import type { TranscriptMessage } from '../graph/types'
+import { singleLineName } from './modScope'
 
 export function startParticipantMessage(args: {
   participantCardId: string
@@ -43,7 +44,7 @@ export function participantTurnCount(
 export function flattenTranscript(transcript: TranscriptMessage[]): string {
   return transcript
     .filter((m) => m.text.trim())
-    .map((m) => `${m.speakerName}: ${m.text.trim()}`)
+    .map((m) => `${singleLineName(m.speakerName)}: ${m.text.trim()}`)
     .join('\n\n')
 }
 

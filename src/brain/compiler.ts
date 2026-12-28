@@ -25,7 +25,7 @@ import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from
 import { chosenDigestVersion, groupContentMembers, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
 import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
-import { modScope } from './modScope'
+import { modScope, singleLineName } from './modScope'
 
 export type CompiledInstruction = {
   text: string
@@ -206,6 +206,10 @@ function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionG
 }
 
 export function contextLabel(board: SavedBoard, card: Card): string {
+  return singleLineName(rawContextLabel(board, card))
+}
+
+function rawContextLabel(board: SavedBoard, card: Card): string {
   if (card.title?.trim()) return card.title.trim()
   const contributes = contractFor(card.kind).contributes
   if (contributes !== 'chosenOutput' && contributes !== 'askOutput') return cardLabel(card)
