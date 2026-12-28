@@ -5,7 +5,7 @@ import {
   type GuiUserModTemplate,
 } from '../persistence/profileGuiProjection'
 import { createSeedMod } from '../mods'
-import type { IntentLogEvent, SavedBoard, IdeaSummary } from './types'
+import type { Card, Connection, IntentLogEvent, SavedBoard, IdeaSummary } from './types'
 import { mergeLiveProfileAuthority } from './profileLiveAuthorityMerge'
 
 const board: SavedBoard = {
@@ -304,6 +304,73 @@ describe('live Profile authority merge', () => {
     const nestedSettings = (mergedNested.boards.a!.settings?.settings as Record<string, unknown>)
       ?.nested as Record<string, unknown>
     expect(nestedSettings.highlights).toEqual([])
+  })
+
+  it('drops what the renderer linked to Cards and Groups that an Agent deleted', () => {
+    const card = (id: string, kind: Card['kind'], groupId?: string): Card => ({
+      id, kind, blocks: [], position: { x: 0, y: 0 }, ...(groupId ? { groupId } : {}),
+    })
+    const connection = (id: string, from: string, to: string): Connection => ({
+      id, from: { cardId: from }, to: { cardId: to }, strength: 'strong', polarity: 'helps', role: 'feeds',
+    })
+    const highlight = (id: string, cardId: string, tagId = 'tag') => ({
+      id, cardId, tagId, text: id, occurrence: 0, createdAt: board.updatedAt,
+    })
+    const output = (id: string, resultCardId: string) => ({ id, resultCardId, versions: [] })
+    const highlightTags = [{ id: 'tag', name: 'Tag', color: 'yellow' as const, createdAt: board.updatedAt }]
+    const kept = card('kept', 'note')
+    const keptResult = card('kept-result', 'result')
+    const gone = [card('gone', 'note'), card('gone-result', 'result'), card('gone-group', 'group')]
+    const state = (candidate: SavedBoard) => ({ projection: projection([idea('a')]), boards: { a: candidate } })
+
+    const merged = mergeLiveProfileAuthority(
+      state({ ...board, highlightTags, cards: [kept, keptResult, ...gone] }),
+      state({
+        ...board,
+        highlightTags,
+        cards: [card('kept', 'note', 'gone-group'), keptResult, ...gone],
+        connections: [connection('kept-link', 'kept', 'kept-result'), connection('from', 'gone', 'kept'), connection('to', 'kept', 'gone')],
+        outputs: [output('kept-output', 'kept-result'), output('gone-output', 'gone-result')],
+        highlights: [highlight('kept-highlight', 'kept'), highlight('gone-highlight', 'gone'), highlight('untagged', 'kept', 'gone-tag')],
+      }),
+      state({ ...board, highlightTags, cards: [kept, keptResult] }),
+    ).boards.a!
+
+    expect(merged.cards).toEqual([kept, keptResult])
+    expect(merged.connections.map(({ id }) => id)).toEqual(['kept-link'])
+    expect(merged.outputs.map(({ id }) => id)).toEqual(['kept-output'])
+    expect(merged.highlights?.map(({ id }) => id)).toEqual(['kept-highlight'])
+  })
+
+  it.each([
+    ['keeps the Version that an Agent chose when the renderer removed another one', ['one', 'two'], 'one', 'one'],
+    ['chooses the last Version when the renderer removed the one that an Agent chose', ['one', 'two'], 'removed', 'two'],
+    ['chooses no Version when the renderer removed the only one', [], 'removed', undefined],
+  ])('%s', (_name, left, agentChoice, chosenVersionId) => {
+    const version = (id: string, number: number) => ({ id, number, text: id, fromRunId: id, createdAt: board.updatedAt })
+    const state = (versionIds: readonly string[], chosen: string | undefined) => ({
+      projection: projection([idea('a')]),
+      boards: {
+        a: {
+          ...board,
+          cards: [{ id: 'result', kind: 'result' as const, blocks: [], position: { x: 0, y: 0 } }],
+          outputs: [{
+            id: 'output',
+            resultCardId: 'result',
+            versions: versionIds.map(version),
+            ...(chosen === undefined ? {} : { chosenVersionId: chosen }),
+          }],
+        },
+      },
+    })
+
+    const merged = mergeLiveProfileAuthority(
+      state([...left, 'removed'], left[1]),
+      state(left, left[1]),
+      state([...left, 'removed'], agentChoice),
+    )
+
+    expect(merged.boards.a!.outputs).toEqual(state(left, chosenVersionId).boards.a.outputs)
   })
 })
 

@@ -436,6 +436,15 @@ export const useGraph = create<GraphState>((set, get) => {
     return { intentLog: rebased ?? [...s.intentLog, ...stamped] }
   }
 
+  const eventsAfterAuthoritativeUpdate = (stamped: readonly IntentLogEvent[]): IntentLogEvent[] => {
+    const { intentLog } = get()
+    return rebaseIntentSuffix(
+      stamped,
+      intentLog[intentLog.length - 1]?.at ?? '',
+      intentLog.reduce((highest, event) => Math.max(highest, event.seq ?? 0), 0),
+    )
+  }
+
   const commits = createBoardCommits(set, get, { ...saving, persist, appendStampedEvents })
   const { boardCommitState, boardChangePatch, boardChangeFor, commit, commitPublic } = commits
 
@@ -546,6 +555,7 @@ export const useGraph = create<GraphState>((set, get) => {
       shared.stopLiveFollowUpStreams(followUpsLosingAuthority)
     }
     stagedModOrigins.clear()
+    shared.authoritativeUpdateCount += 1
     cancelDeferredPackagedProfileCapture()
     for (const [modId, origin] of Object.entries(update.next.modOrigins)) {
       sessionModOrigins.set(modId, origin)
@@ -596,6 +606,7 @@ export const useGraph = create<GraphState>((set, get) => {
     ...background,
     persist,
     appendStampedEvents,
+    eventsAfterAuthoritativeUpdate,
   })
 
   const settlement = createRunSettlement(set, get, {

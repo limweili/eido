@@ -25,12 +25,13 @@ export function createDurableCommits(
     boardCommitState,
     stampForCommit,
     appendStampedEvents,
+    eventsAfterAuthoritativeUpdate,
     commit,
     reconcileIdeaUpdatedAt,
     runBackgroundBoardWriteUnlocked,
     enqueueBackgroundBoardWrite,
     persistLiveBoardDurably,
-  }: BoardSaving & ProfileAuthority & BoardCommits & BackgroundWrites & Pick<GraphCore, 'persist' | 'appendStampedEvents'>,
+  }: BoardSaving & ProfileAuthority & BoardCommits & BackgroundWrites & Pick<GraphCore, 'persist' | 'appendStampedEvents' | 'eventsAfterAuthoritativeUpdate'>,
 ) {
   const persistCandidateCommitDurably = async (
     label: string,
@@ -76,6 +77,7 @@ export function createDurableCommits(
       return result
     }
 
+    type PlacedEvents = Readonly<{ stamped: IntentLogEvent[]; insertIntentAt?: number }>
     type CandidateOutcome =
       | { kind: 'done'; result: CommitResult }
       | {
@@ -84,8 +86,7 @@ export function createDurableCommits(
           changed: boolean
           events: IntentLogEventDraft[]
           at: string
-          stamped: IntentLogEvent[]
-          baseEventCount: number
+          placeEvents: () => PlacedEvents
           hasFlushError?: boolean
           flushError?: unknown
         }
@@ -119,6 +120,12 @@ export function createDurableCommits(
       const stamped = stampForCommit(events, commitId, at)
       const stateBeforePersist = get()
       const baseEventCount = stateBeforePersist.intentLog.length
+      const updateCountBeforePersist = shared.authoritativeUpdateCount
+      const placeEvents = (): PlacedEvents => (
+        shared.authoritativeUpdateCount === updateCountBeforePersist
+          ? { stamped, insertIntentAt: baseEventCount }
+          : { stamped: eventsAfterAuthoritativeUpdate(stamped) }
+      )
       const currentLog = stateBeforePersist.intentLog
       const intentLog = stamped.length ? [...currentLog, ...stamped] : currentLog
       const candidateBoard = makeSavedBoard({
@@ -225,8 +232,7 @@ export function createDurableCommits(
             changed,
             events,
             at,
-            stamped,
-            baseEventCount,
+            placeEvents,
             hasFlushError,
             flushError,
           }
@@ -236,7 +242,8 @@ export function createDurableCommits(
           options.validate?.()
         } catch (validationError) {
           if (stamped.length > 0) {
-            set((s) => ({ ...appendStampedEvents(s, stamped, baseEventCount) }))
+            const placed = placeEvents()
+            set((s) => ({ ...appendStampedEvents(s, placed.stamped, placed.insertIntentAt) }))
           }
           releaseCandidateSlot()
           try {
@@ -250,8 +257,7 @@ export function createDurableCommits(
           skipPersist: true,
           commitId,
           at,
-          stamped,
-          insertIntentAt: baseEventCount,
+          ...placeEvents(),
           bypassDeletingGuard: true,
         })
         options.afterCommit?.()
@@ -293,8 +299,7 @@ export function createDurableCommits(
           skipPersist: false,
           commitId: outcome.commitId,
           at: outcome.at,
-          stamped: outcome.stamped,
-          insertIntentAt: outcome.baseEventCount,
+          ...outcome.placeEvents(),
         })
         if (liveResult.changed || outcome.events.length > 0) options.afterCommit?.()
       }

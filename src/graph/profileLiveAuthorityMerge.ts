@@ -1,6 +1,6 @@
 import type { RendererProfileProjection } from '../../electron/profileBridgeContract'
 import { captureProfileGuiInertJson } from '../persistence/profileGuiSaveScheduler'
-import type { SavedBoard } from './types'
+import type { Output, SavedBoard } from './types'
 
 export type ProfileRendererAuthorityState = Readonly<{
   projection: RendererProfileProjection
@@ -114,9 +114,38 @@ function mergeBoardMap(
       ? authoritative[key]
       : ABSENT
     const merged = mergeBoard(baseBoard, heldBoard, authoritativeBoard)
-    if (merged !== ABSENT) result[key] = merged as SavedBoard
+    if (merged !== ABSENT) {
+      result[key] = merged === heldBoard || merged === authoritativeBoard
+        ? merged as SavedBoard
+        : withoutBrokenLinks(merged as SavedBoard)
+    }
   }
   return result
+}
+
+function withoutBrokenLinks(board: SavedBoard): SavedBoard {
+  const cardIds = new Set(board.cards.map((card) => card.id))
+  const tagIds = new Set((board.highlightTags ?? []).map((tag) => tag.id))
+  return {
+    ...board,
+    cards: board.cards.map((card) => {
+      if (card.groupId === undefined || cardIds.has(card.groupId)) return card
+      const { groupId: _missingGroupId, ...ungrouped } = card
+      return ungrouped
+    }),
+    connections: board.connections.filter(({ from, to }) => cardIds.has(from.cardId) && cardIds.has(to.cardId)),
+    outputs: board.outputs.filter(({ resultCardId }) => cardIds.has(resultCardId)).map(withExistingChosenVersion),
+    ...(board.highlights ? {
+      highlights: board.highlights.filter(({ cardId, tagId }) => cardIds.has(cardId) && tagIds.has(tagId)),
+    } : {}),
+  }
+}
+
+function withExistingChosenVersion(output: Output): Output {
+  const { chosenVersionId, ...unchosen } = output
+  if (chosenVersionId === undefined || output.versions.some(({ id }) => id === chosenVersionId)) return output
+  const lastVersion = output.versions[output.versions.length - 1]
+  return lastVersion ? { ...output, chosenVersionId: lastVersion.id } : unchosen
 }
 
 function mergeBoard(

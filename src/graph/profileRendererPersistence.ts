@@ -1714,8 +1714,11 @@ export function createProfileRendererPersistence(
     liveAuthoritativeProgressCapture = false
     let expectedReleaseGeneration = nextGeneration
     try {
-      await stabilizeLifecycleGate()
-      const receipt = await flushRenderer(false)
+      let receipt: ProfileRendererFlushReceipt
+      do {
+        await stabilizeLifecycleGate()
+        receipt = await flushRenderer(false)
+      } while (templateRefreshRequired || lifecycleHeldCommit)
       expectedReleaseGeneration = nextGeneration
       return receipt
     } finally {
