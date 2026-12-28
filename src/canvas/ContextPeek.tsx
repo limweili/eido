@@ -30,10 +30,9 @@ import {
   ANSWER_TASK_FALLBACK,
   answerPrompt,
   chatPrompt,
-  debatePrivateCardIds, privateBriefText,
+  debateChangedGroupIds, privateBriefText,
   debateSpeakerMods,
   debateSpeakerSeat,
-  debateTaintedGroupIds,
 } from '../brain/askV3Prompt'
 import { useOpenRouterCatalog } from '../brain/openRouterCatalog'
 import { cardLabel } from '../graph/graphHelpers'
@@ -713,7 +712,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     .sort((left, right) => left.order - right.order || left.index - right.index)
   const participants = mode === 'debate' ? live?.participants ?? [] : []
   const compiledOnlyIds: ReadonlySet<string> = mode === 'debate' && live && rootId
-    ? debateTaintedGroupIds(live.board, debatePrivateCardIds(live.board, participants, rootId))
+    ? debateChangedGroupIds(live.board, participants, rootId,
+      entries.filter((entry) => entry.groupMode).map((entry) => entry.cardId))
     : new Set<string>()
   const avoidEntries = ordered.filter(({ entry }) => entry.relation === 'avoid')
   const firstHop = ordered.filter(({ entry }) => entry.relation !== 'avoid' && entry.hop <= 1)

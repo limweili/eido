@@ -547,6 +547,9 @@ describe('Native room privacy', () => {
       expect(next.changedIds).toEqual([])
       expect(text(turn(feeding, [], people, left).current)).toContain('Earlier answer')
       expect(text(turn(feeding, [], people, third).current)).not.toMatch(/Earlier answer|REPLY TITLE/)
+      const cut = turn(answered, [answer(first.receipt, right)], [...people, { ...primary, id: 'seat-reply', noteId: 'reply' }], right)
+      expect(cut.reset).toBe(true)
+      expect(text(cut.current)).not.toContain('Earlier answer')
     })
 
     it('restarts the session when a private Mod is taken away', () => {

@@ -36,7 +36,7 @@ export function debatePrivateCardIds(
   return privateIds
 }
 
-export function debateTaintedGroupIds(
+function debateTaintedGroupIds(
   board: Pick<SavedBoard, 'cards'>,
   privateIds: ReadonlySet<string>,
 ): Set<string> {
@@ -77,6 +77,28 @@ function summaryDiffers(board: SavedBoard, safe: SavedBoard, groupId: string): b
   return before !== after
 }
 
+function changedGroupIds(
+  board: SavedBoard,
+  safe: SavedBoard,
+  privateIds: ReadonlySet<string>,
+  groupIds: readonly string[],
+): Set<string> {
+  const changed = debateTaintedGroupIds(board, privateIds)
+  for (const id of groupIds) if (!changed.has(id) && summaryDiffers(board, safe, id)) changed.add(id)
+  return changed
+}
+
+export function debateChangedGroupIds(
+  board: SavedBoard,
+  participants: readonly DebateParticipant[],
+  askAiCardId: string,
+  groupIds: readonly string[],
+): Set<string> {
+  const privateIds = debatePrivateCardIds(board, participants, askAiCardId)
+  if (!privateIds.size) return privateIds
+  return changedGroupIds(board, withoutPrivateCards(board, privateIds), privateIds, groupIds)
+}
+
 function withoutPrivateCards(board: SavedBoard, privateIds: ReadonlySet<string>): SavedBoard {
   if (!privateIds.size) return board
   const touchesPrivate = (connection: Connection) =>
@@ -86,10 +108,9 @@ function withoutPrivateCards(board: SavedBoard, privateIds: ReadonlySet<string>)
     cards: board.cards.filter((card) => !privateIds.has(card.id)),
     connections: board.connections.filter((connection) => !touchesPrivate(connection)),
   }
-  const taintedGroupIds = debateTaintedGroupIds(board, privateIds)
-  for (const { from, meta } of safe.connections) {
-    if (meta?.groupMode === 'compress' && summaryDiffers(board, safe, from.cardId)) taintedGroupIds.add(from.cardId)
-  }
+  const taintedGroupIds = changedGroupIds(board, safe, privateIds, safe.connections
+    .filter((connection) => connection.meta?.groupMode === 'compress')
+    .map((connection) => connection.from.cardId))
   return {
     ...safe,
     connections: safe.connections
