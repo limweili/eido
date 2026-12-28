@@ -377,6 +377,10 @@ it('lists the Boards to delete as they are saved, without the refused change', a
   const full = await start(root, boards)
   store().setCardTitle('typed', 'saved')
   expect(await full.save()).toBeNull()
+  let shown: ReturnType<ReturnType<typeof store>['boardsToDeleteForRoom']> | undefined
+  const stopWatching = useGraph.subscribe((state) => {
+    if (state.profileStartupErrorKind === 'too-large') shown ??= state.boardsToDeleteForRoom()
+  })
   store().deleteCard('removed')
   store().setCardTitle('typed', 't'.repeat(60_000))
   store().deleteCard('typed')
@@ -384,11 +388,12 @@ it('lists the Boards to delete as they are saved, without the refused change', a
   expect(store().cards).toEqual([])
   const { boards: onDisk } = await full.saved()
   expect(onDisk.open!.cards.length).toBeGreaterThan(0)
-  const listed = store().boardsToDeleteForRoom()
-  expect(listed).toMatchObject(['other', 'open'].map((id) => ({
+  stopWatching()
+  expect(shown).toEqual(store().boardsToDeleteForRoom())
+  expect(shown).toMatchObject(['other', 'open'].map((id) => ({
     id, name: id, updatedAt: onDisk[id]!.updatedAt, cardCount: onDisk[id]!.cards.length, lastOpen: id === 'open',
   })))
-  for (const { id, roomUsed } of listed) {
+  for (const { id, roomUsed } of shown!) {
     expect(Math.abs(roomUsed - profileRoomUsed(onDisk[id]!))).toBeLessThan(1_000)
   }
 }, 60_000)

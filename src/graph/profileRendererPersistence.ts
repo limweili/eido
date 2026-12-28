@@ -730,7 +730,7 @@ export function createProfileRendererPersistence(
   let projection: RendererProfileProjection | undefined
   let boardsCache: Readonly<Record<string, SavedBoard>> | undefined
   let serverBoards: Readonly<Record<string, SavedBoard>> | undefined
-  let boardsBeforeRefusedSave: Readonly<Record<string, SavedBoard>> | undefined
+  let boardsBeforeActiveSave: Readonly<Record<string, SavedBoard>> | undefined
   let templateSources: Readonly<Record<string, Readonly<{
     mod: ProfileModDocument
     revision: ProfileModTemplateRevision
@@ -983,7 +983,7 @@ export function createProfileRendererPersistence(
     const wholeProjection = (addsBoard && withWholeClosedBoards(queuedProjection, submittedBoards))
       || queuedProjection
     const submittedProjection = withoutOutdatedOrigins(wholeProjection, submittedBoards, savedTemplates)
-    const boardsBeforeSave = serverBoards
+    boardsBeforeActiveSave = serverBoards
     serverBoards = submittedBoards
     const originIds = Object.keys(submittedProjection.newModOrigins)
     for (const originId of originIds) {
@@ -993,13 +993,13 @@ export function createProfileRendererPersistence(
     const task = settleCommit(generation, submittedProjection, submittedBoards)
       .finally(() => {
         activeCommit = undefined
+        if (!terminalError) boardsBeforeActiveSave = undefined
         if (!terminalError && queuedCommit) {
           const next = queuedCommit
           queuedCommit = undefined
           submitImmediately(next.generation, stripConsumedOrigins(next.projection), next.boards)
         } else if (terminalError) {
           queuedCommit = undefined
-          boardsBeforeRefusedSave = boardsBeforeSave
         }
         signalState()
       })
@@ -2562,7 +2562,7 @@ export function createProfileRendererPersistence(
       })
     },
     getBoardsBeforeRefusedSave() {
-      return boardsBeforeRefusedSave ?? serverBoards ?? Object.freeze({})
+      return boardsBeforeActiveSave ?? serverBoards ?? Object.freeze({})
     },
     async openSavedProfileAfterRefusedSave() {
       if (terminalError?.failure?.code !== 'idea-remap-too-large') {
