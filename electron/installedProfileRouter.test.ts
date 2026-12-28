@@ -439,6 +439,68 @@ describe('installed Profile router', () => {
     ])
   })
 
+  it('lets an agent inspect a Result between a copy and the reload of the window', async () => {
+    let revision = 1
+    const router = await createInstalledProfileRouter({
+      client: fakeClient(async (operation, payload) => {
+        switch (operation) {
+          case 'hydrate':
+            return ok(profileSnapshot(revision))
+          case 'confirm-revision':
+            return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+          case 'duplicate-idea':
+            revision = 2
+            return ok({
+              kind: 'duplicate-idea',
+              operationId: 'duplicate-1',
+              previousRevision: 1,
+              revision,
+              targetIdeaId: 'idea-copy',
+              insertedRecordIds: ['idea-copy'],
+              importedAssetIds: [],
+              replayed: false,
+            })
+          case 'inspect-result':
+            return ok({
+              profileId: 'profile-default',
+              revision,
+              ideaId: 'idea-main',
+              resultCardId: 'card-result',
+              items: [],
+              truncated: false,
+            })
+          default:
+            throw new Error(`Unexpected operation ${operation}`)
+        }
+      }, readyAt(revision)),
+      trustedActorId: 'desktop-owner',
+      createHydrationEpoch: createSequentialHydrationEpoch(),
+      createIdentity: () => ({
+        clientTxnId: 'unused-client',
+        idempotencyKey: 'unused-idempotency',
+        committedAt: '2026-07-18T00:00:00.000Z',
+      }),
+    })
+    const agent = router.openAgentService({ client: 'codex', sessionId: 'inspect-after-copy' })
+    if (!agent.ok) throw new Error(agent.message)
+    await expect(router.route(bridgeRequest('duplicate-idea', {
+      request: {
+        version: 1,
+        operationId: 'duplicate-1',
+        idempotencyKey: 'duplicate-idempotency-1',
+        expectedRevision: 1,
+        sourceIdeaId: 'idea-main',
+      },
+    }))).resolves.toMatchObject({ ok: true, value: { revision: 2 } })
+
+    await expect(agent.value.inspectResult!({
+      ideaId: 'idea-main',
+      resultCardId: 'card-result',
+      limit: 2,
+      byteLimit: 4_096,
+    })).resolves.toMatchObject({ ok: true, value: { revision: 2 } })
+  })
+
   it('answers a hydration before the queued save that is refused right after it', async () => {
     let revision = 0
     const router = await createInstalledProfileRouter({
@@ -464,6 +526,10 @@ describe('installed Profile router', () => {
     const projection = projectionAt('idea-first')
     await expect(router.route(bridgeRequest('commit-gui-projection', { projection })))
       .resolves.toMatchObject({ ok: false, error: { code: 'conflict', currentRevision: 3 } })
+    const agent = router.openAgentService({ client: 'codex', sessionId: 'after-refused-save' })
+    if (!agent.ok) throw new Error(agent.message)
+    await expect(agent.value.status()).resolves
+      .toMatchObject({ ok: false, code: 'conflict', currentRevision: 3 })
 
     const answered: string[] = []
     await Promise.all([
@@ -2739,6 +2805,10 @@ describe('installed Profile router', () => {
       ok: false,
       error: { code: 'conflict', currentRevision: 5 },
     })
+    const agent = router.openAgentService({ client: 'codex', sessionId: 'before-first-hydration' })
+    if (!agent.ok) throw new Error(agent.message)
+    await expect(agent.value.status()).resolves
+      .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required' })
     await hydrateAndAcknowledge(router, 'after-restore')
     await expect(router.route(bridgeRequest('status', {}, 'status-after-recovery'))).resolves
       .toMatchObject({ ok: true, value: { revision: 5, state: 'ready' } })

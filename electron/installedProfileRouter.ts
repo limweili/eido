@@ -327,6 +327,13 @@ export async function createInstalledProfileRouter(
     return flushScheduler(scheduler)
   }
 
+  async function authoritativeRevision(): Promise<ProfileServiceResult<Readonly<{ revision: number }>>> {
+    const guard = rendererRehydrationGuard
+    return guard && guard.kind !== 'conflict' && authoritativeProfileId !== undefined
+      ? { ok: true, value: { revision: guard.revision } }
+      : flushActiveScheduler()
+  }
+
   async function flushScheduler(
     activeScheduler: ProfileGuiSaveScheduler<RendererProfileProjection, GuiProfileOwnerContext>,
   ): Promise<ProfileServiceResult<SchedulerFlushReceipt>> {
@@ -1128,12 +1135,12 @@ export async function createInstalledProfileRouter(
     const service: ProfileGatewaySessionService = Object.freeze({
       status() {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const status = await options.client.request('status', Object.freeze({}))
           if (status.ok && (
             status.value.profileId !== authoritativeProfileId
-            || status.value.revision !== flushed.value.revision
+            || status.value.revision !== current.value.revision
             || status.value.state !== 'ready'
             || status.value.dirty !== 'clean'
             || status.value.owner.mode !== 'mutable'
@@ -1146,8 +1153,8 @@ export async function createInstalledProfileRouter(
       },
       capabilities() {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const capabilities = await options.client.request('capabilities', Object.freeze({}))
           if (capabilities.ok && (
             capabilities.value.adapter !== 'sqlite'
@@ -1165,12 +1172,12 @@ export async function createInstalledProfileRouter(
       },
       query(request) {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const queried = await options.client.request('query', Object.freeze({ request }))
           if (queried.ok && (
             queried.value.profileId !== authoritativeProfileId
-            || queried.value.revision !== flushed.value.revision
+            || queried.value.revision !== current.value.revision
           )) {
             protocolCorruption('Live Agent query did not match active Profile authority')
           }
@@ -1179,15 +1186,15 @@ export async function createInstalledProfileRouter(
       },
       inspectResult(request) {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const inspected = await options.client.request(
             'inspect-result',
             Object.freeze({ request }),
           )
           if (inspected.ok && (
             inspected.value.profileId !== authoritativeProfileId
-            || inspected.value.revision !== flushed.value.revision
+            || inspected.value.revision !== current.value.revision
             || inspected.value.ideaId !== request.ideaId
             || inspected.value.resultCardId !== request.resultCardId
           )) {
@@ -1198,15 +1205,15 @@ export async function createInstalledProfileRouter(
       },
       agentCardNeighbors(request) {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const neighbors = await options.client.request(
             'agent-card-neighbors',
             Object.freeze({ request }),
           )
           if (neighbors.ok && (
             neighbors.value.profileId !== authoritativeProfileId
-            || neighbors.value.revision !== flushed.value.revision
+            || neighbors.value.revision !== current.value.revision
             || neighbors.value.ideaId !== request.ideaId
           )) {
             protocolCorruption('Live Agent neighbor read did not match active Profile authority')
@@ -1216,15 +1223,15 @@ export async function createInstalledProfileRouter(
       },
       agentCardSetBounds(request) {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const bounds = await options.client.request(
             'agent-card-set-bounds',
             Object.freeze({ request }),
           )
           if (bounds.ok && (
             bounds.value.profileId !== authoritativeProfileId
-            || bounds.value.revision !== flushed.value.revision
+            || bounds.value.revision !== current.value.revision
             || bounds.value.ideaId !== request.ideaId
           )) {
             protocolCorruption('Live Agent bounds read did not match active Profile authority')
@@ -1234,12 +1241,12 @@ export async function createInstalledProfileRouter(
       },
       changes(request) {
         return admit(async () => {
-          const flushed = await flushActiveScheduler()
-          if (!flushed.ok) return flushed
+          const current = await authoritativeRevision()
+          if (!current.ok) return current
           const changed = await options.client.request('changes', Object.freeze({ request }))
           if (changed.ok && (
             changed.value.profileId !== authoritativeProfileId
-            || changed.value.revision !== flushed.value.revision
+            || changed.value.revision !== current.value.revision
             || changed.value.since !== request.since
           )) {
             protocolCorruption('Live Agent change trail did not match active Profile authority')
