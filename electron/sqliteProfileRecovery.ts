@@ -141,6 +141,7 @@ type RecoveryCompletion = Readonly<{
 
 type VerifiedCandidate = Readonly<{
   manifest: RecoveryManifest
+  manifestSha256: string
   summary: ProfileRecoveryPointSummary
   databasePath: string
   setAside?: ProfileLogicalDocument
@@ -216,6 +217,7 @@ export type SqliteProfileRecoveryManagerOptions = Readonly<{
     afterStartFreshPromotionBeforeReopen?: () => void
     onReadGenerationsRoot?: (generationsRoot: string) => void
     onReadRetainedManifest?: (manifestPath: string) => void
+    identifyReader?: () => string | undefined
   }
 }>
 
@@ -254,6 +256,12 @@ CREATE TABLE IF NOT EXISTS profile_recovery_kept_copies (
   kept_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS profile_recovery_read_copies (
+  candidate_id TEXT PRIMARY KEY,
+  manifest_sha256 TEXT NOT NULL,
+  reader_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS profile_start_fresh_operations (
   operation_id TEXT PRIMARY KEY,
   quarantine_id TEXT NOT NULL UNIQUE,
@@ -289,6 +297,7 @@ export function createSqliteProfileRecoveryManager(
   const createOperationId = options.createOperationId ?? (() => randomUUID())
   const hydrateAsset: ProfileAssetHydrator = (payload) => options.blobStore.hydrateAsset(payload)
   const openRuntime = options.openProfileRuntime
+  const readerId = (options.testHooks?.identifyReader ?? (() => identifyReader(() => __filename)))()
 
   const manager: SqliteProfileRecoveryManager = {
     initialize(observed) {
@@ -692,10 +701,10 @@ WHERE identity = 1
     manager.observeRevision(revision)
     for (const candidate of readOwnGenerations(profileId)) {
       if (candidate.sourceRevision !== revision) continue
-      const existing = checkCandidateQuickly(candidate.candidateId)
-      if (!existing) continue
+      const summary = checkCandidateQuickly(candidate.candidateId, pointOptions?.beforeRestore)
+      if (!summary) continue
       if (pointOptions?.beforeRestore) keepCopy(candidate.candidateId)
-      return { summary: existing.summary }
+      return { summary }
     }
     const candidateId = createCandidateId(revision)
     requireCandidateId(candidateId)
@@ -712,6 +721,7 @@ WHERE identity = 1
     pointOptions: SqliteProfileRecoveryPointOptions | undefined,
   ): ProfileServiceResult<ProfileRecoveryPointSummary> {
     flushFile(databasePath)
+    const beforeInspection = fileDigest(databasePath)
     const inspected = inspectDatabase(databasePath)
     if (inspected.revision !== revision) {
       throw new Error('SQLite recovery backup did not preserve the admitted revision')
@@ -748,7 +758,10 @@ WHERE identity = 1
     )
     flushDirectory(candidateDirectory)
     flushDirectory(generationsRoot)
-    const verified = checkCandidateQuickly(candidateId)
+    if (beforeInspection.sha256 === database.sha256) {
+      rememberReadableCopy(candidateId, complete.manifestSha256)
+    }
+    const verified = checkCandidateQuickly(candidateId, pointOptions?.beforeRestore)
     if (pointOptions?.beforeRestore) {
       if (!verified) return profileServiceFailure('internal')
       keepCopy(candidateId)
@@ -816,6 +829,7 @@ WHERE identity = 1
     candidateId: string,
     trusted: Readonly<{ profileId: string | undefined; highWater: number }>,
     inspectCopy: (databasePath: string) => SqliteProfileRevisionInspection,
+    alreadyRead: (databasePath: string, manifestSha256: string) => boolean = () => false,
   ): VerifiedCandidate {
     requireCandidateId(candidateId)
     const candidateDirectory = ownedCandidateDirectory(generationsRoot, candidateId)
@@ -843,6 +857,12 @@ WHERE identity = 1
       || before.size !== manifest.database.size
       || complete.databaseSha256 !== before.sha256
     ) throw new Error('SQLite recovery database digest does not match its manifest')
+    const { manifestSha256 } = complete
+    if (alreadyRead(databasePath, manifestSha256)) {
+      return Object.freeze({
+        manifest, manifestSha256, databasePath, summary: summarizeCandidate(manifest),
+      })
+    }
     const inspected = inspectCopy(databasePath)
     const after = fileDigest(databasePath)
     if (
@@ -855,6 +875,7 @@ WHERE identity = 1
     ) throw new Error('SQLite recovery candidate is not closed over its manifest')
     return Object.freeze({
       manifest,
+      manifestSha256,
       databasePath,
       summary: summarizeCandidate(manifest),
       ...(inspected.setAside ? { setAside: inspected.setAside } : {}),
@@ -1137,19 +1158,64 @@ WHERE operation_id = ? AND state = ?
 
   function checkCandidateQuickly(
     candidateId: string,
-  ): VerifiedCandidate | undefined {
+    readAgain = false,
+  ): ProfileRecoveryPointSummary | undefined {
     try {
-      return checkCandidate(candidateId, readTrustedAuthority(), (databasePath) => (
-        inspectSqliteProfileRevisionDatabase({
+      let inspected = false
+      const candidate = checkCandidate(candidateId, readTrustedAuthority(), (databasePath) => {
+        inspected = true
+        return inspectSqliteProfileRevisionDatabase({
           databasePath,
           metadataOnly: true,
           setAsideUnreadable: true,
           legacyReadOnlyRecovery: true,
           ...(openRuntime ? { openRuntime } : {}),
         })
+      }, (databasePath, manifestSha256) => (
+        !readAgain
+        && ['-wal', '-shm', '-journal'].every((suffix) => !existsSync(`${databasePath}${suffix}`))
+        && isReadableCopy(candidateId, manifestSha256)
       ))
+      if (inspected) rememberReadableCopy(candidateId, candidate.manifestSha256)
+      return candidate.summary
     } catch {
       return undefined
+    }
+  }
+
+  function isReadableCopy(candidateId: string, manifestSha256: string): boolean {
+    if (!readerId) return false
+    try {
+      return options.sidecarRuntime.transaction('read', (connection) => connection.prepare(`
+SELECT 1 AS present
+FROM profile_recovery_read_copies
+WHERE candidate_id = ? AND manifest_sha256 = ? AND reader_id = ?
+`).get(candidateId, manifestSha256, readerId) !== undefined)
+    } catch {
+      return false
+    }
+  }
+
+  function rememberReadableCopy(candidateId: string, manifestSha256: string): void {
+    if (!readerId) return
+    try {
+      options.sidecarRuntime.transaction('write', (connection) => {
+        connection.exec(CREATE_RECOVERY_STATE_SQL)
+        for (const row of connection.prepare(`
+SELECT candidate_id FROM profile_recovery_read_copies
+`).all()) {
+          const readId = readString(row, 'candidate_id')
+          if (existsSync(ownedCandidateDirectory(generationsRoot, readId))) continue
+          connection.prepare('DELETE FROM profile_recovery_read_copies WHERE candidate_id = ?').run(readId)
+        }
+        connection.prepare(`
+INSERT INTO profile_recovery_read_copies (candidate_id, manifest_sha256, reader_id) VALUES (?, ?, ?)
+ON CONFLICT(candidate_id) DO UPDATE SET
+  manifest_sha256 = excluded.manifest_sha256,
+  reader_id = excluded.reader_id
+`).run(candidateId, manifestSha256, readerId)
+      })
+    } catch {
     }
   }
 
@@ -1341,6 +1407,17 @@ WHERE operation_id = ? AND state IN ('quarantined', 'staged')
       if (!staged) throw new Error('SQLite start-fresh operation is missing')
       return staged
     })
+  }
+}
+
+export function identifyReader(codePath: () => string): string | undefined {
+  try {
+    return sha256(Buffer.concat([
+      readFileSync(codePath()),
+      Buffer.from(process.versions.sqlite!, 'utf8'),
+    ]))
+  } catch {
+    return undefined
   }
 }
 
