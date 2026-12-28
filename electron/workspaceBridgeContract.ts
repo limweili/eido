@@ -5,11 +5,11 @@ export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f
 export const BOARD_FILES_ID = '00000000-0000-4000-8000-000000000000' as const
 export const MAX_RENDERED_PAGE = 24 * 1024 * 1024
 export type WorkspaceDescription = Readonly<{ id: string; name: string; readOnly?: true }>
-const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network', 'hidden-share'] as const
+const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network', 'hidden-share', 'protected', 'unchecked'] as const
 export type FolderRefusal = typeof FOLDER_REFUSALS[number]
 export type BoardFolders = Readonly<{
   workspaceId?: string
-  folders: readonly (WorkspaceDescription & { unavailable?: boolean; silent?: true })[]
+  folders: readonly (WorkspaceDescription & { unavailable?: boolean; silent?: true; unchecked?: true })[]
   refused?: FolderRefusal
 }>
 export type WorkspaceRoots = Readonly<{ editable: readonly string[]; readOnly: readonly string[] }>
@@ -145,11 +145,12 @@ function boardFolders(value: unknown): BoardFolders {
     || (value.refused !== undefined && !FOLDER_REFUSALS.includes(value.refused as FolderRefusal))
     || (value.workspaceId !== undefined && !validId(value.workspaceId)) || !Array.isArray(value.folders)
     || value.folders.some(folder => !record(folder)
-      || !exact(folder, ['id', 'name', ...['readOnly', 'unavailable', 'silent'].filter(key => folder[key] !== undefined)])
+      || !exact(folder, ['id', 'name', ...['readOnly', 'unavailable', 'silent', 'unchecked'].filter(key => folder[key] !== undefined)])
       || (folder.readOnly !== undefined && folder.readOnly !== true)
       || !validId(folder.id) || !validName(folder.name)
       || (folder.unavailable !== undefined && typeof folder.unavailable !== 'boolean')
-      || (folder.silent !== undefined && !(folder.silent === true && folder.unavailable)))
+      || (folder.silent !== undefined && !(folder.silent === true && folder.unavailable))
+      || (folder.unchecked !== undefined && !(folder.unchecked === true && folder.silent)))
     || new Set(value.folders.map(folder => folder.id)).size !== value.folders.length
     || (value.folders.length > 0) !== (value.workspaceId !== undefined)) return denied()
   return value as BoardFolders

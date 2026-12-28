@@ -114,12 +114,16 @@ describe('installed workspace bridge', () => {
     await expect(bridge.boardFolders!('board-a')).resolves.toMatchObject({ folders: [{ unavailable: true }] })
     const silent = { workspaceId: id, folders: [{ id, name: 'Away', unavailable: true, silent: true }] }
     await expect(createInstalledWorkspacesBridge(async () => silent).boardFolders!('board-a')).resolves.toEqual(silent)
+    const unchecked = { ...silent, refused: 'unchecked', folders: [{ ...silent.folders[0], unchecked: true }] }
+    await expect(createInstalledWorkspacesBridge(async () => unchecked).boardFolders!('board-a')).resolves.toEqual(unchecked)
     for (const value of [
       { folders: [{ id, name: 'Project' }] },
       { workspaceId: id, folders: [] },
       { workspaceId: id, folders: [{ id, name: 'Project', path: '/private' }] },
       { workspaceId: id, folders: [{ id, name: 'Project', silent: true }] },
       { workspaceId: id, folders: [{ id, name: 'Project', unavailable: true, silent: 'yes' }] },
+      { workspaceId: id, folders: [{ id, name: 'Project', unavailable: true, unchecked: true }] },
+      { workspaceId: id, folders: [{ id, name: 'Project', unavailable: true, silent: true, unchecked: 'yes' }] },
     ]) {
       const invalid = createInstalledWorkspacesBridge(async () => value)
       await expect(invalid.boardFolders!('board-a')).rejects.toThrow('denied')

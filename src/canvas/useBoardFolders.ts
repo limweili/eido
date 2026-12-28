@@ -40,9 +40,11 @@ export async function changeBoardFolders(ideaId: string, action: Operation) {
       return
     }
     const missing = next.folders.some(folder => folder.unavailable)
+    const unchecked = (folders: BoardFolders['folders']) => folders.some(folder => folder.unchecked)
+    const outdated = before.refused === 'unchecked' && unchecked(before.folders) && !unchecked(next.folders)
     const failed = recheck && before.status === 'error' && next.folders.some(folder => folder.silent)
     useFolders.setState({
-      ...next, ...(loading && before.refused && (recheck || !missing) ? { refused: before.refused } : {}), ideaId, status: failed ? 'error' : 'ready', rechecks,
+      ...next, ...(loading && before.refused && !outdated && (recheck || !missing) ? { refused: before.refused } : {}), ideaId, status: failed ? 'error' : 'ready', rechecks,
     }, true)
   } catch {
     if (request === latest) useFolders.setState({ ...before, ideaId, rechecks, status: recheck ? before.status : 'error' }, true)

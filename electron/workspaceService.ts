@@ -39,6 +39,10 @@ class WorkspaceFolderProtected extends Data.TaggedError('WorkspaceFolderProtecte
   override readonly message = 'Choose a project folder outside Eido app data, rather than your home folder or an entire drive.'
 }
 
+class WorkspaceFolderUnchecked extends Data.TaggedError('WorkspaceFolderUnchecked') {
+  override readonly message = 'Eido could not compare this folder with your home folder and its own data'
+}
+
 class WorkspaceFolderRefused extends Data.TaggedError('WorkspaceFolderRefused')<{ reason: FolderRefusal }> {}
 
 class WorkspaceFilesFailed extends Data.TaggedError('WorkspaceFilesFailed')<{ cause: unknown }> {}
@@ -50,6 +54,7 @@ type WorkspaceFailure =
   | WorkspaceBoardUnavailable
   | WorkspaceFolderUnavailable
   | WorkspaceFolderProtected
+  | WorkspaceFolderUnchecked
   | WorkspaceFolderRefused
   | WorkspaceFilesFailed
   | WorkspaceHostFailed
@@ -202,7 +207,7 @@ export function createWorkspaceService(options: Readonly<{
     if (!selected) return { folders: [] }
     const folders = yield* Effect.forEach(selected.folders, (binding) => Effect.match(resolveBinding(binding), {
       onSuccess: () => describeFolder(binding),
-      onFailure: (failure) => ({ ...describeFolder(binding), unavailable: true as const, ...(isSilent(failure) ? { silent: true as const } : {}) }),
+      onFailure: (failure) => ({ ...describeFolder(binding), unavailable: true as const, ...unanswered(failure) }),
     }), { concurrency: 'unbounded' })
     if (boards.get(ideaId) !== selected) return yield* boardFolders(ideaId)
     return { workspaceId: selected.workspaceId, folders }
@@ -280,7 +285,11 @@ export function createWorkspaceService(options: Readonly<{
       if (!change || choosing.canceled) return undefined
       return yield* changeBoard(ideaId, folders => choosing.canceled ? folders : change(folders))
     }).pipe(
-      Effect.catchTag('WorkspaceFolderRefused', ({ reason }) => Effect.succeed(reason)),
+      Effect.catchTags({
+        WorkspaceFolderRefused: ({ reason }) => Effect.succeed(reason),
+        WorkspaceFolderProtected: () => Effect.succeed('protected' as const),
+        WorkspaceFolderUnchecked: () => Effect.succeed('unchecked' as const),
+      }),
       Effect.ensuring(Effect.sync(() => { chooser = undefined })),
     )
     if (typeof added === 'string') return { ...(yield* boardFolders(ideaId)), refused: added }
@@ -387,17 +396,18 @@ export function createWorkspaceService(options: Readonly<{
 
   const assertAllowedFolder = Effect.fnUntraced(function* (folder: Omit<Binding, 'id' | 'name'>) {
     const locate = (place: string) => networkComputer(place) && !networkComputer(folder.path)
-      ? Effect.succeed(path.resolve(place)) : canonicalLocation(place)
+      ? Effect.succeed(path.resolve(place)) : Effect.mapError(canonicalLocation(place), () => new WorkspaceFolderUnchecked())
     const home = yield* locate(options.homeDirectory ?? os.homedir())
     const protectedPaths = yield* Effect.forEach(
       [...(options.protectedDirectories ?? []), ...(options.root ? [options.root] : [])],
       locate, { concurrency: 'unbounded' },
     )
-    const parent = yield* files(() => stat(path.dirname(folder.path), { bigint: true }))
-    if (String(parent.dev) !== folder.device || isProtectedWorkspacePath(folder.path, home, protectedPaths)
-      || (yield* isProtectedOnDisk(folder, home, protectedPaths, diskLookupMs))) {
-      return yield* new WorkspaceFolderProtected()
-    }
+    if (isProtectedWorkspacePath(folder.path, home, protectedPaths)) return yield* new WorkspaceFolderProtected()
+    const parent = yield* files(() => stat(path.dirname(folder.path), { bigint: true })).pipe(
+      Effect.mapError(failure => isSilent(failure) ? failure : new WorkspaceFolderUnchecked()),
+    )
+    if (String(parent.dev) !== folder.device) return yield* new WorkspaceFolderProtected()
+    yield* refuseProtectedOnDisk(folder, home, protectedPaths, diskLookupMs)
   })
 
   return Object.freeze({
@@ -535,25 +545,29 @@ const refusalOnDisk = Effect.fnUntraced(function* (added: readonly Binding[], fo
   return undefined
 })
 
-const isProtectedOnDisk = Effect.fnUntraced(function* (
+const refuseProtectedOnDisk = Effect.fnUntraced(function* (
   folder: DiskFolder, home: string, protectedDirectories: readonly string[], lookupMs: number,
 ) {
-  if (!isNetworkPath(folder.path)) return false
+  if (!isNetworkPath(folder.path)) return
   const local = [...new Set([home, ...protectedDirectories])].filter(directory => !isNetworkPath(directory))
   const places = [...new Set(local.flatMap(withParents))]
   const answers = yield* Effect.forEach(places, entryOnDisk, { concurrency: 'unbounded' })
-  if (answers.includes(undefined)) return true
+  if (answers.includes(undefined)) return yield* new WorkspaceFolderUnchecked()
   const found = new Map(places.map((place, index) => [place, answers[index]]))
-  let lineage: DiskEntry[] | undefined
-  for (const directory of local) {
-    const entries = withParents(directory).map(place => found.get(place))
-    if (!entries.some(entry => entry?.device === folder.device)) continue
-    if (entries.some(entry => entry && sameEntry(entry, folder))) return true
-    lineage ??= yield* lineageOnDisk(folder, lookupMs)
-    const own = entries[0]
-    if (!lineage || (own && protectedDirectories.includes(directory) && lineage.some(entry => sameEntry(entry, own)))) return true
+  const nearby = local.filter(directory => withParents(directory).some(place => found.get(place)?.device === folder.device))
+  if (!nearby.length) return
+  const contains = (directory: string) => withParents(directory).some((place) => {
+    const entry = found.get(place)
+    return entry && sameEntry(entry, folder)
+  })
+  if (nearby.some(contains)) return yield* new WorkspaceFolderProtected()
+  const lineage = yield* lineageOnDisk(folder, lookupMs)
+  if (!lineage) return yield* new WorkspaceFolderUnchecked()
+  const isInside = (directory: string) => {
+    const own = found.get(directory)
+    return own && protectedDirectories.includes(directory) && lineage.some(entry => sameEntry(entry, own))
   }
-  return false
+  if (nearby.some(isInside)) return yield* new WorkspaceFolderProtected()
 })
 
 export function isProtectedWorkspacePath(
@@ -566,6 +580,11 @@ export function isProtectedWorkspacePath(
 }
 
 const isSilent = (failure: WorkspaceFailure) => failure._tag === 'WorkspaceFilesFailed' && failure.cause instanceof NetworkSilent
+
+function unanswered(failure: WorkspaceFailure): Pick<BoardFolders['folders'][number], 'silent' | 'unchecked'> {
+  if (failure._tag === 'WorkspaceFolderUnchecked') return { silent: true, unchecked: true }
+  return isSilent(failure) ? { silent: true } : {}
+}
 
 const canonicalLocation = (candidate: string): Effect.Effect<string, WorkspaceFilesFailed> => files(() => realpath(candidate)).pipe(
   Effect.catch((failure) => {
