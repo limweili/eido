@@ -181,6 +181,12 @@ describe('stopping a Windows sign-in without its browser', () => {
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
   })
 
+  it.each(['cmd', 'C:\\WINDOWS\\system32\\CMD.EXE'])('looks for the tool behind %s', async (shell) => {
+    powershellAnswers(null, 'starter found')
+    await expect(stopToolOnly(signIn(shell), 'powershell.exe')).resolves.toBe(true)
+    expect(String(vi.mocked(execFile).mock.calls[0]![1])).toContain("'cmd.exe', 'cmd.exe'")
+  })
+
   it('leaves an ended sign-in alone', async () => {
     const child = signIn('cmd.exe')
     child.exitCode = 0
@@ -206,6 +212,10 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
     [301, 'node.exe', 300, 11],
     [500, 'Other Shell.exe', EIDO, 10],
     [501, 'node.exe', 500, 11],
+    [502, 'other shell.exe', 500, 11],
+    [503, 'node.exe', 502, 12],
+    [504, 'cmd.exe', 500, 11],
+    [505, 'node.exe', 504, 12],
   ].map(([id, name, parent, created]) => (
     `[pscustomobject]@{ ProcessId = ${id}; Name = '${name}'; ParentProcessId = ${parent}; CreationDate = ${created} }`
   ))
@@ -231,7 +241,7 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
     await expect(run([...scripts, "'starter 500'", stopToolsScript(500, EIDO, 'other shell.exe')])).resolves.toEqual({ failed: false, lines: [
       'starter 100', 'starter found', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104',
       'starter 200', 'starter 300', 'starter 400',
-      'starter 500', 'starter found', '501', 'stopped 501',
+      'starter 500', 'starter found', ...['501', '502', '504', '503', '505'].flatMap((id) => [id, `stopped ${id}`]),
     ] })
   }, 30_000)
 
