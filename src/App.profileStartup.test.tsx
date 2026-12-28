@@ -37,16 +37,18 @@ describe('installed Profile startup surfaces', () => {
     const user = userEvent.setup()
     const at = '2026-07-19T02:30:00.000Z'
     const boardsToDeleteForRoom = () => [['photos', 12, 40, false], ['plan', 1, 0, true]].map(([id, cardCount, size, lastOpen]) => ({
-      idea: { id: id as string, name: 'Untitled idea', createdAt: at, updatedAt: at, lastOpenedAt: at },
+      id: id as string, name: 'Untitled idea', updatedAt: at,
       cardCount: cardCount as number, roomUsed: (size as number) * 1024 * 1024, lastOpen: lastOpen as boolean,
     }))
     let finish = (_deleted: boolean) => {}
     const deleteBoardAfterRefusedSave = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve }))
+    let finishBackup = (_result: { missingFiles: number }) => {}
     const backUpAfterRefusedSave = vi.fn<() => Promise<{ missingFiles: number } | 'cancelled' | 'failed'>>()
       .mockResolvedValueOnce('failed')
       .mockResolvedValueOnce('cancelled')
       .mockResolvedValueOnce({ missingFiles: 0 })
       .mockResolvedValueOnce({ missingFiles: 2 })
+      .mockReturnValueOnce(new Promise((resolve) => { finishBackup = resolve }))
     const before = useGraph.getState()
     useGraph.setState({ profileStartupErrorKind: 'too-large', boardsToDeleteForRoom, deleteBoardAfterRefusedSave, backUpAfterRefusedSave })
     render(<OverlayProvider><ProfileStartupSurface state="failed" /></OverlayProvider>)
@@ -68,6 +70,10 @@ describe('installed Profile startup surfaces', () => {
       await user.click(screen.getByRole('button', { name: words.backupAllBoards }))
       expect(screen.getByRole('status').textContent).toBe(said)
     }
+    await user.click(screen.getByRole('button', { name: words.backupAllBoards }))
+    expect(screen.getByText(words.backupForRoomRunning)).toBeInTheDocument()
+    for (const button of screen.getAllByRole('button', { name: /^Delete / })) expect(button).toBeDisabled()
+    await act(async () => finishBackup({ missingFiles: 0 }))
     await answer(words.cancel)
     await vi.waitFor(() => expect(document.querySelector('[role=dialog]')).toBeNull())
     expect(deleteBoardAfterRefusedSave).not.toHaveBeenCalled()

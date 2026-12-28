@@ -113,7 +113,7 @@ export const words = {
   profileChangeTooLargeHint:
     'Eido has no room for it. Delete a Board here. Or close Eido, open it again, and remove pictures and files from Cards. Deleting a Card makes no room.',
   boardDeleteForRoomConsequence:
-    "This deletes its Cards, its history and the files AI saved for it. You can't undo this. An earlier copy may still hold the Board for a few days. To be safe, back up all Boards first. Folders you added are not affected.",
+    "This deletes its Cards, its history and the files AI saved for it. You can't undo this. To keep a copy of its Cards and history, back up all Boards first. The files AI saved for it are not in a backup, and you can't get those files back. Folders you added are not affected.",
   backupForRoomRunning: 'Backing up',
   backupForRoomSaved: 'The backup is saved.',
   backupForRoomFailed: "Eido couldn't save a backup. Your Boards are still here.",

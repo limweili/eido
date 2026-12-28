@@ -12,7 +12,7 @@ import {
 import { flushDeferredPackagedProfileState, profileRendererCheckpointPersistence } from '../src/graph/store/profileCapture'
 import { ASK_V3_META_KEY } from '../src/brain/askMode'
 import type { Card, SavedBoard } from '../src/graph/types'
-import { PROFILE_OPENING_MARGIN_BYTES, PROFILE_ROOM_BYTES } from '../src/persistence/profileRoom'
+import { PROFILE_OPENING_MARGIN_BYTES, PROFILE_ROOM_BYTES, profileRoomUsed } from '../src/persistence/profileRoom'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
 import { noteLinkPreviews } from '../src/shared/linkPreview'
 import { createInstalledProfileRouter } from './installedProfileRouter'
@@ -351,9 +351,9 @@ it.each([
   markLinks()
   expect(await stopped.save()).toBe('too-large')
   expect(store().boardsToDeleteForRoom()).toMatchObject([
-    { idea: { id: 'other' }, cardCount: 1, lastOpen: false },
-    { idea: { id: 'open' }, cardCount: 30, lastOpen: true },
-    { idea: { id: 'third' }, cardCount: 1, lastOpen: false },
+    { id: 'other', cardCount: 1, lastOpen: false },
+    { id: 'open', cardCount: 30, lastOpen: true },
+    { id: 'third', cardCount: 1, lastOpen: false },
   ])
   expect(store().boardsToDeleteForRoom()[0]!.roomUsed).toBeGreaterThan(250_000)
   const pressedTwice = [store().deleteBoardAfterRefusedSave(deleted), store().deleteBoardAfterRefusedSave('third')]
@@ -368,8 +368,36 @@ it.each([
   expect((await eido.saved()).activeIdeaId).toBe(left[0])
 }, 60_000)
 
+it('lists the Boards to delete as they are saved, without the refused change', async () => {
+  const boards = {
+    open: board([note('typed', 'x'), note('removed', 'y')]), other: board([note('long', 'w'.repeat(5_000))]),
+  }
+  const { root, used } = await savedProfile(boards)
+  limitTo(used + 5_000)
+  const full = await start(root, boards)
+  store().setCardTitle('typed', 'saved')
+  expect(await full.save()).toBeNull()
+  store().deleteCard('removed')
+  store().setCardTitle('typed', 't'.repeat(60_000))
+  store().deleteCard('typed')
+  expect(await full.save()).toBe('too-large')
+  expect(store().cards).toEqual([])
+  const { boards: onDisk } = await full.saved()
+  expect(onDisk.open!.cards.length).toBeGreaterThan(0)
+  const listed = store().boardsToDeleteForRoom()
+  expect(listed).toMatchObject(['other', 'open'].map((id) => ({
+    id, name: id, updatedAt: onDisk[id]!.updatedAt, cardCount: onDisk[id]!.cards.length, lastOpen: id === 'open',
+  })))
+  for (const { id, roomUsed } of listed) {
+    expect(Math.abs(roomUsed - profileRoomUsed(onDisk[id]!))).toBeLessThan(1_000)
+  }
+}, 60_000)
+
 it('saves a full backup of every Board after a refused change, then still deletes one', async () => {
-  const boards = { first: board([note('typed', 'x')]), other: board([note('long', 'w'.repeat(5_000))]) }
+  const boards = {
+    first: board([note('typed', 'x')]),
+    other: board([note('long', 'w'.repeat(5_000), { assets: [picture()] })]),
+  }
   const { root, used } = await savedProfile(boards)
   limitTo(used + 5_000)
   const full = await start(root, boards)
@@ -379,6 +407,10 @@ it('saves a full backup of every Board after a refused change, then still delete
   expect(await store().backUpAfterRefusedSave()).toBe('cancelled')
   backupPath = path.join(root, 'kept.eido')
   expect(await store().backUpAfterRefusedSave()).toEqual({ missingFiles: 0 })
+  rmSync(path.join(root, 'profile.sqlite.blobs', 'sha256'), { recursive: true })
+  backupPath = path.join(root, 'without-picture.eido')
+  expect(await store().backUpAfterRefusedSave()).toEqual({ missingFiles: 1 })
+  backupPath = path.join(root, 'kept.eido')
   expect(await store().deleteBoardAfterRefusedSave('other')).toBe(true)
   await full.close()
 

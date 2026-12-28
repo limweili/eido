@@ -13,10 +13,10 @@ const messages = {
 
 export function MakeRoom() {
   const listBoards = useGraph((store) => store.boardsToDeleteForRoom)
-  const boards = useMemo(() => listBoards().map(({ idea, cardCount, roomUsed, lastOpen }) => ({
-    id: idea.id,
-    name: idea.name,
-    details: boardForRoomDetails(formatCondensedDate(idea.updatedAt), cardCount, roomUsed, lastOpen),
+  const boards = useMemo(() => listBoards().map(({ id, name, updatedAt, cardCount, roomUsed, lastOpen }) => ({
+    id,
+    name,
+    details: boardForRoomDetails(formatCondensedDate(updatedAt), cardCount, roomUsed, lastOpen),
   })), [listBoards])
   const deleteBoard = useGraph((store) => store.deleteBoardAfterRefusedSave)
   const backUp = useGraph((store) => store.backUpAfterRefusedSave)

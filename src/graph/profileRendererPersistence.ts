@@ -171,6 +171,7 @@ export type ProfileRendererPersistence = Readonly<{
   renameCurrentIdea(name: string, targetIdeaId?: string): Promise<ProfileRendererHydration>
   deleteIdea(id: string, options?: Readonly<{ inOneSave?: boolean }>): Promise<ProfileRendererHydration>
   openSavedProfileAfterRefusedSave?(): Promise<ProfileRendererPersistence>
+  getBoardsBeforeRefusedSave?(): Readonly<Record<string, SavedBoard>>
   duplicateIdea(sourceIdeaId: string, name?: string): Promise<ProfileRendererLifecycleResult>
   duplicateCurrentIdea(name?: string): Promise<ProfileRendererLifecycleResult>
   exportPortable(request: ProfileRendererPortableExportRequest): Promise<ProfileBridgePortableExportResult>
@@ -729,6 +730,7 @@ export function createProfileRendererPersistence(
   let projection: RendererProfileProjection | undefined
   let boardsCache: Readonly<Record<string, SavedBoard>> | undefined
   let serverBoards: Readonly<Record<string, SavedBoard>> | undefined
+  let boardsBeforeRefusedSave: Readonly<Record<string, SavedBoard>> | undefined
   let templateSources: Readonly<Record<string, Readonly<{
     mod: ProfileModDocument
     revision: ProfileModTemplateRevision
@@ -981,6 +983,7 @@ export function createProfileRendererPersistence(
     const wholeProjection = (addsBoard && withWholeClosedBoards(queuedProjection, submittedBoards))
       || queuedProjection
     const submittedProjection = withoutOutdatedOrigins(wholeProjection, submittedBoards, savedTemplates)
+    const boardsBeforeSave = serverBoards
     serverBoards = submittedBoards
     const originIds = Object.keys(submittedProjection.newModOrigins)
     for (const originId of originIds) {
@@ -996,6 +999,7 @@ export function createProfileRendererPersistence(
           submitImmediately(next.generation, stripConsumedOrigins(next.projection), next.boards)
         } else if (terminalError) {
           queuedCommit = undefined
+          boardsBeforeRefusedSave = boardsBeforeSave
         }
         signalState()
       })
@@ -2556,6 +2560,9 @@ export function createProfileRendererPersistence(
           throw error
         }
       })
+    },
+    getBoardsBeforeRefusedSave() {
+      return boardsBeforeRefusedSave ?? serverBoards ?? Object.freeze({})
     },
     async openSavedProfileAfterRefusedSave() {
       if (terminalError?.failure?.code !== 'idea-remap-too-large') {

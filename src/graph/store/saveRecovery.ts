@@ -2,7 +2,6 @@ import { newId } from '../../shared/ids'
 import { saveIdeaBoard } from '../save'
 import { profileRoomUsed } from '../../persistence/profileRoom'
 import type { ProfileRendererPersistence } from '../profileRendererPersistence'
-import type { IdeaSummary } from '../types'
 import type { SetGraph, GetGraph } from './types'
 import { packagedDeletingIds, sessionModOrigins, stagedModOrigins, shared } from './sharedState'
 import type { BoardSaving } from './boardSaving'
@@ -13,7 +12,9 @@ import { packagedProfilePersistence } from './profileSession'
 import { trackActiveProfileTransition } from './profileTransitions'
 
 export type BoardToDeleteForRoom = Readonly<{
-  idea: IdeaSummary
+  id: string
+  name: string
+  updatedAt: string
   cardCount: number
   roomUsed: number
   lastOpen: boolean
@@ -128,14 +129,19 @@ export function createSaveRecoveryActions(
     },
 
     boardsToDeleteForRoom: () => {
-      const boards = packagedProfilePersistence()?.getCachedBoards?.() ?? {}
+      const boards = packagedProfilePersistence()?.getBoardsBeforeRefusedSave?.() ?? {}
       const { ideas, currentIdeaId } = get()
-      return ideas.map((idea) => ({
-        idea,
-        cardCount: boards[idea.id]?.cards.length ?? 0,
-        roomUsed: profileRoomUsed(boards[idea.id]),
-        lastOpen: idea.id === currentIdeaId,
-      })).sort((left, right) => right.roomUsed - left.roomUsed)
+      return ideas.flatMap(({ id, name }) => {
+        const board = boards[id]
+        return board ? [{
+          id,
+          name,
+          updatedAt: board.updatedAt,
+          cardCount: board.cards.length,
+          roomUsed: profileRoomUsed(board),
+          lastOpen: id === currentIdeaId,
+        }] : []
+      }).sort((left, right) => right.roomUsed - left.roomUsed)
     },
 
     deleteBoardAfterRefusedSave: async (id) => {
