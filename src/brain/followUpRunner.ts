@@ -460,10 +460,14 @@ export async function runFollowUp(
     const folder = currentProvider !== 'openrouter' && workspaceId ? await window.eidoWorkspaces?.describe(workspaceId) : undefined
     return folder?.readOnly ? undefined : folder?.name
   }
-  const confirmReplay = async (instruction: string) => !opts.confirmReplay || opts.confirmReplay({
-    instruction, provider: currentProvider, model, files: replayAssets().map(asset => asset.name), signal: controller.signal,
-    folder: await editableFolder(),
-  })
+  const confirmReplay = async (instruction: string) => {
+    if (!opts.confirmReplay) return true
+    const sent = withoutImagesNotSent({ instruction, assets: replayAssets() }, currentProvider, model)
+    return opts.confirmReplay({
+      instruction: sent.instruction, provider: currentProvider, model, files: sent.assets.map(asset => asset.name),
+      signal: controller.signal, folder: await editableFolder(),
+    })
+  }
   const sourceIdeaId = state.currentIdeaId
   const sourceRunId = version.fromRunId
   const sourceCreatedAt = version.createdAt

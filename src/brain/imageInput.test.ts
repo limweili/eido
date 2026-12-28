@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { imagesNotSent, saysImagesNotSent, withoutImagesNotSent } from './imageInput'
 import {
-  getOpenRouterCatalogSnapshot, parseOpenRouterCatalogEntry, resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel,
+  ensureOpenRouterCatalogFresh, getOpenRouterCatalogSnapshot, parseOpenRouterCatalogEntry, resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel,
 } from './openRouterCatalog'
 
 const createdAt = '2026-01-01T00:00:00.000Z'
@@ -70,7 +70,11 @@ describe('images for a model', () => {
     expect(imagesNotSent(prompt.assets, 'openrouter', 'maker/reads-text')).toEqual([])
     expect(getOpenRouterCatalogSnapshot().models.map((item) => [item.id, item.supportsVision]).sort())
       .toEqual([['maker/reads-images', true], ['maker/reads-text', undefined], ['maker/unclear', undefined]])
-    expect([getOpenRouterCatalogSnapshot().fetchedAt, getOpenRouterCatalogSnapshot().models.length]).toEqual([0, 3])
+    const fetchMock = vi.fn(async () => { throw new Error('offline') })
+    vi.stubGlobal('fetch', fetchMock)
+    void ensureOpenRouterCatalogFresh()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
   })
 
   it('can tell from the saved text which images were left out', () => {

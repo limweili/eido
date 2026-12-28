@@ -293,8 +293,17 @@ describe('runFollowUp', () => {
     }] }]
     await expect(runFollowUp('v1', 'Look.', { stream, inputs })).resolves.toMatchObject({ ok: true })
     await expect(runFollowUp('v1', 'Again.', { stream })).resolves.toMatchObject({ ok: true })
-    resetOpenRouterCatalogForTests()
     expect(sent).toEqual([[count, count === 0], [count, count === 0]])
+
+    useGraph.setState(({ outputs }) => ({ outputs: outputs.map((output) => ({ ...output, versions: output.versions.map((version) => ({
+      ...version, followUpThread: { ...version.followUpThread!, messages: version.followUpThread!.messages.map((message) => ({ ...message, provider: 'codex' as const })) },
+    })) })) }))
+    const confirmReplay = vi.fn(async (_preview: { instruction: string; files: string[] }) => false)
+    await runFollowUp('v1', 'Third.', { stream, confirmReplay })
+    resetOpenRouterCatalogForTests()
+    expect(confirmReplay).toHaveBeenCalledOnce()
+    expect(confirmReplay.mock.calls[0]![0].files).toHaveLength(count)
+    expect(confirmReplay.mock.calls[0]![0].instruction.includes('cannot read pictures: "chart.png"')).toBe(count === 0)
   })
 
   it('stops streaming and preserves the partial assistant reply', async () => {
