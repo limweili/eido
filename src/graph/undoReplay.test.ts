@@ -24,7 +24,7 @@ vi.mock('./commitFunnel', async (importOriginal) => {
   }
 })
 
-import { applyRingPatches, getActorId } from './commitFunnel'
+import { applyRingPatches, captureCommitPatches, getActorId } from './commitFunnel'
 import { useGraph } from './store'
 
 const COLLECTIONS = [
@@ -473,9 +473,26 @@ describe('undo keeps what did not change', () => {
   })
 
   it('reports a content change on a Card whose place changes in the same undo', () => {
-    useGraph.getState().addCard('note', { x: 900, y: 900 })
-    useGraph.getState().setCardText('note-1', 'later text')
-    useGraph.getState().setCardSize('note-1', { width: 400, height: 300 }, { recordHistory: false })
+    const { next, forwardPatches, inversePatches } = captureCommitPatches(boardOfStore(), (draft) => {
+      const index = draft.cards.findIndex(({ id }) => id === 'note-1')
+      draft.cards[index] = {
+        ...draft.cards[index]!,
+        title: 'resized and named in one step',
+        size: { width: 400, height: 300 },
+      }
+    })
+    useGraph.setState({
+      ...next,
+      undoStack: [{
+        kind: 'patches',
+        id: 'entry',
+        commitId: 'commit',
+        label: 'Resize and name',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        forwardPatches,
+        inversePatches,
+      }],
+    })
     useGraph.getState().undo()
     const { change } = useGraph.getState().lastBoardChange!
     expect(change.cards?.updated).toEqual(['note-1'])
