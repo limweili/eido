@@ -47,6 +47,7 @@ import { canJoinGroup, placeCreatedCard, reconcileGroupMembership } from '../car
 import { captureDirectProfileModOrigin } from '../profileModOrigins'
 import type { DuplicateCardsOptions, SetGraph, GetGraph, GraphCore } from './types'
 import { shared } from './sharedState'
+import { flushLiveText } from './profileTransitions'
 import { pinInheritedAiSelection } from './aiSettings'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -274,6 +275,7 @@ export function createCardActions(
 
     deleteCard: (id) => {
       if (!profileMutationAdmitted()) return
+      flushLiveText()
       const graph = get().graph()
       const candidate = graph.cardById(id)
       if (!candidate) return

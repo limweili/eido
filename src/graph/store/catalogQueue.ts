@@ -5,6 +5,7 @@ import {
   packagedDeletingAdmissionSeq,
   shared,
 } from './sharedState'
+import { saveTextHeldForSave } from './profileCapture'
 
 export function notifyPackagedDeletingWaiters(id: string): void {
   const waiters = packagedDeletingWaiters.get(id)
@@ -49,6 +50,7 @@ export function enqueueStoreCatalogOp<Result>(operation: () => Promise<Result>):
       return await operation()
     } finally {
       shared.storeCatalogOpDepth -= 1
+      saveTextHeldForSave()
       resolveTail()
     }
   }

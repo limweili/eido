@@ -25,6 +25,7 @@ import {
   advancePackagedBoardActivationEpoch,
   cancelDeferredPackagedProfileCapture,
   flushDeferredPackagedProfileState,
+  isTextHeldForSave,
 } from './profileCapture'
 import {
   packagedProfilePersistence,
@@ -198,6 +199,7 @@ export function createProfileAuthority(
   }
 
   const restorePackagedSaveStateAfterPicker = () => {
+    if (isTextHeldForSave()) return
     set({
       saveState: shared.packagedCatalogReconcileRequired || shared.deferredPackagedProfileCapturePending
         ? 'failed'

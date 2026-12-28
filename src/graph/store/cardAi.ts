@@ -69,7 +69,11 @@ export type CardAiActions = {
   clearCardResearchJob: (cardId: string, expectedJobId?: string, targetIdeaId?: string | null) => void
   setCardProvider: (id: string, provider: AiProvider) => void
   setCardAiModel: (id: string, model: string, provider: AiProvider, effort?: ReasoningEffort) => void
-  updateAskV3State: (id: string, updater: (current: AskV3State) => AskV3State) => void
+  updateAskV3State: (
+    id: string,
+    updater: (current: AskV3State) => AskV3State,
+    options?: Readonly<{ streamedText?: boolean }>,
+  ) => void
   createDebateFromSelection: (noteIds: string[]) => string | undefined
   createNoteFromAskMessage: (askCardId: string, text: string, title?: string) => string | undefined
   setConversationStyle: (id: string, style: ConversationStyle) => void
@@ -323,7 +327,7 @@ export function createCardAiActions(
       })
     },
 
-    updateAskV3State: (id, updater) => {
+    updateAskV3State: (id, updater, options) => {
       if (!profileMutationAdmitted()) return
       const settings = get().settings
       writeBoardState((draft) => {
@@ -338,7 +342,9 @@ export function createCardAiActions(
         })
         const next = updater(current)
         card.meta = writeAskV3Meta(card.meta, next)
-      })
+      }, options?.streamedText
+        ? { persist: false, refreshBrowserPendingSave: true, pendingSaveTiming: 'after-current-save' }
+        : {})
     },
 
     createDebateFromSelection: (noteIds) => {

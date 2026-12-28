@@ -2,6 +2,7 @@ import { AlertTriangle, Check, Globe } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useGraph } from '../graph/store'
+import { useSteadySaveState } from './useSteadySaveState'
 import { boardWindowCountLabel, filesMissingFromExportMessage, words } from '../shared/words'
 import { Button, useExitPresence, useFloatingPortalDestination } from '../ui/primitives'
 import { useFloatingLayer, type FloatingDismissReason } from '../ui/primitives/floating'
@@ -52,6 +53,7 @@ export function SaveStatusPopover({
   const [retrying, setRetrying] = useState(false)
 
   const saveState = useGraph((s) => s.saveState)
+  const shownSaveState = useSteadySaveState()
   const lastSavedAt = useGraph((s) => s.lastSavedAt)
   const storageStatus = useGraph((s) => s.storageStatus)
   const persistenceKind = useGraph((s) => s.persistenceKind)
@@ -133,7 +135,7 @@ export function SaveStatusPopover({
 
   const showRetryButton = saveState === 'failed' || retrying
   const countLabel =
-    saveState === 'failed' || saveState === 'saving'
+    shownSaveState === 'failed' || shownSaveState === 'saving'
       ? words.saveStatusInWindowLabel
       : words.saveStatusBoardsLabel
 
@@ -184,19 +186,19 @@ export function SaveStatusPopover({
       <div
         className={[
           'save-status-popover__head',
-          saveState === 'failed' && 'save-status-popover__head--failed',
-          saveState !== 'failed' && isBrowser && 'save-status-popover__head--browser',
-          saveState === 'saved' && !isBrowser && 'save-status-popover__head--ok',
+          shownSaveState === 'failed' && 'save-status-popover__head--failed',
+          shownSaveState !== 'failed' && isBrowser && 'save-status-popover__head--browser',
+          shownSaveState === 'saved' && !isBrowser && 'save-status-popover__head--ok',
         ]
           .filter(Boolean)
           .join(' ')}
       >
-        {saveState === 'failed' ? (
+        {shownSaveState === 'failed' ? (
           <>
             <AlertTriangle aria-hidden="true" focusable="false" />
             <span className="t-title">{words.saveStatusFailedTitle}</span>
           </>
-        ) : saveState === 'saving' ? (
+        ) : shownSaveState === 'saving' ? (
           <>
             <span className="t-title">{words.saving}</span>
             <span className="save-state__pulse" aria-hidden="true" />
@@ -215,9 +217,9 @@ export function SaveStatusPopover({
       </div>
 
       <p className="save-status-popover__detail t-hint">
-        {saveState === 'failed'
+        {shownSaveState === 'failed'
           ? words.saveStatusFailedHint
-          : saveState === 'saving'
+          : shownSaveState === 'saving'
             ? words.saveStatusSaving
             : healthyCopy}
       </p>

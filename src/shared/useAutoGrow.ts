@@ -29,23 +29,73 @@ export function applyAutoGrow(
   el.style.height = `${el.scrollHeight}px`
 }
 
-export function useAutoGrow(
-  _value: string,
+type AutoGrowOptions = { growWithinFixedHeight?: boolean; skipWhileFocused?: boolean }
+
+const measureInputs = (
+  el: HTMLTextAreaElement,
+  value: string,
+  focused: boolean,
   fixedHeight: boolean,
-  options: { growWithinFixedHeight?: boolean; skipWhileFocused?: boolean } = {},
+  options: AutoGrowOptions,
+) => [
+  el, value, focused, fixedHeight, options.growWithinFixedHeight, options.skipWhileFocused,
+  el.placeholder,
+] as const
+
+const measuredSize = (el: HTMLTextAreaElement) => {
+  const style = getComputedStyle(el)
+  return [
+    el.clientWidth, el.scrollHeight,
+    style.paddingTop, style.paddingBottom, style.minHeight, style.lineHeight, style.fontSize, style.fontFamily,
+  ] as const
+}
+
+const sameItems = (left: readonly unknown[], right: readonly unknown[]) =>
+  left.every((item, index) => item === right[index])
+
+export function useAutoGrow(
+  value: string,
+  fixedHeight: boolean,
+  options: AutoGrowOptions = {},
 ) {
   const ref = useRef<HTMLTextAreaElement>(null)
-  const modeRef = useRef({ fixedHeight, options })
-  modeRef.current = { fixedHeight, options }
+  const modeRef = useRef({ value, fixedHeight, options })
+  modeRef.current = { value, fixedHeight, options }
+  const measuredRef = useRef<{
+    inputs: ReturnType<typeof measureInputs>
+    size: ReturnType<typeof measuredSize>
+  } | undefined>(undefined)
 
   const isFocused = (el: HTMLTextAreaElement) =>
     typeof document !== 'undefined' && document.activeElement === el
 
+  const measure = (el: HTMLTextAreaElement) => {
+    const { value, fixedHeight, options } = modeRef.current
+    const focused = isFocused(el)
+    applyAutoGrow(el, { focused, fixedHeight, ...options })
+    measuredRef.current = {
+      inputs: measureInputs(el, value, focused, fixedHeight, options),
+      size: measuredSize(el),
+    }
+  }
+
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    applyAutoGrow(el, { focused: isFocused(el), fixedHeight, ...options })
+    const last = measuredRef.current
+    if (last
+      && sameItems(last.inputs, measureInputs(el, value, isFocused(el), fixedHeight, options))
+      && sameItems(last.size, measuredSize(el))) return
+    measure(el)
   })
+
+  useLayoutEffect(() => {
+    const fonts = typeof document === 'undefined' ? undefined : document.fonts
+    if (!fonts?.addEventListener) return
+    const forget = () => { measuredRef.current = undefined }
+    fonts.addEventListener('loadingdone', forget)
+    return () => fonts.removeEventListener('loadingdone', forget)
+  }, [])
 
   useLayoutEffect(() => {
     const el = ref.current
@@ -58,10 +108,9 @@ export function useAutoGrow(
       lastWidth = width
       window.clearTimeout(settleTimer)
       settleTimer = window.setTimeout(() => {
-        const { fixedHeight, options } = modeRef.current
         const scroller = el.parentElement
         const scrollTop = scroller?.scrollTop ?? 0
-        applyAutoGrow(el, { focused: isFocused(el), fixedHeight, ...options })
+        measure(el)
         if (scroller) scroller.scrollTop = scrollTop
       }, 150)
     })

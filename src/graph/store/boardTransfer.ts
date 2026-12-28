@@ -32,6 +32,7 @@ import {
 } from './profileCapture'
 import { packagedProfilePersistence, requirePackagedProfilePersistence } from './profileSession'
 import {
+  flushLiveText,
   withPendingBoardReplacement,
   trackActiveProfileTransition,
   releaseTransferFreezeToken,
@@ -170,6 +171,7 @@ export function createBoardTransferActions(
         return enqueueStoreCatalogOp(async () => {
           set({ saveState: 'saving', filesMissingFromExport: 0 })
           try {
+            flushLiveText()
             flushDeferredPackagedProfileState(profilePersistence)
             const result = await profilePersistence.exportIdeaClosure({
               operationId: newId('idea-export'),
@@ -223,6 +225,7 @@ export function createBoardTransferActions(
         shared.pendingNativeExportOperationId = operationId
         set({ saveState: 'saving', filesMissingFromExport: 0 })
         try {
+          flushLiveText()
           flushDeferredPackagedProfileState(profilePersistence)
           const result = await profilePersistence.exportPortable({ operationId })
           shared.pendingNativeExportOperationId = undefined

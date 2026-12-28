@@ -3,6 +3,7 @@ import {
   transferFreezeWaiters,
   activeBoardReplacementPromises,
   activeProfileTransitions,
+  liveTextFlushers,
   packagedDeletingIds,
   shared,
 } from './sharedState'
@@ -31,9 +32,21 @@ export function enqueueCandidateCommit<T>(work: () => Promise<T>): Promise<T> {
   return result
 }
 
+export function registerLiveTextFlusher(flush: () => void): () => void {
+  liveTextFlushers.add(flush)
+  return () => {
+    liveTextFlushers.delete(flush)
+  }
+}
+
+export function flushLiveText(): void {
+  for (const flush of liveTextFlushers) flush()
+}
+
 export async function withPendingBoardReplacement<T>(
   work: (handoffToTransition: () => void) => Promise<T>,
 ): Promise<T> {
+  flushLiveText()
   shared.pendingBoardReplacementCount += 1
   let resolveReplacement!: () => void
   const replacementToken = new Promise<void>((resolve) => {
@@ -115,5 +128,6 @@ export async function waitForActiveProfileTransition(): Promise<void> {
 }
 
 export function freezeProfileRendererMutationAdmissionForUpdate(): void {
+  flushLiveText()
   shared.profileRendererMutationAdmissionFrozen = true
 }

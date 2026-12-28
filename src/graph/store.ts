@@ -120,6 +120,7 @@ import { createModActions, type ModActions } from './store/mods'
 import { createProfileAuthority } from './store/profileAuthority'
 import {
   deferPackagedProfileState,
+  holdTextForSave,
   schedulePackagedProfileState,
   advancePackagedBoardActivationEpoch,
   cancelDeferredPackagedProfileCapture,
@@ -169,6 +170,7 @@ export { configureGraphApiCredential } from './store/credentials'
 export {
   isActiveBoardReplacing,
   isProfileMutationAdmitted,
+  registerLiveTextFlusher,
   waitForActiveProfileTransition,
   freezeProfileRendererMutationAdmissionForUpdate,
 } from './store/profileTransitions'
@@ -315,8 +317,10 @@ export const useGraph = create<GraphState>((set, get) => {
       if (shared.packagedReconciling || (get().currentIdeaId !== null && packagedDeletingIds.has(get().currentIdeaId!))) {
         return true
       }
-      if (captureTiming === 'routine-quiet') {
+      const waitForSave = captureTiming === 'after-current-save' && get().saveState === 'saving'
+      if (captureTiming === 'routine-quiet' || waitForSave) {
         deferPackagedProfileState(profilePersistence, () => set({ saveState: 'failed' }))
+        if (waitForSave) holdTextForSave(persist)
       } else {
         schedulePackagedProfileState(profilePersistence)
       }

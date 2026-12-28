@@ -93,6 +93,7 @@ export function createBoardCommits(
       settings?: Settings
       deferPackagedCapture?: boolean
       refreshBrowserPendingSave?: boolean
+      pendingSaveTiming?: PackagedProfileCaptureTiming
       boardChange?: { source: BoardChangeSource; targetCommitId?: string; label?: string }
     } = {},
   ) => {
@@ -118,13 +119,13 @@ export function createBoardCommits(
             cancelDeferredPackagedProfileCapture()
             acknowledgeScheduledOrigins(state.newModOrigins)
           } else if (options.refreshBrowserPendingSave) {
-            persist('routine-quiet')
+            persist(options.pendingSaveTiming ?? 'routine-quiet')
           }
         } catch {
           set({ saveState: 'failed' })
         }
       } else if (options.refreshBrowserPendingSave) {
-        persist('routine-quiet')
+        persist(options.pendingSaveTiming ?? 'routine-quiet')
       }
     }
     return true

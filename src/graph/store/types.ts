@@ -136,7 +136,7 @@ export type BrowserDevelopmentSaveRequest = Readonly<{
   board: SavedBoard
 }>
 
-export type PackagedProfileCaptureTiming = 'immediate' | 'routine-quiet'
+export type PackagedProfileCaptureTiming = 'immediate' | 'routine-quiet' | 'after-current-save'
 
 export type SetGraph = StoreApi<GraphState>['setState']
 export type GetGraph = StoreApi<GraphState>['getState']
