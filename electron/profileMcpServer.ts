@@ -61,6 +61,7 @@ export type ProfileMcpOperationOptions = ProfileMcpServerOptions & Readonly<{
 type ProfileMcpServerInput = Omit<ProfileMcpServerOptions, 'gateway'> & Readonly<{
   operations?: readonly ProfileGatewayOperationName[]
   plainToolNames?: boolean
+  describeTool?: (tool: Tool) => Tool
 }> & (
   | Pick<ProfileMcpServerOptions, 'gateway'>
   | Readonly<{ session: ProfileGatewaySession }>
@@ -84,7 +85,7 @@ export function createProfileMcpServer(options: ProfileMcpServerInput): Server {
   const offered = MCP_TOOLS.filter(([name]) => options.operations?.includes(name) ?? true)
   const tools: Tool[] = offered.map(([name, description]) => {
     const operation = INSTALLED_PROFILE_GATEWAY_OPERATION_DESCRIPTORS[name]
-    return {
+    const tool: Tool = {
       name,
       description,
       inputSchema: operation.schema.input as Tool['inputSchema'],
@@ -95,6 +96,7 @@ export function createProfileMcpServer(options: ProfileMcpServerInput): Server {
         openWorldHint: false,
       },
     }
+    return options.describeTool?.(tool) ?? tool
   })
   server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: options.plainToolNames || server.getClientVersion()?.name === ANTIGRAVITY_MCP_CLIENT

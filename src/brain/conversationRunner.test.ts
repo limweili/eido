@@ -13,9 +13,10 @@ import {
   type ConversationStream,
 } from './conversationRunner'
 import * as aiAccess from './aiAccess'
-import { AiError } from './openRouter'
+import { AiError, ContextOverflowError } from './openRouter'
 import { cancelAiRun, runGroupCompression, type CompletionStream } from './runEngine'
 import { planConversationRun } from './executionPlan'
+import * as runLifecycle from './runLifecycle'
 import { userMessage } from './transcript'
 
 const realAccess = aiAccess.resolveEngineAiAccess
@@ -1163,6 +1164,14 @@ describe('runConversation with a changed Group', () => {
     expect(fake.instructions).toEqual([])
   })
 
+  it('does not call another fault a changed Board', async () => {
+    changedGroup()
+    const compile = vi.spyOn(runLifecycle, 'compileUnderBudget').mockRejectedValueOnce(new ContextOverflowError('too long'))
+    onTestFinished(() => compile.mockRestore())
+    expect(await runConversation('conv', { stream: fakeStream().stream, compactionStream: compaction('NEW SUMMARY') }))
+      .toMatchObject({ ok: false, reason: 'failed', message: 'errTooLong' })
+  })
+
   it('does not send the old text of a long Card that was edited while another one was shortened', async () => {
     changedGroup()
     useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
@@ -1172,7 +1181,7 @@ describe('runConversation with a changed Group', () => {
     const compactionStream = shortening(() => useGraph.setState((state) => ({
       cards: state.cards.map((item) => item.id === 'two' ? { ...item, blocks: [{ id: 'two-b', text: 'Nothing. '.repeat(2_000) }] } : item),
     })))
-    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed', changedCard: 'two' })
     expect(compactionStream).toHaveBeenCalledTimes(1)
     expect(fake.instructions).toEqual([])
     compactionStream.mockClear()

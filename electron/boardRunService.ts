@@ -10,11 +10,12 @@ import {
   type ProfileServiceResult,
   PROFILE_QUERY_LIMITS,
 } from '../src/persistence/profileServiceContract'
+import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { isTooLongToShow, type AskHarnessPermission } from './aiHarnessPermissions'
 
 export const BOARD_RUN_OPERATIONS = [
   'profile.status', 'idea.list', 'graph.query', 'record.get', 'mod-template.list', 'command.batch',
-  'agent.capabilities', 'graph.neighbors', 'graph.bounds', 'result.inspect',
+  'graph.neighbors', 'graph.bounds', 'result.inspect',
 ] as const satisfies readonly ProfileGatewayOperationName[]
 
 const READABLE_KINDS: readonly ProfileQueryableRecordKind[] = [
@@ -31,12 +32,24 @@ const READABLE_IN_A_CHAT = [
 const HISTORY_REFUSED = `The Board tools read only what is on the Board now. Use these recordKinds: ${READABLE_KINDS.join(', ')}.`
 const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
 const PROFILE_KINDS: readonly ProfileQueryableRecordKind[] = ['idea', 'mod-template']
+const ASK_ALONE = `Ask for ${PROFILE_KINDS.join(' or ')} in a query of its own, without other recordKinds.`
+const OLD_REASON = 'This Connection still has a reason from when it was Avoid before. Send your own reason in the same command, or null to remove the old one.'
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
 
 type Described = Readonly<{ key: string; line: string; content?: string }>
 export type BoardRunMemory = Readonly<{ approvedDeletes: Map<string, string>; firstNames: Map<string, string> }>
+
+export function describeBoardTool(tool: Tool): Tool {
+  if (tool.name === 'result.inspect') return { ...tool, description: 'Inspect the versions, transcripts and follow-ups of a Result at one revision.' }
+  if (tool.name !== 'graph.query') return tool
+  const { properties } = tool.inputSchema
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties: {
+    ...properties,
+    recordKinds: { ...properties?.recordKinds, items: { type: 'string', enum: [...READABLE_KINDS, ...PROFILE_KINDS] } },
+  } } }
+}
 
 export const createBoardRunMemory = (): BoardRunMemory => ({ approvedDeletes: new Map(), firstNames: new Map() })
 
@@ -111,38 +124,71 @@ export function createBoardRunService(
     }))
   }
 
-  async function byId(kind: 'card' | 'output', ids: readonly string[]): Promise<readonly ProfileQueryItem[]> {
+  async function byId(kind: 'card' | 'connection' | 'output', ids: readonly string[], projection: readonly string[]): Promise<ProfileServiceResult<readonly ProfileQueryItem[]>> {
     const parts = Array.from({ length: Math.ceil(ids.length / PROFILE_QUERY_LIMITS.maxFilterValues) }, (_, index) => (
       ids.slice(index * PROFILE_QUERY_LIMITS.maxFilterValues, (index + 1) * PROFILE_QUERY_LIMITS.maxFilterValues)
     ))
-    return (await Promise.all(parts.map(recordIds => records([kind], { recordIds }, ['kind', 'resultCardId'])))).flatMap(({ items }) => items)
+    const pages = await Promise.all(parts.map(recordIds => (
+      base.query({ recordKinds: [kind], ownerIds: [boardId], recordIds, limit: 200, byteLimit: 256 * 1024, projection: [...projection] })
+    )))
+    const failed = pages.find(page => !page.ok)
+    if (failed && !failed.ok) return failed
+    if (pages.some(page => page.ok && page.value.truncated)) return profileServiceFailure('internal')
+    return { ok: true, value: pages.flatMap(page => page.ok ? page.value.items : []) }
   }
 
-  async function resultOutputs(items: readonly ProfileQueryItem[]): Promise<ReadonlySet<string>> {
+  async function resultOutputs(items: readonly ProfileQueryItem[]): Promise<ProfileServiceResult<ReadonlySet<string>>> {
     const outputIds = [...new Set(items.flatMap(({ kind, parentId }) => kind === 'output-version' && parentId ? [parentId] : []))].sort()
-    const outputs = await byId('output', outputIds)
-    const cards = await byId('card', [...new Set(outputs.flatMap(({ payload }) => field(payload, 'resultCardId') ?? []))].sort())
-    const results = new Set(cards.filter(({ payload }) => field(payload, 'kind') === 'result').map(({ recordId }) => recordId))
-    return new Set(outputs.filter(({ payload }) => results.has(field(payload, 'resultCardId') ?? '')).map(({ recordId }) => recordId))
+    const outputs = await byId('output', outputIds, ['resultCardId'])
+    if (!outputs.ok) return outputs
+    const cards = await byId('card', [...new Set(outputs.value.flatMap(({ payload }) => field(payload, 'resultCardId') ?? []))].sort(), ['kind'])
+    if (!cards.ok) return cards
+    const results = new Set(cards.value.filter(({ payload }) => field(payload, 'kind') === 'result').map(({ recordId }) => recordId))
+    return { ok: true, value: new Set(outputs.value.filter(({ payload }) => results.has(field(payload, 'resultCardId') ?? '')).map(({ recordId }) => recordId)) }
   }
 
-  async function currentItems(items: readonly ProfileQueryItem[]): Promise<readonly ProfileQueryItem[]> {
+  async function currentItems(items: readonly ProfileQueryItem[]): Promise<ProfileServiceResult<readonly ProfileQueryItem[]>> {
     const results = await resultOutputs(items)
-    return items.filter(({ kind }) => READABLE_KINDS.includes(kind) || PROFILE_KINDS.includes(kind)).map((item) => {
+    if (!results.ok) return results
+    const current = items.filter(({ kind }) => READABLE_KINDS.includes(kind) || PROFILE_KINDS.includes(kind)).map((item) => {
       if (item.kind === 'card') return { ...item, payload: currentCard(item.payload) }
       if (item.kind === 'connection') return { ...item, payload: currentConnection(item.payload) }
       if (item.kind === 'board') return { ...item, payload: without(item.payload, ['settings']) }
       if (item.kind === 'follow-up-message') return { ...item, payload: without(item.payload, ['inputs']) }
       if (item.kind !== 'output-version') return item
-      return { ...item, payload: without(item.payload, results.has(item.parentId ?? '') ? ['sourceContext'] : ['sourceContext', 'text']) }
+      return { ...item, payload: without(item.payload, results.value.has(item.parentId ?? '') ? ['sourceContext'] : ['sourceContext', 'text']) }
     })
+    return { ok: true, value: current }
   }
 
   async function withCurrentItems<Page extends Readonly<{ items: readonly ProfileQueryItem[] }>>(page: ProfileServiceResult<Page>): Promise<ProfileServiceResult<Page>> {
-    return page.ok ? { ok: true, value: { ...page.value, items: await currentItems(page.value.items) } } : page
+    if (!page.ok) return page
+    const items = await currentItems(page.value.items)
+    return items.ok ? { ok: true, value: { ...page.value, items: items.value } } : items
   }
 
   const refuse = (message: string): ProfileServiceFailure => ({ ...profileServiceFailure('capability-denied'), message })
+
+  async function refusalOfOldReason(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
+    const reasoned = new Set<string>()
+    const unexplained = new Set<string>()
+    for (const command of request.commands) {
+      if (command.name !== 'connection.update-meaning') continue
+      const { connectionId, polarity, reason } = command.payload
+      if (reason !== undefined) reasoned.add(connectionId)
+      if (polarity === 'pushesAgainst' && !reasoned.has(connectionId)) unexplained.add(connectionId)
+    }
+    if (!unexplained.size) return undefined
+    const status = await base.status()
+    if (!status.ok) return status
+    if (request.expectedRevision > status.value.revision) return profileServiceFailure('conflict', { currentRevision: status.value.revision })
+    const mayBeRepeat = request.expectedRevision < status.value.revision
+    if (mayBeRepeat) return undefined
+    const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
+    if (!connections.ok) return connections
+    return connections.value.some(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
+      ? { ...profileServiceFailure('invalid'), message: OLD_REASON } : undefined
+  }
 
   async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
     if (!request.commands.some(({ name }) => name.endsWith('.delete'))) return undefined
@@ -185,6 +231,7 @@ export function createBoardRunService(
       const scoped = queryOnBoard(request, ideaId, boardId)
       if (!scoped) return profileServiceFailure('capability-denied')
       if (scoped.recordKinds?.some(kind => !READABLE_KINDS.includes(kind) && !PROFILE_KINDS.includes(kind))) return refuse(HISTORY_REFUSED)
+      if (scoped.recordKinds?.some(kind => PROFILE_KINDS.includes(kind)) && scoped.recordKinds.length > 1) return { ...profileServiceFailure('invalid'), message: ASK_ALONE }
       const page = await base.query(scoped)
       return withCurrentItems(page)
     },
@@ -205,6 +252,8 @@ export function createBoardRunService(
       if (!base.applyAgentCommandBatch || !request.commands.every(({ payload }) => (
         'ideaId' in payload && payload.ideaId === ideaId
       )) || request.commands.some(({ name }) => name === 'idea.activate')) return profileServiceFailure('capability-denied')
+      const oldReason = await refusalOfOldReason(request)
+      if (oldReason) return oldReason
       if (!request.dryRun) {
         const refusal = await refusalToDelete(request)
         if (refusal) return refusal

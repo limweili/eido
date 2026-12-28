@@ -77,7 +77,9 @@ export function plainError(err: unknown): string {
   return (err instanceof AiError && ERROR_WORDS[err.message]) || 'errGeneric'
 }
 
-export class ContextChangedMeanwhile extends Error {}
+export class ContextChangedMeanwhile extends Error {
+  constructor(readonly cardIds: readonly string[]) { super('context-changed') }
+}
 
 export async function compileUnderBudget<T>(
   compile: (summaries: Map<string, string>) => { compiled: T; compactionInputs: Record<string, string> },
@@ -85,19 +87,21 @@ export async function compileUnderBudget<T>(
 ): Promise<T> {
   const first = compile(new Map())
   if (Object.keys(first.compactionInputs).length === 0) return first.compiled
-  const isUnchanged = () => {
+  const changesSinceStart = () => {
     const current = compile(new Map()).compactionInputs
-    return Object.entries(first.compactionInputs).every(([cardId, text]) => current[cardId] === text)
+    return Object.keys(first.compactionInputs).filter((cardId) => current[cardId] !== first.compactionInputs[cardId])
   }
   const isStillSent = () => {
     try {
-      return isUnchanged()
+      return !changesSinceStart().length
     } catch {
       return false
     }
   }
   const summaries = await ensureCompactionSummaries(first.compactionInputs, { ...opts, isStillSent })
   const { compiled } = compile(summaries)
-  if (!opts.signal?.aborted && !isUnchanged()) throw new ContextChangedMeanwhile()
+  if (opts.signal?.aborted) return compiled
+  const changes = changesSinceStart()
+  if (changes.length) throw new ContextChangedMeanwhile(changes)
   return compiled
 }

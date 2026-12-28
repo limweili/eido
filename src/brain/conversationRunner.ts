@@ -5,6 +5,7 @@ import {
   nearestReasoningEffort,
   type BoardAiSettings,
   type AgentRunAttribution,
+  type Card,
   type ConversationProvenance,
 } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
@@ -33,6 +34,7 @@ import {
   type CompletionAsset,
 } from './openRouter'
 import { runGroupCompression, type CompletionStream } from './runEngine'
+import { editedCard } from './editedCard'
 import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
 import { participantTurnCount, startParticipantMessage, userMessage } from './transcript'
@@ -100,6 +102,7 @@ export type ConversationOutcome =
       reason: 'no-key' | 'no-participants' | 'plan-changed' | 'failed'
       message: string
       group?: Readonly<{ label: string; cause: string }>
+      changedCard?: string
       artifacts: readonly AgentRunArtifactReference[]
     }
   | (AiAccessFailure & Readonly<{
@@ -117,7 +120,9 @@ export type AgentConversationRunOptions = Readonly<{
   compactionStream?: CompletionStream
 }>
 
-class ConversationPlanChanged extends Error {}
+class ConversationPlanChanged extends Error {
+  constructor(readonly changedCard?: Card) { super('plan-changed') }
+}
 class ConversationGone extends Error {}
 class LinkedGroupChanged extends Error {
   constructor(readonly groupId: string) { super('linked-group-changed') }
@@ -623,7 +628,7 @@ async function runConversationVariation(
     ).catch((error: unknown) => {
       if (!(error instanceof ContextChangedMeanwhile)) throw error
       const [groupId] = groupsToCompact(conversationCardId, batch.settings)
-      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged()
+      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(editedCard(board, useGraph.getState().snapshot(), error.cardIds))
     })
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
@@ -636,7 +641,10 @@ async function runConversationVariation(
     await executionBatch.release(cancelled ? 'cancelled' : 'failed')
     activeRuns.remove(conversationCardId, controller)
     if (cancelled) return CANCELED
-    if (error instanceof ConversationPlanChanged || error instanceof ConversationGone) return PLAN_CHANGED
+    if (error instanceof ConversationGone) return PLAN_CHANGED
+    if (error instanceof ConversationPlanChanged) {
+      return { ...PLAN_CHANGED, ...(error.changedCard ? { changedCard: cardLabel(error.changedCard) } : {}) }
+    }
     return error instanceof LinkedGroupChanged
       ? notCompacted(error.groupId, words.groupChangedMeanwhile)
       : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }

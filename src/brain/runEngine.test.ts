@@ -478,9 +478,77 @@ describe('runEngine context budget', () => {
       opts.onChunk('SUMMARY of PRIVATE-FACT')
       return 'SUMMARY of PRIVATE-FACT'
     }
-    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed', changedCard: 'Facts' })
     expect(sent).toHaveLength(2)
     expect(sent[1]).toContain('A fact worth keeping.')
+  })
+
+  function groupBoard() {
+    budgetBoard()
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards,
+        card('group', 'group', { title: 'Facts' }),
+        card('kept', 'note', { groupId: 'group', blocks: [{ id: 'k', text: 'KEPT-FACT '.repeat(500) }] }),
+      ],
+      connections: [...state.connections, { ...feed('c3', 'group', 'ask', { groupMode: 'compress' }), strength: 'weak' as const }],
+      settings: { ...state.settings, compactionMode: 'eager' },
+    }))
+  }
+
+  it.each([
+    ['another effort is chosen', () => useGraph.getState().setReasoningEffort('high')],
+    ['the Group is sent in full', () => useGraph.setState((state) => ({
+      connections: state.connections.map((item) => item.id === 'c3' ? { ...item, meta: { groupMode: 'full' as const } } : item),
+    }))],
+  ])('does not name a Group that nobody edited when %s', async (_what, change) => {
+    groupBoard()
+    const stream: CompletionStream = async (instruction, opts) => {
+      if (instruction.includes('A fact worth keeping.')) change()
+      opts.onChunk('short')
+      return 'short'
+    }
+    const outcome = await runCard('ask', { stream })
+    expect(outcome).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(outcome).not.toHaveProperty('changedCard')
+  })
+
+  it('names a Group that was edited while it was summarized', async () => {
+    groupBoard()
+    const stream: CompletionStream = async (instruction, opts) => {
+      if (instruction.includes('KEPT-FACT') && !instruction.includes('A fact worth keeping.')) {
+        useGraph.setState((state) => ({
+          cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT '.repeat(500) }] } : item),
+        }))
+      }
+      opts.onChunk('short')
+      return 'short'
+    }
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed', changedCard: 'Facts' })
+  })
+
+  it('names a long Card that became short', async () => {
+    budgetBoard()
+    const stream: CompletionStream = async (_instruction, opts) => {
+      useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'huge-note' ? { ...item, blocks: [{ id: 'hn-b', text: 'Now short' }] } : item),
+      }))
+      opts.onChunk('short')
+      return 'short'
+    }
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, changedCard: 'Now short' })
+  })
+
+  it('names no Card when one was disconnected while it was shortened', async () => {
+    budgetBoard()
+    const stream: CompletionStream = async (_instruction, opts) => {
+      useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c2') }))
+      opts.onChunk('short')
+      return 'short'
+    }
+    const outcome = await runCard('ask', { stream })
+    expect(outcome).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(outcome).not.toHaveProperty('changedCard')
   })
 
   it('stops when a long Card is edited while it is shortened, and sends the new text next time', async () => {
@@ -493,7 +561,9 @@ describe('runEngine context budget', () => {
       }))
       return stream(instruction, opts)
     }
-    expect(await runCard('ask', { stream: editing })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runCard('ask', { stream: editing })).toMatchObject({
+      ok: false, reason: 'plan-changed', changedCard: expect.stringMatching(/^NEW A fact/),
+    })
     expect(calls.main).toEqual([])
     expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
     expect(calls.compaction).toHaveLength(2)

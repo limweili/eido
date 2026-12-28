@@ -52,6 +52,63 @@ describe('Board limit for one run', () => {
     expect(JSON.stringify(page)).not.toContain('KEPT')
   })
 
+  const answering = (respond: (request: NormalizedProfileQuery) => unknown) => createBoardRunService(
+    { ...board().base, query: async (request: NormalizedProfileQuery) => respond(request) } as unknown as ProfileGatewaySessionService,
+    { ideaId: 'own', memory: createBoardRunMemory(), ask: async () => true },
+  )
+  const items = (...found: ReadonlyArray<{ kind: string; parentId?: string; payload: unknown }>) => ({
+    ok: true, value: { items: found.map(item => ({ recordId: item.kind, parentId: 'board:own', ...item })) },
+  })
+
+  it('keeps a kind of record that it does not know hidden', async () => {
+    const page = await answering(() => items({ kind: 'note-history', payload: { text: 'KEPT' } }, { kind: 'card', payload: { title: 'Shown' } })).query(query({ ownerIds: ['board:own'] }))
+    expect(JSON.stringify(page)).toContain('Shown')
+    expect(JSON.stringify(page)).not.toMatch(/KEPT|note-history/)
+  })
+
+  it('shows no saved settings of a Card that it cannot read as settings', async () => {
+    const page = await answering(() => items({ kind: 'card', payload: { title: 'Shown', meta: ['KEPT'] } })).query(query({ ownerIds: ['board:own'] }))
+    expect(JSON.stringify(page)).toContain('Shown')
+    expect(JSON.stringify(page)).not.toContain('KEPT')
+  })
+
+  it.each([
+    ['output', { ok: false, code: 'busy' }, 'busy'],
+    ['card', { ok: false, code: 'busy' }, 'busy'],
+    ['output', { ok: true, value: { items: [], truncated: true } }, 'internal'],
+  ])('fails when it cannot look up the %s of an answer, and does not show the answer as empty', async (unreadable, failure, code) => {
+    const service = answering(({ recordKinds }) => {
+      if (recordKinds?.length === 1 && recordKinds[0] === unreadable) return failure
+      if (recordKinds?.[0] === 'output') return items({ kind: 'output', payload: { resultCardId: 'result' } })
+      return items({ kind: 'output-version', parentId: 'output', payload: { text: 'Answer' } })
+    })
+    expect(await service.query(query({ recordKinds: ['output-version'] }))).toMatchObject({ ok: false, code })
+  })
+
+  it.each([
+    ['the Connection', async () => ({ ok: false, code: 'busy' }), async () => ({ ok: true, value: { revision: 1 } })],
+    ['the version of the Board', async () => items({ kind: 'connection', payload: { polarity: 'helps', reason: 'OLD' } }), async () => ({ ok: false, code: 'busy' })],
+  ])('sets no Avoid when it cannot read %s', async (_what, readConnection, status) => {
+    const { base } = board()
+    const service = createBoardRunService({ ...base, query: readConnection, status } as unknown as ProfileGatewaySessionService,
+      { ideaId: 'own', memory: createBoardRunMemory(), ask: async () => true })
+    const avoid = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false,
+      commands: [{ version: 1, id: 'c', name: 'connection.update-meaning', payload: { ideaId: 'own', connectionId: 'one', polarity: 'pushesAgainst' } }] }
+    expect(await service.applyAgentCommandBatch!(avoid as unknown as ProfileAgentCommandRequest)).toMatchObject({ ok: false, code: 'busy' })
+    expect(reached).not.toHaveBeenCalled()
+  })
+
+  it('sets no Avoid for a version of the Board that does not exist yet', async () => {
+    const { base } = board()
+    const service = createBoardRunService({
+      ...base, query: async () => items({ kind: 'connection', payload: { polarity: 'helps' } }), status: async () => ({ ok: true, value: { revision: 1 } }),
+    } as unknown as ProfileGatewaySessionService, { ideaId: 'own', memory: createBoardRunMemory(), ask: async () => true })
+    const early = { version: 1, schemaVersion: 1, expectedRevision: 2, idempotencyKey: 'k', dryRun: false,
+      commands: [{ version: 1, id: 'c', name: 'connection.update-meaning', payload: { ideaId: 'own', connectionId: 'one', polarity: 'pushesAgainst' } }] }
+    expect(await service.applyAgentCommandBatch!(early as unknown as ProfileAgentCommandRequest)).toMatchObject({ ok: false, code: 'conflict' })
+    expect(reached).not.toHaveBeenCalled()
+  })
+
   it('cannot change which Board the person is looking at', async () => {
     const { service } = board()
     const activate = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false,

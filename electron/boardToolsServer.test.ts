@@ -93,7 +93,7 @@ const withPast = (main: SavedBoard): SavedBoard => {
         followUpThread: { messages: [{ id: 'f1', role: 'user', text: 'What does it cost?', createdAt: AT, status: 'complete',
           inputs: [{ sourceId: 'gone', title: 'GONE', text: 'GONE', fingerprint: 'h' }] }] },
       }] },
-      { id: 'summaries', resultCardId: 'group', chosenVersionId: 's1', versions: [{ id: 's1', number: 1, text: 'Summary with GONE', createdAt: AT, fromRunId: 'old' }] },
+      { id: 'summaries', resultCardId: 'group', chosenVersionId: 's1', versions: [{ id: 's1', number: 1, text: 'Summary with GONE', createdAt: AT, fromRunId: 'old', sourceContext }] },
     ],
     runs: [{ id: 'run', startedAt: AT, askAiCardId: 'ask', model: 'm', usedCardIds: [], usedConnectionIds: [], modIds: [], appliedMods: [], compiledInstruction: 'Sent GONE', producedVersionId: 'v1', status: 'done' }],
     compactionSummaries: [{ cardId: 'main-1', fingerprint: 'h', summary: 'GONE', model: 'm', createdAt: AT }],
@@ -135,6 +135,72 @@ describe('Board tools server', () => {
     for (const kind of ['run', 'intent-event', 'compaction-summary', 'highlight', 'profile-agent-event']) {
       expect(await read({ recordKinds: ['card', kind] })).toMatchObject({ ok: false, error: { message: expect.stringContaining('on the Board now') } })
     }
+  })
+
+  it('leaves out Connection reasons when a full list of fields does not ask which ones are Avoid', async () => {
+    const { tools } = await openBoard(true, withPast)
+    const { call } = await connect(tools)
+    const fields = (amount: number) => ['reason', ...Array.from({ length: amount - 1 }, (_, index) => `field${index}`)]
+    const read = (amount: number) => call('graph_query', { recordKinds: ['connection'], limit: 50, byteLimit: 65_536, projection: fields(amount) })
+    expect(JSON.stringify(await read(15))).toContain('Too costly')
+    const full = await read(16)
+    expect(full.ok).toBe(true)
+    expect(JSON.stringify(full)).not.toMatch(/Too costly|GONE/)
+  })
+
+  it('does not bring an old reason back when an agent sets Avoid', async () => {
+    const { tools } = await openBoard(true, withPast)
+    const { call, change } = await connect(tools)
+    const avoid = (connectionId: string, more: object = {}) => ({ name: 'connection.update-meaning', payload: { ideaId: 'idea-main', connectionId, polarity: 'pushesAgainst', ...more } })
+    const read = async () => JSON.stringify(await call('graph_query', { recordKinds: ['connection'], limit: 50, byteLimit: 65_536 }))
+    const refused = await change('silent', avoid('was-avoid'))
+    expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining('null to remove the old one') } })
+    expect(JSON.stringify(refused)).not.toContain('GONE')
+    expect(await read()).toContain('"polarity":"helps"')
+    expect(await change('again', avoid('avoid', { strength: 'weak' }))).toMatchObject({ ok: true })
+    expect(await change('reasoned', avoid('was-avoid', { reason: null }), avoid('was-avoid', { strength: 'weak' }))).toMatchObject({ ok: true })
+    expect(await read()).not.toMatch(/GONE|"polarity":"helps"/)
+    expect(await read()).toContain('Too costly')
+  })
+
+  it('answers a late repeat of an Avoid change with its first answer, and refuses an old one', async () => {
+    const { tools } = await openBoard(true, withPast)
+    const { call, change } = await connect(tools)
+    const meaning = (payload: object) => ({ name: 'connection.update-meaning', payload: { ideaId: 'idea-main', connectionId: 'was-avoid', ...payload } })
+    const avoid = meaning({ polarity: 'pushesAgainst' })
+    const send = (key: string, expectedRevision: number, dryRun = false) => call('command_batch', {
+      version: 1, schemaVersion: 1, expectedRevision, idempotencyKey: key, dryRun, commands: [{ version: 1, id: 'command-0', ...avoid }],
+    })
+    const revision = async () => (await call('profile_status', {})).result.revision
+    expect(await send('dry', await revision(), true)).toMatchObject({ ok: false, error: { message: expect.stringContaining('null to remove the old one') } })
+    expect(await change('clean', meaning({ reason: null }))).toMatchObject({ ok: true })
+    const sentAt = await revision()
+    const first = await send('avoid', sentAt)
+    expect(first).toMatchObject({ ok: true })
+    expect(await change('reason', meaning({ reason: 'LATER' }))).toMatchObject({ ok: true })
+    expect(await change('strong', meaning({ polarity: 'helps' }))).toMatchObject({ ok: true })
+    expect(await send('avoid', sentAt)).toMatchObject({ ok: true })
+    expect(await send('other', sentAt)).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    expect(await send('later', await revision() + 1)).toMatchObject({ ok: false })
+    expect(JSON.stringify(await call('graph_query', { recordKinds: ['connection'], limit: 50, byteLimit: 65_536 }))).not.toContain('LATER')
+  })
+
+  it.each(['idea', 'mod-template'])('says that %s needs a query of its own', async (kind) => {
+    const { tools } = await openBoard()
+    const { call } = await connect(tools)
+    const query = (recordKinds: string[]) => call('graph_query', { recordKinds, limit: 50, byteLimit: 65_536 })
+    expect(await query(['card', kind])).toMatchObject({ ok: false, error: { message: expect.stringContaining('query of its own') } })
+    expect(await query([kind])).toMatchObject({ ok: true })
+  })
+
+  it('offers only what it can answer', async () => {
+    const { tools } = await openBoard()
+    const { client } = await connect(tools)
+    const offered = (await client.listTools()).tools
+    const kinds = (offered.find(({ name }) => name === 'graph_query')!.inputSchema.properties as any).recordKinds.items.enum
+    expect(kinds).toEqual(expect.arrayContaining(['card', 'output-version', 'idea', 'mod-template']))
+    expect(kinds).toHaveLength(13)
+    expect(JSON.stringify(offered)).not.toMatch(/provenance|intent-event|compaction-summary|"highlight"/i)
   })
 
   it('does not show a Card after it was deleted', async () => {
@@ -180,7 +246,7 @@ describe('Board tools server', () => {
     }
     expect(JSON.stringify(await call('record_get', { recordKind: 'block', recordId: 'other-block-1', projection: ['text'] }))).not.toContain('Secret plan')
     const names = (await client.listTools()).tools.map(({ name }) => name)
-    expect(names).toHaveLength(10)
+    expect(names).toHaveLength(9)
     expect(names.every(name => /^[a-zA-Z0-9_-]+$/.test(name))).toBe(true)
     expect(names).not.toContain('changes_list')
     await expect(call('changes_list', { sinceRevision: 0, limit: 1 })).rejects.toThrow('Unknown Eido Profile tool')

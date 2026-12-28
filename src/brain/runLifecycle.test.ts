@@ -209,7 +209,7 @@ describe('compileUnderBudget', () => {
       opts.onChunk('short')
       return 'short'
     }
-    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toBeInstanceOf(ContextChangedMeanwhile)
+    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toMatchObject({ cardIds: [changed] })
     expect(sent).toHaveLength(1)
   })
 
