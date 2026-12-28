@@ -213,6 +213,7 @@ export type ProfileRendererPersistenceOptions = Readonly<{
 
 export type ProfileRendererCheckpointHandlerOptions = Readonly<{
   prepareForCheckpoint?: () => Promise<void>
+  failureIsShown?: () => boolean
 }>
 
 export type ProfileRendererPortableExportRequest = Readonly<
@@ -308,6 +309,7 @@ export function registerProfileRendererCheckpointHandler(
     const detail = (event as CustomEvent<unknown>).detail
     if (!isProfileRendererCheckpointRequest(detail) || inFlightToken !== undefined) return
     inFlightToken = detail.token
+    const failureShown = options.failureIsShown?.() ?? false
     const checkpoint = async () => {
       if (persistence.runSerializedCheckpoint) {
         return persistence.runSerializedCheckpoint(captureCurrentState, options.prepareForCheckpoint)
@@ -328,7 +330,11 @@ export function registerProfileRendererCheckpointHandler(
         }))
       })
       .catch(() => {
-        dispatchAck(Object.freeze({ token: detail.token, ok: false }))
+        dispatchAck(Object.freeze({
+          token: detail.token,
+          ok: false,
+          failureShown,
+        }))
       })
       .finally(() => {
         inFlightToken = undefined

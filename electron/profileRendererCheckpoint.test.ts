@@ -88,12 +88,14 @@ describe('renderer Profile close checkpoint', () => {
       kind: 'checkpoint-ack',
       token: 'stale',
       ok: false,
+      failureShown: false,
     })
     ipc.emit(PROFILE_BRIDGE_CHANNEL, { sender: target, senderFrame: mainFrame }, {
       version: PROFILE_BRIDGE_VERSION,
       kind: 'checkpoint-ack',
       token: 'checkpoint-2',
       ok: false,
+      failureShown: false,
     })
     await expect(pending).rejects.toThrow('Renderer Profile checkpoint failed')
   })

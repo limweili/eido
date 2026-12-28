@@ -109,7 +109,7 @@ import {
 } from './profileMcpLiveBridge'
 import { runProfileMcpStdio } from './profileMcpStdio'
 import { waitForProfileProofDriver } from './profileProofDriver'
-import { requestRendererProfileCheckpoint } from './profileRendererCheckpoint'
+import { RendererFailureShownError, requestRendererProfileCheckpoint } from './profileRendererCheckpoint'
 import { requestRendererProfileAgentBarrier } from './profileRendererAgentBarrier'
 import {
   createProfileAgentRunRendererBroker,
@@ -135,6 +135,7 @@ import { startInstalledUpdater, type InstalledUpdater } from './installedUpdater
 import { isOfficialInstalledApp } from './officialInstalledApp'
 import { UPDATE_BRIDGE_CHANNEL } from './updateBridgeContract'
 import { confirmFolderEditing } from './folderDialogs'
+import { askToOpenAgain, startFailureReason, type ClosedReason } from './closedDialog'
 import { showNativeUpdateUncertain, showUpdateNotInstalled } from './updateDialogs'
 const PROFILE_PROOF_ROOT_ARGUMENT = '--eido-profile-proof-root='
 const PROFILE_PROOF_OUTPUT_PREFIX = 'EIDO_PROFILE_PROOF:'
@@ -199,6 +200,10 @@ let installedWorkspacesSession: InstalledWorkspacesMainSession | undefined
 let installedCliSetupSession: InstalledCliSetupMainSession | undefined
 let installedUpdater: InstalledUpdater | undefined
 let joinedShutdown = false
+let boardsWereOpened = false
+let profileStopped = false
+let mayShowClosedMessage = false
+let openAgain: (() => void) | undefined
 let shutdownPromise: Promise<void> | undefined
 let fatalPromise: Promise<void> | undefined
 let profileProofRequest: ProfileProofRequest | undefined
@@ -299,7 +304,7 @@ const startApplication = Effect.fnUntraced(function* (
     },
     onRendererAgentMutationBarrierFailure(error) {
       console.error('EIDO_PROFILE_LIVE_GATEWAY_UNAVAILABLE:', error)
-      void failClosed(error)
+      void failClosed(error, 'saving')
     },
     choosePortableExportPath: choosePortableExportPath,
     chooseIdeaExportPath: chooseIdeaExportPath,
@@ -308,7 +313,7 @@ const startApplication = Effect.fnUntraced(function* (
     allowExportOverwrite: true,
     onTerminalLoss(loss) {
       pendingTerminalLoss = loss.error
-      if (installedHost) void failClosed(loss.error)
+      if (installedHost) void failClosed(loss.error, 'saving')
     },
     quitSignal: startupQuit.signal,
   })
@@ -348,6 +353,7 @@ const startApplication = Effect.fnUntraced(function* (
       createToken: randomUUID,
     }),
     onRendererAuthorityAdopted() {
+      boardsWereOpened = true
       startInstalledProfileLiveGateway(installation, host)
     },
   })
@@ -500,10 +506,10 @@ const startApplication = Effect.fnUntraced(function* (
   window.webContents.setWindowOpenHandler(securityPolicy.handleWindowOpen)
   window.webContents.on('did-navigate', () => installedAiHarnessSession?.cancelRuns())
   window.webContents.on('render-process-gone', (_event, details) => {
-    void failClosed(new Error(`Eido renderer terminated: ${details.reason}`))
+    void failClosed(new Error(`Eido renderer terminated: ${details.reason}`), 'window')
   })
   window.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-    if (isMainFrame) void failClosed(new Error(`Eido renderer failed to load (${code}): ${description}`))
+    if (isMainFrame) void failClosed(new Error(`Eido renderer failed to load (${code}): ${description}`), 'window')
   })
   window.webContents.on('did-navigate-in-page', (
     _event,
@@ -515,19 +521,19 @@ const startApplication = Effect.fnUntraced(function* (
     if (!profileProofRequest || !isMainFrame) return
     const mainFrame = window.webContents.mainFrame
     if (frameProcessId !== mainFrame.processId || frameRoutingId !== mainFrame.routingId) {
-      void failClosed(new Error('Packaged Profile proof result came from an unexpected frame'))
+      void failClosed(new Error('Packaged Profile proof result came from an unexpected frame'), 'window')
       return
     }
     try {
       profileProofRendererResult = readProfileProofRendererResult(currentUrl, profileProofRequest)
     } catch (error) {
-      void failClosed(error instanceof Error ? error : new Error('Packaged Profile proof failed'))
+      void failClosed(error instanceof Error ? error : new Error('Packaged Profile proof failed'), 'window')
       return
     }
     if (profileProofRequest.phase === 'stamp' && profileProofRequest.waitForDriver) {
       void waitForProfileProofDriver(createProfileJsonCliInput()).then(
         () => window.close(),
-        error => failClosed(error),
+        error => failClosed(error, 'window'),
       )
     } else {
       window.close()
@@ -544,7 +550,7 @@ const startApplication = Effect.fnUntraced(function* (
           profileProofRequest,
         )
       } catch (error) {
-        void failClosed(error instanceof Error ? error : new Error('Packaged Profile proof failed'))
+        void failClosed(error instanceof Error ? error : new Error('Packaged Profile proof failed'), 'window')
         return
       }
     }
@@ -553,7 +559,7 @@ const startApplication = Effect.fnUntraced(function* (
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null
     if (!joinedShutdown && !fatalPromise) {
-      void failClosed(new Error('Eido renderer closed before Profile shutdown joined'))
+      void failClosed(new Error('Eido renderer closed before Profile shutdown joined'), 'window')
     }
   })
 
@@ -629,8 +635,10 @@ function startUpdater(window: BrowserWindow): void {
     tellInstallFailed: showUpdateNotInstalled,
     tellNativeInstallUncertain: showNativeUpdateUncertain,
     restartAfterFailure(error) {
+      if (openAgain) return openAgain()
+      mayShowClosedMessage = false
       app.relaunch()
-      void failClosed(error)
+      void failClosed(error, 'saving')
     },
   })
 }
@@ -1016,7 +1024,10 @@ function requestJoinedShutdown(): Promise<void> {
   installedAgentRunBroker?.close()
   shutdownPromise = runRejectingUntagged(Effect.matchEffect(closeGatewayAndProfile, {
     onFailure: ({ cause }) => shellCall(() => (
-      failClosed(cause instanceof Error ? cause : new Error('Installed Profile shutdown failed'))
+      failClosed(
+        cause instanceof Error ? cause : new Error('Installed Profile shutdown failed'),
+        boardsWereOpened && !(cause instanceof RendererFailureShownError) ? 'quit' : 'silent',
+      )
     )),
     onSuccess: () => Effect.sync(() => {
       joinedShutdown = true
@@ -1155,10 +1166,11 @@ const terminateGatewayAndProfile = Effect.gen(function* () {
     ? yield* Effect.orElseSucceed(shellCall(() => startup), failedStartupIsJoined)
     : undefined)
   if (activeHost) yield* shellCall(() => activeHost.terminate())
+  profileStopped = true
   yield* shellCall(shutdownAiHarnesses)
 })
 
-function failClosed(error: Error): Promise<void> {
+function failClosed(error: Error, reason: ClosedReason | 'silent'): Promise<void> {
   if (fatalPromise) return fatalPromise
   if (joinedShutdown) return Promise.resolve()
   if (installedUpdater?.mustStayOpen()) {
@@ -1171,11 +1183,17 @@ function failClosed(error: Error): Promise<void> {
     Effect.catchTag('ShellCallFailed', ({ cause }) => Effect.sync(() => {
       console.error('EIDO_PROFILE_TERMINATION_FATAL:', cause)
     })),
-    Effect.ensuring(Effect.sync(() => {
+    Effect.ensuring(Effect.promise(async () => {
       if (joinedShutdown || installedUpdater?.mustStayOpen()) return
       releaseRendererBridges()
       const window = mainWindow
       if (window && !window.isDestroyed()) window.destroy()
+      if (profileStopped && mayShowClosedMessage && reason !== 'silent') {
+        joinedShutdown = true
+        const askedOutsideMessage = new Promise<boolean>((resolve) => { openAgain = () => resolve(true) })
+        const message = askToOpenAgain(boardsWereOpened || reason === 'newer' || reason === 'busy' ? reason : 'start')
+        if (await Promise.race([message, askedOutsideMessage])) app.relaunch()
+      }
       app.exit(1)
     })),
   ))
@@ -1325,8 +1343,10 @@ if (profileLaunchMode === 'json') {
   profileProofRequest = auxiliaryLaunch.kind === 'proof'
     ? auxiliaryLaunch.request
     : undefined
+  mayShowClosedMessage = app.isPackaged && profileInstallation.mode !== 'proof'
   const launchIntents = createDesktopLaunchIntentDispatcher({
     activatePrimary: () => {
+      if (openAgain) return openAgain()
       const window = mainWindow
       if (!window || window.isDestroyed()) return
       if (window.isMinimized()) window.restore()
@@ -1365,7 +1385,10 @@ if (profileLaunchMode === 'json') {
     })
     void runRejectingUntagged(startApplication(profileInstallation, credentialInstallation)).catch((error) => {
       if (stoppedByQuit(error)) return
-      void failClosed(error instanceof Error ? error : new Error('Eido shell startup failed'))
+      void failClosed(
+        error instanceof Error ? error : new Error('Eido shell startup failed'),
+        startFailureReason(error),
+      )
     })
   }
 }

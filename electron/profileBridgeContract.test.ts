@@ -308,6 +308,23 @@ describe('installed Profile renderer bridge contract', () => {
     })).toThrow('Profile checkpoint acknowledgement was denied')
   })
 
+  it.each([
+    [{ failureShown: true }, true],
+    [{ failureShown: false }, true],
+    [{ failureShown: 'yes' }, false],
+    [{}, false],
+  ])('reads a failed checkpoint with %o: %s', (fields, accepted) => {
+    const read = () => assertProfileCheckpointWireAck({
+      version: PROFILE_BRIDGE_VERSION,
+      kind: 'checkpoint-ack',
+      token: 'checkpoint-1',
+      ok: false,
+      ...fields,
+    })
+    if (accepted) expect(read()).toMatchObject({ ok: false, ...fields })
+    else expect(read).toThrow('Profile checkpoint acknowledgement was denied')
+  })
+
   it('correlates exact tokened Agent barrier phases without authority fields', () => {
     expect(assertProfileAgentBarrierWireRequest({
       version: 1,

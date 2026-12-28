@@ -20,7 +20,10 @@ import { registerProfileAgentRunRendererRuntime } from './desktop/profileAgentRu
 const rootElement = document.getElementById('root')!
 const root = createRoot(rootElement)
 
+let failClosedStartupIsShown = false
+
 function renderFailClosedStartup(): void {
+  failClosedStartupIsShown = true
   root.render(
     <StrictMode>
       <main className="app">
@@ -89,6 +92,9 @@ async function bootstrap(): Promise<void> {
             await store.waitForActiveProfileTransition()
             await store.useGraph.getState().flushBackgroundIdeaWrites()
           },
+          failureIsShown: () => (
+            failClosedStartupIsShown || store.useGraph.getState().profileStartupState === 'failed'
+          ),
         },
       )
       registerProfileAgentMutationBarrierHandler(
