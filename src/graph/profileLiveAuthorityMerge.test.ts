@@ -372,6 +372,45 @@ describe('live Profile authority merge', () => {
 
     expect(merged.boards.a!.outputs).toEqual(state(left, chosenVersionId).boards.a.outputs)
   })
+
+  it.each([
+    ['the Version that was chosen before a failed run', 'whole', ['first', 'whole', 'later'], 'first', 'first'],
+    ['the newest whole Version, not a cut-off one', 'cut-off', ['first', 'whole', 'later'], undefined, 'whole'],
+    ['the newest cut-off Version when none is whole', 'cut-off', ['later'], undefined, 'later'],
+  ] as const)('goes back to %s when an Agent chose the Version of that run', (_name, later, left, held, expected) => {
+    const version = (id: string, number: number) => ({
+      id, number, text: id, fromRunId: id, createdAt: board.updatedAt,
+      ...(id === 'later' && later === 'cut-off' ? { provisional: true, provisionalReason: 'failed' as const } : {}),
+    })
+    const state = (versionIds: readonly string[], chosenVersionId: string | undefined) => ({
+      projection: projection([idea('a')]),
+      boards: {
+        a: {
+          ...board,
+          cards: [{ id: 'result', kind: 'result' as const, blocks: [], position: { x: 0, y: 0 } }],
+          outputs: [{
+            id: 'output', resultCardId: 'result', versions: versionIds.map(version),
+            ...(chosenVersionId === undefined ? {} : { chosenVersionId }),
+          }],
+        },
+      },
+    })
+
+    const merged = mergeLiveProfileAuthority(
+      state([...left, 'failed'], held),
+      state(left, held),
+      state([...left, 'failed'], 'failed'),
+    )
+
+    expect(merged.boards.a!.outputs[0].chosenVersionId).toBe(expected)
+
+    const mirrored = mergeLiveProfileAuthority(
+      state([...left, 'failed'], held),
+      state([...left, 'failed'], 'failed'),
+      state(left, held),
+    )
+    expect(mirrored.boards.a!.outputs[0].chosenVersionId).toBe(expected)
+  })
 })
 
 function idea(id: string): IdeaSummary {

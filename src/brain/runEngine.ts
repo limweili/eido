@@ -53,7 +53,7 @@ import {
   type PaidResearchSettings,
   type RunToolStep,
 } from './agenticRun'
-import { compileUnderBudget, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
+import { compileUnderBudget, createAbortRegistry, interruptedText, isRunCanceled, plainError } from './runLifecycle'
 import { researchDepthOf } from './researchDepth'
 import type { ResearchReasoningDepth } from './linkup'
 import { resolveBoardWorkspaceId } from './boardFolders'
@@ -804,6 +804,7 @@ async function runCardWithAccess(
         initialIdeaId,
         {
           ...(planChanged ? { cleanupEmptyResult: createdResultCard } : {}),
+          keptText: interruptedText(err),
           ...(recordedToolSteps.length > 0 ? { appendToolSteps: recordedToolSteps } : {}),
           ...(vendorDeclaredFailed && settledJobId
             ? { clearResearchJob: { cardId: askAiCardId, expectedJobId: settledJobId } }
@@ -1389,7 +1390,9 @@ async function createGroupDigestVersion(
       }
     }
     try {
-      await useGraph.getState().failRun(begun.runId, plainError(err), opts.ideaId)
+      await useGraph.getState().failRun(begun.runId, plainError(err), opts.ideaId, {
+        keptText: interruptedText(err),
+      })
     } catch {
     }
     throw new FailedRun(err, durableArtifacts(begun, group.id))

@@ -31,7 +31,7 @@ export type AiAccessDecision =
 export type AiAccessFailure = Readonly<{
   ok: false
   reason: 'no-key'
-  message: 'errCouldNotReach'
+  message: 'errNoKey'
   access: AiAccessDenial
 }>
 
@@ -83,7 +83,7 @@ export async function resolveEngineAiAccess(
 }
 
 export function aiAccessFailure(access: AiAccessDenial): AiAccessFailure {
-  return Object.freeze({ ok: false, reason: 'no-key', message: 'errCouldNotReach', access })
+  return Object.freeze({ ok: false, reason: 'no-key', message: 'errNoKey', access })
 }
 
 function grantAuthority(grant: AiAccessGrant): GrantAuthority {

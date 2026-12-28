@@ -1,7 +1,7 @@
 import { COMPACTION_TARGET_CHARS, planContextBudget, type BudgetEntryInput } from '../graph/contextBudget'
 import { contractFor } from '../graph/contextContracts'
 import { CONNECTED_THOUGHT_POLICY, gatherContext, strongChainCardIds, type ContextPolicy } from '../graph/contextQuery'
-import { cardById, cardLabel, cardText, membersOf } from '../graph/graphHelpers'
+import { cardById, cardLabel, cardText, isCutOffVersion, membersOf } from '../graph/graphHelpers'
 import type {
   AppliedMod,
   Card,
@@ -85,6 +85,7 @@ export type ContextEntry = {
   text: string
   assets: CardAsset[]
   leftOut?: string
+  note?: string
   connectionId?: string
   connectionLabel?: string
   relation?: ContextPreviewRelation
@@ -134,6 +135,8 @@ type ModApplication = {
   context: ModContext
 }
 
+export const INCOMPLETE_TEXT_NOTE = '(The text of this card is incomplete: the AI stopped before it finished.)'
+
 function chosenVersion(board: SavedBoard, resultCardId: string): OutputVersion | undefined {
   const output = board.outputs.find((o) => o.resultCardId === resultCardId)
   if (!output) return undefined
@@ -145,12 +148,19 @@ export function resultText(board: SavedBoard, resultCardId: string): string {
   return chosenVersion(board, resultCardId)?.text.trim() ?? ''
 }
 
-function chosenOutputText(board: SavedBoard, resultCardId: string): string {
-  return resultText(board, resultCardId)
+function digestText(board: SavedBoard, groupId: string): string {
+  return isCutOffVersion(chosenVersion(board, groupId)) ? '' : resultText(board, groupId)
+}
+
+function cardNote(board: SavedBoard, card: Card): string {
+  const incomplete = contractFor(card.kind).contributes === 'chosenOutput'
+    && resolvedLegacyResultOutput(board, card.id)?.source !== 'inline'
+    && isCutOffVersion(chosenVersion(board, card.id))
+  return withLeftOut(incomplete ? INCOMPLETE_TEXT_NOTE : '', leftOutLine(card))
 }
 
 export function contextText(board: SavedBoard, card: Card): string {
-  return withLeftOut(readableContextText(board, card), leftOutLine(card))
+  return withLeftOut(readableContextText(board, card), cardNote(board, card))
 }
 
 function readableContextText(board: SavedBoard, card: Card): string {
@@ -176,9 +186,11 @@ function emptyGroupHoldsRetiredDigest(board: SavedBoard, group: Card, members: r
   return Boolean(chosenDigestVersion(output)?.digestKey)
 }
 
-function groupLeftOut(board: SavedBoard, group: Card, members: readonly Card[]): string {
+function groupLeftOut(
+  board: SavedBoard, group: Card, members: readonly Card[], lineOf: (member: Card) => string = leftOutLine,
+): string {
   return [leftOutLine(group), ...members.map((member) => {
-    const line = leftOutLine(member)
+    const line = lineOf(member)
     return line && `${contextLabel(board, member)}: ${line}`
   })].filter(Boolean).join('\n')
 }
@@ -188,8 +200,8 @@ function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionG
   const content = groupContentMembers(members)
   if (members.length && !content.length) return groupLeftOut(board, group, members)
   if (groupMode === 'compress') {
-    const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : chosenOutputText(board, group.id)
-    return digest || !members.length ? withLeftOut(digest, groupLeftOut(board, group, members)) : ''
+    const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : digestText(board, group.id)
+    return digest || !members.length ? withLeftOut(digest, groupLeftOut(board, group, members, (member) => cardNote(board, member))) : ''
   }
   const memberText = content
     .map((member) => {
@@ -243,6 +255,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
   if (contractFor(card.kind).contributes === 'groupContent') {
     const members = membersOf(board, card.id)
     const mode = groupMode ?? 'full'
+    const note = groupLeftOut(board, card, members, (member) => cardNote(board, member))
     const leftOut = groupLeftOut(board, card, members)
     return {
       cardId: card.id,
@@ -252,6 +265,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
         ? members.flatMap(sendableAssets)
         : members.length ? sendableAssets(card) : [],
       ...(leftOut ? { leftOut } : {}),
+      ...(note ? { note } : {}),
       connectionId,
       connectionLabel,
       relation,
@@ -264,6 +278,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
       budgetStatus,
     }
   }
+  const note = cardNote(board, card)
   const leftOut = leftOutLine(card)
   return {
     cardId: card.id,
@@ -271,6 +286,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
     text: contextText(board, card),
     assets: sendableAssets(card),
     ...(leftOut ? { leftOut } : {}),
+    ...(note ? { note } : {}),
     connectionId,
     connectionLabel,
     relation,
@@ -494,7 +510,7 @@ function assembleConnectedThought(
         const summary = budgetOpts.summaries.get(entry.cardId)
         return toPreviewContextEntry(
           budgetStatus === 'compacted' && summary
-            ? { ...entry, text: withLeftOut(summary, entry.leftOut), compacted: true, budgetStatus }
+            ? { ...entry, text: withLeftOut(summary, entry.note), compacted: true, budgetStatus }
             : { ...entry, budgetStatus },
           budgetStatus,
         )
@@ -506,7 +522,7 @@ function assembleConnectedThought(
             plan.compact.includes(entry.cardId) && budgetOpts.summaries.has(entry.cardId)
               ? {
                   ...entry,
-                  text: withLeftOut(budgetOpts.summaries.get(entry.cardId)!, entry.leftOut),
+                  text: withLeftOut(budgetOpts.summaries.get(entry.cardId)!, entry.note),
                   compacted: true,
                   budgetStatus: 'compacted' as const,
                 }
