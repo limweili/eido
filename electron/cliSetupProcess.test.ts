@@ -382,7 +382,7 @@ describe('setup cancellation and deadlines', () => {
     await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
     controller.abort()
     await vi.waitFor(() => expect(execFile).toHaveBeenCalledOnce())
-    expect(execFile).toHaveBeenCalledWith('C:\\Windows\\System32\\taskkill.exe', ['/PID', '44200', '/T', '/F'], expect.objectContaining({ timeout: 1500, windowsHide: true }), expect.any(Function))
+    expect(execFile).toHaveBeenCalledWith('C:\\Windows\\System32\\taskkill.exe', ['/PID', '44200', '/T', '/F'], expect.objectContaining({ timeout: 5000, windowsHide: true }), expect.any(Function))
     child.finish(1)
     const settled = vi.fn()
     void running.then(settled)
@@ -392,6 +392,57 @@ describe('setup cancellation and deadlines', () => {
     finishKill(null)
     await expect(running).resolves.toBe('cancelled')
     expect(fs.rm).toHaveBeenCalledOnce()
+  })
+
+  it.each(['cancelled', 'timeout'])('says that a tool may still run when Windows could not stop it (%s)', async (reason) => {
+    vi.useFakeTimers()
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ PATH: 'C:\\synthetic bin', SystemRoot: 'C:\\Windows' })
+    vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
+    vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _options: object, done: (error: object) => void) => {
+      done(Object.assign(new Error('taskkill'), { code: null }))
+    }) as never)
+    const child = fakeChild(44202)
+    vi.mocked(crossSpawn).mockReturnValueOnce(child)
+    const controller = new AbortController()
+    const running = runCliSetup('codex', 'status', controller.signal)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    if (reason === 'cancelled') controller.abort()
+    await vi.advanceTimersByTimeAsync(20_000)
+    await expect(running).resolves.toBe('still-running')
+    expect(execFile).toHaveBeenCalledTimes(2)
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+  })
+
+  it('stops an installer without calling it cancelled when Windows has no taskkill', async () => {
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ ...syntheticEnvironment, SystemRoot: undefined })
+    const child = fakeChild(44204)
+    vi.mocked(crossSpawn).mockReturnValueOnce(child)
+    const controller = new AbortController()
+    const running = runCliSetup('codex', 'install', controller.signal)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    controller.abort()
+    await expect(running).resolves.toBe('still-running')
+    expect(execFile).not.toHaveBeenCalled()
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('says that a tool may still run when its output stays open after the stop', async () => {
+    vi.useFakeTimers()
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ PATH: 'C:\\synthetic bin', SystemRoot: 'C:\\Windows' })
+    vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
+    const child = fakeChild(44203)
+    vi.mocked(crossSpawn).mockReturnValueOnce(child)
+    const controller = new AbortController()
+    const running = runCliSetup('codex', 'status', controller.signal)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    Object.assign(child, { exitCode: 0 })
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(running).resolves.toBe('still-running')
+    expect(execFile).not.toHaveBeenCalled()
   })
 
   it('times out a stalled status process and joins its POSIX group', async () => {
@@ -532,8 +583,15 @@ describe('synthetic native status processes', () => {
     } finally { await actualFs.rm(directory, { recursive: true, force: true }) }
   })
 
-  it('cancels and joins a SIGTERM-resistant status CLI and its helper', async () => {
+  it.each(process.platform === 'win32' ? ['quick', 'slow'] : ['quick'])('cancels and joins a SIGTERM-resistant status CLI and its helper when taskkill is %s', async (speed) => {
     const actualFs = await useNativeFixtures()
+    if (speed === 'slow') {
+      const native = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+      const slowTaskkill = (program: string, args: string[], options: object, done: () => void) => native.execFile(process.execPath, [
+        '-e', `setTimeout(() => require('node:child_process').spawnSync(${JSON.stringify(program)}, ${JSON.stringify(args)}, { windowsHide: true }), 1600)`,
+      ], options, done)
+      vi.mocked(execFile).mockImplementation(slowTaskkill as typeof native.execFile)
+    }
     const directory = await actualFs.mkdtemp(path.join(os.tmpdir(), 'eido setup cancel '))
     const record = path.join(directory, 'processes.json')
     await writeSyntheticStatusCli(directory, [
@@ -566,7 +624,7 @@ describe('synthetic native status processes', () => {
       for (const pid of owned ? [owned.pid, owned.helperPid] : []) { try { process.kill(pid, 'SIGKILL') } catch { } }
       await actualFs.rm(directory, { recursive: true, force: true })
     }
-  })
+  }, 40_000)
 })
 
 describe('model lists from an installed AI tool', () => {

@@ -109,6 +109,15 @@ describe('native work and result preview', () => {
     act(() => run.finish('done'))
   })
 
+  it('says that a tool may still run when Eido could not stop it', () => {
+    const run = startCliWork('unstopped-work', 'codex')
+    render(<CliWork workKey="unstopped-work" name="Codex" text="" />)
+    act(() => run.finish('still-running'))
+    expect(screen.getByRole('button', { name: 'Couldn’t stop' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('It may still be changing files. Restart your computer to stop it.')
+    expect(screen.queryByText(/Stopped after/)).toBeNull()
+  })
+
   it('takes the question away when the work ends', () => {
     const run = startCliWork('ended-asking', 'codex')
     render(<CliWork workKey="ended-asking" name="Codex" text="" />)

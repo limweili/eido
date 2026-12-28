@@ -49,3 +49,13 @@ it.each(['choose', 'settings'] as const)('distinguishes file agents and Chat dur
   expect(choose).not.toHaveBeenCalled()
   expect(request.mock.calls.every(call => call[1] === 'status')).toBe(true)
 })
+
+it('says that a setup tool may still run when Eido could not stop it', async () => {
+  vi.stubGlobal('eidoCliSetup', { request: vi.fn(async (provider: string) => provider === 'codex' ? 'still-running' : 'ready') })
+  render(<OverlayProvider><AiConnectionList mode="choose" choose={vi.fn()} hasKey={false} manageKey={vi.fn()} /></OverlayProvider>)
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Check again' }))
+  const codex = within(screen.getByRole('group', { name: 'Codex' }))
+  expect(await codex.findByText('This may still be running. Restart your computer to stop it.')).toBeVisible()
+  expect(codex.queryByRole('link', { name: 'Setup help' })).toBeNull()
+  expect(codex.getByRole('button', { name: 'Retry' })).toBeVisible()
+})

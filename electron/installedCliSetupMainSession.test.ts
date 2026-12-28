@@ -97,4 +97,15 @@ describe('desktop AI setup', () => {
     session.close()
     await expect(second).resolves.toBe('cancelled')
   })
+
+  it.each(['status', 'login', 'install'] as const)('does not call a tool cancelled when its %s did not stop', async (stuck) => {
+    const { bridge, run } = fixture()
+    const before = { status: 'unknown', login: 'signed-out', install: 'missing' } as const
+    run.mockImplementation((_provider, action, signal) => action !== stuck ? Promise.resolve(before[stuck])
+      : new Promise<CliSetupResult>(resolve => { signal.addEventListener('abort', () => resolve('still-running'), { once: true }) }))
+    const result = bridge.request('codex', stuck)
+    await vi.waitFor(() => expect(run.mock.calls.some(call => call[1] === stuck)).toBe(true))
+    await bridge.request('codex', 'cancel')
+    await expect(result).resolves.toBe('still-running')
+  })
 })

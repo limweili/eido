@@ -13,7 +13,7 @@ type ReportedFile = Readonly<{ rootIndex: number; path: string }>
 export type CliWorkSnapshot = Readonly<{
   provider: string
   workspaceId?: string
-  status: 'running' | 'done' | 'stopped' | 'failed'
+  status: 'running' | 'done' | 'stopped' | 'failed' | 'still-running'
   startedAt: number
   finishedAt?: number
   entries: readonly CliWorkEntry[]
@@ -74,7 +74,7 @@ export function answerCliWork(key: string, permissionId: string, allow: boolean)
 export function startCliWork(key: string, provider: string, workspaceId?: string): {
   activity: (activity: AiHarnessActivity) => void
   permissions: (permissions: readonly AiHarnessPermission[], answer: AnswerPermission) => void
-  finish: (status: 'done' | 'stopped' | 'failed') => void
+  finish: (status: Exclude<CliWorkSnapshot['status'], 'running'>) => void
 } {
   const token = Symbol(key)
   const previousFolder = runs.get(key)?.snapshot.workspaceId

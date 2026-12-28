@@ -9,6 +9,11 @@ type Pending = {
   controller: AbortController
   result: Promise<CliSetupResult>
 }
+
+const answerAfterStop = (result: CliSetupResult, signal: AbortSignal): CliSetupResult => (
+  signal.aborted && result !== 'still-running' ? 'cancelled' : result
+)
+
 export type InstalledCliSetupMainSession = Readonly<{
   route(event: RendererBridgeEvent, args: readonly unknown[]): Promise<CliSetupResult | readonly CliModel[]>
   close(): void
@@ -29,16 +34,14 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
     provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal,
   ): Promise<CliSetupResult> {
     const before = await run(provider, 'status', signal)
-    if (signal.aborted) return 'cancelled'
-    if (action === 'status' || before === 'ready') return before
+    if (signal.aborted || action === 'status' || before === 'ready') return answerAfterStop(before, signal)
     if (action === 'install') {
       if (before !== 'missing') return before
       if (!await confirmInstall(provider) || signal.aborted) return 'cancelled'
     } else if (before !== 'signed-out') return before
 
     const result = await run(provider, action, signal)
-    if (signal.aborted) return 'cancelled'
-    if (result !== 'installed' && result !== 'ready') return result
+    if (signal.aborted || (result !== 'installed' && result !== 'ready')) return answerAfterStop(result, signal)
     const after = await run(provider, 'status', signal)
     return result === 'installed' && after === 'missing' ? 'installed' : after
   }
@@ -64,7 +67,7 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
       if (active) return active.action === operation || operation === 'status' ? active.result : 'failed'
       const controller = new AbortController()
       const result = perform(provider, operation, controller.signal)
-        .then((result) => controller.signal.aborted ? 'cancelled' as const : result)
+        .then((result) => answerAfterStop(result, controller.signal))
         .catch(() => controller.signal.aborted ? 'cancelled' as const : 'failed' as const)
         .finally(() => pending.delete(provider))
       pending.set(provider, { controller, action: operation, result })

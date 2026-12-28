@@ -136,14 +136,15 @@ export function AiConnectionList(props: ListProps) {
         } else if (result === 'signed-out') {
           action = <Button size="compact" onClick={() => void checkAi(id, 'login')}>Sign in</Button>
         } else {
-          needsHelp = true
+          needsHelp = result !== 'still-running'
           available = result === 'unknown'
           status = result === 'installed' ? 'Installed. Reopen Eido to finish.'
             : result === 'timeout' ? 'This took too long.'
-              : result === 'cancelled' ? 'Setup cancelled.'
-                : result === 'failed' && attempted === 'install' ? 'Install manually, then check again.'
-                  : result === 'failed' && attempted === 'login' ? 'Sign-in didn’t finish.'
-                    : 'Couldn’t check sign-in.'
+              : result === 'still-running' ? 'This may still be running. Restart your computer to stop it.'
+                : result === 'cancelled' ? 'Setup cancelled.'
+                  : result === 'failed' && attempted === 'install' ? 'Install manually, then check again.'
+                    : result === 'failed' && attempted === 'login' ? 'Sign-in didn’t finish.'
+                      : 'Couldn’t check sign-in.'
           action = <Button size="compact" onClick={() => void checkAi(id)}>Retry</Button>
         }
 

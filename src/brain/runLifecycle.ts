@@ -58,6 +58,7 @@ const ERROR_WORDS: Readonly<Record<string, string>> = {
   failed: 'errHarnessFailed',
   repeating: 'errHarnessRepeating',
   'read-only-unsupported': 'errHarnessReadOnly',
+  'still-running': 'errHarnessStillRunning',
   'incompatible-output': 'errHarnessIncompatible',
   'research-not-started': 'errResearchNotStarted',
   'research-interrupted': 'errResearchInterrupted',
