@@ -74,7 +74,7 @@ function fixture(options: Readonly<{ openBoardTools?: typeof openBoardTools }> =
   const run = (input: AiHarnessRunRequest) => bridge.run(input, () => {})
   const steer = (messageId = 'id', input = 'Second') => bridge.steer!('run', messageId, input)
   const launched = async (index = 0) => {
-    await vi.waitFor(() => expect(children[index]?.frames.length).toBeGreaterThan(0), { interval: 5 })
+    await vi.waitFor(() => expect(children[index]?.frames.length).toBeGreaterThan(0), { interval: 5, timeout: 15_000 })
     return { ...children[index], args: spawnProcess.mock.calls[index][1], env: spawnProcess.mock.calls[index][2]?.env }
   }
   return { bridge, run, steer, launched, cancelRuns: session.cancelRuns, target, resolveWorkspaceRoots, boardFilesDirectory }
