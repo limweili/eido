@@ -3,7 +3,7 @@ import { newId } from '../../shared/ids'
 import type { Card } from '../types'
 import { assignStructuralCardChanges, findDraftItem } from '../commitFunnel'
 import { cardUpdateAction, groupMembersReorderedAction } from '../history'
-import { canJoinGroup, reconcileGroupMembership } from '../cardPlacement'
+import { canJoinGroup, keepInGroup, reconcileGroupMembership } from '../cardPlacement'
 import type { SetGraph, GetGraph } from './types'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -83,11 +83,9 @@ export function createGroupActions(
       if (!group || !card) return
       const members = state.cards.filter((c) => c.groupId === groupId && canJoinGroup(c) && c.id !== cardId)
       const frame = enclosingGroupFrame([...members, card])
-      const nextCards = reconcileGroupMembership(state.cards.map((c) => {
-        if (c.id === cardId && canJoinGroup(c)) return { ...c, groupId }
-        if (c.id === groupId) return { ...c, position: frame.position, size: frame.size }
-        return c
-      }), { before: beforeCards, targets: new Set([cardId, groupId]) })
+      const nextCards = keepInGroup(reconcileGroupMembership(state.cards.map((c) => (
+        c.id === groupId ? { ...c, position: frame.position, size: frame.size } : c
+      )), { before: beforeCards, targets: new Set([cardId, groupId]) }), [...members, card], groupId)
       const memberChanges = groupMembershipChanges(beforeCards, nextCards)
       adoptStructurallyChangedAgentCards(cardUpdateAction('moveCard', beforeCards, nextCards))
       if (memberChanges) adoptAgentCards([cardId, groupId])

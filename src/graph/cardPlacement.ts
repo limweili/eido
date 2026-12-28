@@ -4,6 +4,7 @@ export {
   canJoinGroup,
   cardFootprint,
   cardFootprint as cardSize,
+  keepInGroup,
   reconcileGroupMembership,
   storedLayer,
 } from './cardOrganization'

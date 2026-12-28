@@ -15,6 +15,7 @@ import {
 } from '../src/persistence/profileAgentEvent'
 import {
   planProfileAgentCommandBatch,
+  type GroupReconciliation,
   type ProfileAgentCardSetIdentityCommand,
   type ProfileAgentCommandIdDeriver,
   type ProfileAgentCommandPlan,
@@ -140,7 +141,7 @@ function agentReplanMatchesDurableEvidence(
     actor?: CardAuthorship
   }>,
   dependencies: AgentCommandAuditDependencies,
-  reconciliation?: 'all',
+  reconciliation?: GroupReconciliation,
 ): ProfileAgentCommandPlan | undefined {
   if (receipt.commitId === null) return undefined
   const observedActor = context.actor ?? observedCardAuthorship(semanticChanges)
@@ -508,7 +509,7 @@ export function auditAgentCommandRevision(
   const profileEventPayloadById = new Map(profileEventChanges.map((change) => (
     [change.recordId, change.after!.payload as Record<string, unknown>] as const
   )))
-  const replan = (reconciliation?: 'all') => context.baseDocument === undefined
+  const replan = (reconciliation?: GroupReconciliation) => context.baseDocument === undefined
     ? undefined
     : agentReplanMatchesDurableEvidence(
         context.baseDocument,
@@ -522,7 +523,7 @@ export function auditAgentCommandRevision(
         reconciliation,
       )
   const replanned = replan() ?? (receipt.version === 5 && context.storedCommandBindings !== undefined
-    ? replan('all')
+    ? replan('legacy-affected') ?? replan('all')
     : undefined)
   if (context.baseDocument !== undefined && replanned === undefined) return undefined
   const claimedIntentIds = new Set<string>()
@@ -714,11 +715,7 @@ export function auditAgentCommandRevision(
         && isObjectRecord(event.data)
         && Array.isArray(event.data.changes)
         && event.data.changes.length > 0
-        && event.data.changes.every((entry) => (
-          isObjectRecord(entry)
-          && typeof entry.cardId === 'string'
-          && result.cardIds.includes(entry.cardId)
-        ))
+        && event.data.changes.every((entry) => agentArrangementAllows(entry, result.cardIds))
       ))
       if (context.installedSurfaceVersion < 5
         || result.cardIds.length !== command.payload.frames.length
@@ -2455,6 +2452,25 @@ function deriveAgentTransitionCommitments(
   ))
   if (unownedGroupClaims.length > 0 && groupOwnerIndex < 0) return undefined
   const groupClaimIds = new Set(unownedGroupClaims.map((change) => change.recordId))
+  const groupOwnerName = request.commands[groupOwnerIndex]?.name
+  const groupOwnerEvent = groupOwnerName === undefined ? undefined : mappedEvent(
+    groupOwnerIndex,
+    groupOwnerName === 'mod-instance.stamp'
+      ? 'mod-instance-stamped'
+      : groupOwnerName === 'mod-instance.create' ? 'mod-instance-created' : 'card-created',
+  )
+  if (context.installedSurfaceVersion >= 5 && groupOwnerEvent) {
+    for (const { before } of unownedGroupClaims) {
+      const leftGroupId = isObjectRecord(before?.payload) ? before.payload.groupId : undefined
+      if (typeof leftGroupId !== 'string' || groupMembershipOwners.has(leftGroupId)) continue
+      groupMembershipOwners.set(leftGroupId, {
+        commandIndex: groupOwnerIndex,
+        eventIndex: groupOwnerEvent.eventIndex,
+        role: groupOwnerEvent.role,
+        claim: 'record-last-write',
+      })
+    }
+  }
   for (const change of changes) {
     if (owners.has(change.recordId) || change.changeKind !== 'update') continue
     const candidates: AgentTransitionOwner[] = []
@@ -2486,27 +2502,16 @@ function deriveAgentTransitionCommitments(
       }))
     }
     if (groupClaimIds.has(change.recordId)) {
-      const ownerCommand = request.commands[groupOwnerIndex]
-      const mapped = groupOwnerIndex < 0
-        ? undefined
-        : mappedEvent(
-            groupOwnerIndex,
-            ownerCommand?.name === 'mod-instance.stamp'
-              ? 'mod-instance-stamped'
-              : ownerCommand?.name === 'mod-instance.create'
-                ? 'mod-instance-created'
-              : 'card-created',
-          )
       const result = commandResults[groupOwnerIndex]
-      if (!mapped || (result?.name !== 'card.create'
+      if (!groupOwnerEvent || (result?.name !== 'card.create'
         && result?.name !== 'mod-instance.stamp'
         && result?.name !== 'mod-instance.create')) {
         return undefined
       }
       candidates.push(Object.freeze({
         commandIndex: groupOwnerIndex,
-        eventIndex: mapped.eventIndex,
-        role: mapped.role,
+        eventIndex: groupOwnerEvent.eventIndex,
+        role: groupOwnerEvent.role,
         claim: 'card-create-group-reconciliation',
         rootId: result.cardId,
       }))
@@ -2892,11 +2897,7 @@ function mapAgentIntentEventsToCommands(
         event.type === 'cards.arranged'
         && isObjectRecord(event.data)
         && Array.isArray(event.data.changes)
-        && event.data.changes.every((change) => (
-          isObjectRecord(change)
-          && typeof change.cardId === 'string'
-          && result.cardIds.includes(change.cardId)
-        ))
+        && event.data.changes.every((change) => agentArrangementAllows(change, result.cardIds))
       ))
       if (mappedEvent === undefined) return undefined
       indexes.push(mappedEvent)
@@ -3459,4 +3460,16 @@ function nonNegativeSafeInteger(value: unknown): value is number {
 
 function validSha256(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+function agentArrangementAllows(change: unknown, arrangedCardIds: readonly string[]): boolean {
+  if (!isObjectRecord(change) || typeof change.cardId !== 'string') return false
+  if (arrangedCardIds.includes(change.cardId)) return true
+  const { before, after } = change
+  if (!isObjectRecord(before) || !isObjectRecord(after)) return false
+  const { groupId: from, ...frameBefore } = before
+  const { groupId: to, ...frameAfter } = after
+  return from !== to
+    && [from, to].some((groupId) => typeof groupId === 'string' && arrangedCardIds.includes(groupId))
+    && canonicalProfileJson(frameBefore) === canonicalProfileJson(frameAfter)
 }

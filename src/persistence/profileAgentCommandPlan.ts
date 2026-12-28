@@ -12,6 +12,7 @@ import { isCardAuthorship } from '../graph/cardAuthorship'
 import { findAgentCardPlacement } from '../graph/agentCardPlacement'
 import { cardIdentityPresetSolid, type CardIdentityPresetId } from '../graph/cardIdentityPresets'
 import {
+  groupReconciliationScope,
   planCardFrameArrangement,
   planCardLayerOrder,
   planGroupMembership,
@@ -83,6 +84,8 @@ export {
   type ProfileAgentModCommandName,
   type ProfileAgentResearchCommandName,
 } from './profileAgentCommandManifest'
+
+export type { GroupReconciliation }
 
 export type ProfileAgentCardReference =
   | Readonly<{ cardId: string }>
@@ -1464,8 +1467,8 @@ function planProfileAgentCommandBatchAuthorized(
         if (!board || !beforeModCards || !created || created.id !== step.value.placedCard.id) {
           return profileServiceFailure('internal', { currentRevision: validatedDocument.head.revision })
         }
-        if (reconciliation === 'affected') board.cards = [...beforeModCards, created]
-        createdCardsByCommandId.set(command.id, reconciliation === 'affected' ? created : step.value.placedCard)
+        if (reconciliation !== 'all') board.cards = [...beforeModCards, created]
+        createdCardsByCommandId.set(command.id, reconciliation === 'all' ? step.value.placedCard : created)
         intentEventDrafts.push(freezeIntentDraft(ideaId, {
           type: 'card.created',
           cardId: step.value.placedCard.id,
@@ -1525,9 +1528,7 @@ function planProfileAgentCommandBatchAuthorized(
           conversationTurns: command.payload.conversationTurns,
         } : {}),
       })
-      const scope = reconciliation === 'affected'
-        ? { before: board.cards, targets: new Set([placedCard.id]) }
-        : undefined
+      const scope = groupReconciliationScope(reconciliation, board.cards, new Set([placedCard.id]))
       board.cards = reconcileGroupMembership([...board.cards, placedCard], scope)
       const createdCard = board.cards[board.cards.length - 1]
       if (!createdCard || createdCard.id !== cardId) {
