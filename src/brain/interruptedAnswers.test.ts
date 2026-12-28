@@ -152,7 +152,14 @@ describe('answers that end properly', () => {
       event({ choices: [{ delta: { content: 'Whole answer' }, finish_reason: null, native_finish_reason: 'STOP' }] }),
     ]],
     ['only the usage report', [say('Whole answer'), event({ choices: [], usage: { prompt_tokens: 3 } })]],
+    ['a usage report before the text and [DONE]', [event({ choices: [], usage: { prompt_tokens: 3 } }), say('Whole answer'), DONE]],
+    ['a usage report on every part', ['Whole ', 'answer'].map((content) =>
+      event({ choices: [{ delta: { content } }], usage: { prompt_tokens: 3 } }))],
+    ['the last text after stop and a usage report', [
+      say('Whole ', 'stop'), event({ choices: [], usage: { prompt_tokens: 3 } }), say('answer'),
+    ]],
     ['the finish reason of the provider on every part', [providerEnd('Whole '), providerEnd('answer')]],
+    ['the last text after the finish reason of the provider', [providerEnd('Whole '), say('answer')]],
     ['an error after the finish reason of the provider', [say('Whole answer'), providerEnd(''), brokenProvider]],
     ['the last text after stop', [say('Whole ', 'stop'), say('answer')]],
     ['an empty error field', [event({ error: null, choices: [{ delta: { content: 'Whole answer' }, finish_reason: 'stop' }] })]],
@@ -192,6 +199,13 @@ describe('answers that are cut off', () => {
     ]), 'errAnswerCutOff'],
     ['a close without an ending', () => cutOff['a close without an ending'](), 'errAnswerCutOff'],
     ['more text after a finish reason', () => reply([say('Looking.', 'tool_calls'), say('Half an ')]), 'errAnswerCutOff'],
+    ['more text after a usage report', () => reply([event({ choices: [], usage: { prompt_tokens: 3 } }), say('Half '), say('an ')]), 'errAnswerCutOff'],
+    ['more text after two usage reports', () => reply([
+      event({ choices: [], usage: { prompt_tokens: 3 } }), event({ choices: [], usage: { prompt_tokens: 3 } }), say('Half an '),
+    ]), 'errAnswerCutOff'],
+    ['more text after a request for a tool and a usage report', () => reply([
+      say('Looking.', 'tool_calls'), event({ choices: [], usage: { prompt_tokens: 3 } }), say('Half an '),
+    ]), 'errAnswerCutOff'],
     ['an error after new text that follows stop', () => reply([say('Half ', 'stop'), say('an '), brokenProvider]), 'errAnswerCutOff'],
     ['an error when every part has the finish reason of the provider', () => reply([providerEnd('Half '), providerEnd('an '), brokenProvider]), 'errAnswerCutOff'],
     ['a lost connection when every part has a usage report', () => reply([
@@ -242,7 +256,8 @@ describe('answers that are cut off', () => {
     expect(bodies.filter((body) => body.includes(JSON.stringify(COMPACTION_SYSTEM_PROMPT)))).toHaveLength(1)
   })
 
-  it.each(cutOffs)('never runs a tool call that was cut off by %s', async (name) => {
+  it.each(cutOffs.flatMap(([name]) => [[name, ''], [name, event({ choices: [], usage: { prompt_tokens: 3 } })]]))(
+    'never runs a tool call that was cut off by %s (sent first: %j)', async (name, first) => {
     const execute = vi.fn(async () => ({ resultText: 'Found', failed: false }))
     const tool: EidoExecutedTool = {
       declaration: { type: 'function', function: { name: 'lookup', description: '', parameters: {} } },
@@ -250,8 +265,8 @@ describe('answers that are cut off', () => {
       execute,
     }
     const call = event({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'lookup', arguments: '{}' } }] } }] })
-    const fetchMock = serve(() => name === 'an error event' ? reply([call, brokenProvider, DONE])
-      : reply([call], name === 'a lost connection' ? 'reset' : 'close'))
+    const fetchMock = serve(() => name === 'an error event' ? reply([first, call, brokenProvider, DONE])
+      : reply([first, call], name === 'a lost connection' ? 'reset' : 'close'))
     const error = await failureOf(ask({
       agentic: true, eidoTools: { tools: [tool], promptReserveTokens: 0, brief: '' },
     }))

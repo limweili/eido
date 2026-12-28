@@ -441,6 +441,7 @@ async function readOneRequest(
   let full = ''
   let ended = false as boolean
   let paused = false
+  let onlyReported = false
   let open = false as boolean
   let failure = null as AiError | null
   const pendingCalls = new Map<number, { id?: string; name: string; args: string }>()
@@ -503,15 +504,18 @@ async function readOneRequest(
       reasoning.read(message?.reasoning_details)
       const content = bare ? message?.content : delta?.content
       const text = typeof content === 'string' ? content : ''
+      const calls = delta?.tool_calls
+      if (onlyReported && (text.trim() || (Array.isArray(calls) && calls.length))) ended = false
       if (text.trim()) {
         open = true
         if (paused) ended = false
       }
       const finished = Boolean(choice?.finish_reason || (bare && message))
       if (finished || choice?.native_finish_reason || json.usage) {
+        onlyReported = !finished && !choice?.native_finish_reason && (onlyReported || !ended)
         ended = true
         open = !finished && Boolean(text.trim())
-        paused = choice?.finish_reason === 'tool_calls'
+        if (finished) paused = choice?.finish_reason === 'tool_calls'
       }
       if (text) {
         full += text
