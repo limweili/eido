@@ -596,8 +596,13 @@ export async function createInstalledProfileRouter(
           let expectedRevision = rendererRehydrationGuard?.revision
           if (expectedRevision === undefined) {
             const flushed = await flushActiveScheduler()
-            if (!flushed.ok) return bridgeFailure(request, flushed)
-            expectedRevision = flushed.value.revision
+            if (flushed.ok) {
+              expectedRevision = flushed.value.revision
+            } else if (flushed.code === 'idea-remap-too-large' && scheduler) {
+              expectedRevision = scheduler.inspect().acknowledgedRevision
+            } else {
+              return bridgeFailure(request, flushed)
+            }
           }
           const hydrated = await hydrate(expectedRevision)
           if (!hydrated.ok) {

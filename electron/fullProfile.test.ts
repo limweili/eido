@@ -320,6 +320,79 @@ it('can delete the only Board after a change was refused', async () => {
   expect(await eido.close()).toBeLessThan(used)
 }, 60_000)
 
+it.each([
+  ['delete the open Board', 'open', ['other', 'third'], false],
+  ['delete another Board', 'other', ['open', 'third'], false],
+  ['delete another Board, stopped during an agent edit', 'other', ['open', 'third'], true],
+])('has a way out when what Eido adds by itself is refused at each start: %s', async (_name, deleted, left, agent) => {
+  const links = Array.from({ length: 30 }, (_, index) => note(`link-${index}`, `https://example.com/${index}`))
+  const boards = {
+    open: board(links), other: board([note('long', 'w'.repeat(100_000))]), third: board([note('small', 'x')]),
+  }
+  const markLinks = () => links.forEach(({ id }, index) => {
+    const url = `https://example.com/${index}`
+    store().ensureNoteLinkPreview(id, url)
+    store().setLinkPreview(id, { url, status: 'fallback' })
+  })
+  const { root, used } = await savedProfile(boards)
+  const opened = await openedBytes(root, boards)
+  limitTo(used - 1_000)
+  limits.opens = opened + PROFILE_OPENING_MARGIN_BYTES + 1_000
+
+  const refused = await start(root, boards)
+  markLinks()
+  await store().deleteIdea(deleted)
+  expect(store().profileStartupErrorKind).toBe('too-large')
+  await refused.close()
+
+  const stopped = await start(root, boards)
+  if (agent) await stopped.agentEdit(markLinks).catch(() => undefined)
+  else markLinks()
+  expect(await stopped.save()).toBe('too-large')
+  expect(await store().deleteBoardAfterRefusedSave(deleted)).toBe(true)
+  expect(store()).toMatchObject({ profileStartupState: 'failed', hydrated: false })
+  await stopped.close()
+
+  const eido = await start(root, boards)
+  expect(store().ideas.map(({ id }) => id)).toEqual(left)
+  if (deleted !== 'open') markLinks()
+  expect(await eido.save()).toBeNull()
+  expect((await eido.saved()).activeIdeaId).toBe(left[0])
+}, 60_000)
+
+it('can delete one Board after another, and the only Board, after a refused change', async () => {
+  const boards = { first: board([note('typed', 'x')]), other: board([note('long', 'w'.repeat(5_000))]) }
+  const { root, used } = await savedProfile(boards)
+  limitTo(used + 5_000)
+  const full = await start(root, boards)
+  expect(await store().deleteBoardAfterRefusedSave('other')).toBe(false)
+  expect(store()).toMatchObject({ profileStartupState: 'ready', saveState: 'saved' })
+  await typeUntilRefused(full, 'typed')
+  expect(await store().deleteBoardAfterRefusedSave('other')).toBe(true)
+  const forgetBoardFolders = vi.fn(async () => undefined)
+  vi.stubGlobal('window', { eidoWorkspaces: { forgetBoardFolders } })
+  const deletedFirst = await store().deleteBoardAfterRefusedSave('first').finally(() => vi.unstubAllGlobals())
+  expect(deletedFirst).toBe(true)
+  expect(forgetBoardFolders.mock.calls).toEqual([['first']])
+  await full.close()
+
+  const one = { only: board([note('typed', 'x'), note('long', 'w'.repeat(5_000))]) }
+  const single = await savedProfile(one)
+  limitTo(single.used - 5_000)
+  limits.opens = await openedBytes(single.root, one) + 100
+  const stopped = await start(single.root, one)
+  store().setCardTitle('typed', 'more')
+  expect(await stopped.save()).toBe('too-large')
+  expect(await store().deleteBoardAfterRefusedSave('only')).toBe(true)
+  await stopped.close()
+
+  const eido = await start(root, boards)
+  const saved = await eido.saved()
+  expect(saved.ideas).toMatchObject([{ id: saved.activeIdeaId, name: 'Untitled idea' }])
+  expect(saved.boards[saved.activeIdeaId]!.cards).toEqual([])
+  expect(await eido.close()).toBeLessThan(used)
+}, 60_000)
+
 it('keeps the saved part of an AI answer when the rest is refused, and starts again', async () => {
   const boards = { open: answering }
   const { root, used } = await savedProfile(boards)

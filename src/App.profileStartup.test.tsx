@@ -30,13 +30,43 @@ describe('installed Profile startup surfaces', () => {
     expect(screen.getByText(words.profileUnavailableHint)).toBeInTheDocument()
   })
 
-  it('says that the last change had no room when Eido is full', () => {
-    useGraph.setState({ profileStartupErrorKind: 'too-large' })
-    render(<ProfileStartupSurface state="failed" />)
-    useGraph.setState({ profileStartupErrorKind: null })
+  it.each([
+    ['deleted', true, words.boardDeletedForRoomTitle, words.boardDeletedForRoomHint],
+    ['not deleted', false, words.boardNotDeletedForRoomTitle, words.boardNotDeletedForRoomHint],
+  ])('deletes a Board only after a yes when a change had no room: %s', async (_name, works, title, hint) => {
+    const user = userEvent.setup()
+    const at = '2026-07-19T02:30:00.000Z'
+    const ideas = ['Plan', 'Photos'].map((name) => ({
+      id: name.toLowerCase(), name, createdAt: at, updatedAt: at, lastOpenedAt: at,
+    }))
+    let finish = (_deleted: boolean) => {}
+    const deleteBoardAfterRefusedSave = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve }))
+    const before = useGraph.getState()
+    useGraph.setState({ profileStartupErrorKind: 'too-large', ideas, deleteBoardAfterRefusedSave })
+    render(<OverlayProvider><ProfileStartupSurface state="failed" /></OverlayProvider>)
+    const answer = async (name: string) => {
+      await user.click(screen.getByRole('button', { name: 'Delete Photos' }))
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name }))
+    }
 
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeTitle)
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeHint)
+    await answer(words.cancel)
+    await vi.waitFor(() => expect(document.querySelector('[role=dialog]')).toBeNull())
+    expect(deleteBoardAfterRefusedSave).not.toHaveBeenCalled()
+
+    await answer(words.deleteIdea)
+    expect(await screen.findByText(words.deletingBoardForRoom)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete Plan' })).toBeDisabled()
+    await act(async () => finish(works))
+    expect(screen.getByRole('alert')).toHaveTextContent(title)
+    expect(screen.getByRole('alert')).toHaveTextContent(hint)
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(deleteBoardAfterRefusedSave.mock.calls).toEqual([['photos']])
+    useGraph.setState({
+      profileStartupErrorKind: null, ideas: before.ideas,
+      deleteBoardAfterRefusedSave: before.deleteBoardAfterRefusedSave,
+    })
   })
 
   it('offers only verified recovery candidates and invokes the constrained restore action', async () => {

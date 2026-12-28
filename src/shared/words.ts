@@ -111,7 +111,12 @@ export const words = {
     'Eido has no room for that, so nothing was added. To make room, delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
   profileChangeTooLargeTitle: "Eido couldn't save your last change.",
   profileChangeTooLargeHint:
-    'Eido has no room for it. Close Eido and open it again. Then delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
+    'Eido has no room for it. Delete a Board here. Or close Eido, open it again, and remove pictures and files from Cards. Deleting a Card makes no room.',
+  boardDeletedForRoomTitle: 'The Board is deleted.',
+  boardDeletedForRoomHint: 'Close Eido and open it again. If there is still no room, Eido stops here again, and you can delete another Board.',
+  boardNotDeletedForRoomTitle: "Eido couldn't delete that Board.",
+  boardNotDeletedForRoomHint: 'Close Eido, open it again and try again.',
+  deletingBoardForRoom: 'Deleting',
   profileRecoveryTitle: 'Your Ideas need repair.',
   profileRecoveryHint: 'Choose an earlier copy, or a backup file you saved, to reopen them.',
   profileRecoveryEmpty: 'No earlier copy is available on this computer.',

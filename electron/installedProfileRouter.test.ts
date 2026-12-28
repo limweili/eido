@@ -730,6 +730,45 @@ describe('installed Profile router', () => {
     ))).resolves.toMatchObject({ ok: true, value: { revision: 5 } })
   })
 
+  it.each([
+    ['idea-remap-too-large', true],
+    ['invalid', false],
+  ] as const)('opens the saved Profile again after a save refused as %s: %s', async (code, opens) => {
+    let commits = 0
+    const router = await createInstalledProfileRouter({
+      client: fakeClient(async (operation, payload) => {
+        if (operation === 'hydrate') return ok(profileSnapshot(4 + Math.max(0, commits - 1)))
+        if (operation === 'confirm-revision') {
+          return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+        }
+        if (operation !== 'commit-gui-projection') throw new Error(`Unexpected operation ${operation}`)
+        commits += 1
+        if (commits === 1) return profileServiceFailure(code)
+        return ok({
+          generation: payload.generation, clientTxnId: payload.clientTxnId, idempotencyKey: payload.idempotencyKey,
+          previousRevision: payload.expectedRevision, revision: (payload.expectedRevision as number) + 1, authorizationIds: [],
+        })
+      }, readyAt(4)),
+      trustedActorId: 'desktop-owner',
+      createHydrationEpoch: createSequentialHydrationEpoch(),
+      createIdentity: () => ({
+        clientTxnId: `client-${commits}`, idempotencyKey: `key-${commits}`, committedAt: '2026-07-18T00:00:00.000Z',
+      }),
+    })
+    await hydrateAndAcknowledge(router, 'at-start')
+    const commit = (name: string) => router.route(bridgeRequest(
+      'commit-gui-projection', { projection: projectionAt('idea-main') }, name,
+    ))
+    await expect(commit('refused')).resolves.toMatchObject({ ok: false, error: { code } })
+
+    if (!opens) {
+      await expect(router.route(bridgeRequest('hydrate', {}, 'again'))).resolves.toMatchObject({ ok: false, error: { code } })
+      return
+    }
+    await hydrateAndAcknowledge(router, 'again')
+    await expect(commit('after-opening-again')).resolves.toMatchObject({ ok: true, value: { revision: 5 } })
+  })
+
   it('serializes lifecycle mutation and clears its projection guard only on the exact hydration ack', async () => {
     const order: string[] = []
     const firstCommit = deferred<ProfileServiceResult<unknown>>()

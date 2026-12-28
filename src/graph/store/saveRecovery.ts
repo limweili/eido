@@ -12,6 +12,7 @@ export type SaveRecoveryActions = {
   retrySave: () => Promise<void>
   restoreProfileRecovery: (candidateId: string) => Promise<void>
   startFreshProfile: () => Promise<void>
+  deleteBoardAfterRefusedSave: (id: string) => Promise<boolean>
 }
 
 export function createSaveRecoveryActions(
@@ -97,6 +98,20 @@ export function createSaveRecoveryActions(
           })
         }
       }, { replacesActiveBoard: true })
+    },
+
+    deleteBoardAfterRefusedSave: async (id) => {
+      const profilePersistence = packagedProfilePersistence()
+      if (!profilePersistence?.deleteIdeaAfterRefusedSave) return false
+      try {
+        await profilePersistence.deleteIdeaAfterRefusedSave(id)
+      } catch {
+        return false
+      }
+      if (typeof window !== 'undefined') {
+        void window.eidoWorkspaces?.forgetBoardFolders?.(id).catch(() => undefined)
+      }
+      return true
     },
 
     startFreshProfile: async () => {
