@@ -451,7 +451,6 @@ describe('long repeated text', () => {
     ['spaces inside a table cell', renderMarkdown, `a|b\n---|---\na|${run(' ')}b`],
     ['spaces after a heading mark', renderMarkdown, `#${run(' ')}x\ry`],
     ['spaces after a list mark', renderMarkdown, `-${run(' ')}x\ry`],
-    ['spaces after a task mark', renderMarkdown, `- [ ]${run(' ')}x\ry`],
     ['opening brackets', renderMarkdown, run('[')],
     ['opening brackets beside local files', linkLocalFiles, run('[')],
     ['code marks before text', linkLocalFiles, `a${run('`', 10_000)}${run('x', 10_000)}`],

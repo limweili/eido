@@ -366,7 +366,7 @@ function parseListGroup(
 }
 
 function renderListItem(item: MarkdownListItem): string[] {
-  const task = item.type === 'ul' ? /^\[([ xX])\]\s+(?!\s)(.*)$/.exec(item.text) : null
+  const task = item.type === 'ul' ? /^\[([ xX])\]\s+(.*)$/.exec(item.text) : null
   const content = task
     ? `<label><input type="checkbox"${task[1].toLowerCase() === 'x' ? ' checked' : ''} disabled />${inline(task[2])}</label>`
     : inline(item.text)
