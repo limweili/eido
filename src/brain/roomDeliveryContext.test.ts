@@ -892,6 +892,19 @@ describe('Native room privacy', () => {
       expect(sent(scenario, right)).toContain('Proof body')
     })
 
+    it('reaches every AI that reads the Group when only a further AI reads the Card itself', () => {
+      const fourth: DebateParticipant = { ...primary, id: 'wire:w-fourth', noteId: 'fourth' }
+      const all = [...people, fourth]
+      const outside = packBoard([card('fourth', 'Fourth only')], [feed('fourth'), feed('proof', 'right')])
+      const both = { ...outside, connections: [...outside.connections, { ...feed('pack', 'third'), id: 'w-pack-third' }] }
+      for (const speaker of [left, right, third]) expect(sent(both, speaker, all).split('Proof body')).toHaveLength(2)
+      expect(sent(both, right, all)).not.toMatch(/Pack fact|PACK TITLE/)
+      expect(sent(both, fourth, all)).not.toMatch(/Proof body|PROOF TITLE|Pack fact|PACK TITLE/)
+      const next = turn(both, [answer(turn(outside, [], all, left).receipt, left)], all, left)
+      expect(next.reset).toBe(false)
+      expect(next.changedIds).toEqual([])
+    })
+
     it('stays away from everyone else when the Group is shared too', () => {
       for (const mode of ['full', 'compress'] as const) {
         const scenario = packBoard([], [feed('proof', 'right'), { ...feed('pack', 'ask', { meta: { groupMode: mode } }), id: 'w-pack-ask' }])

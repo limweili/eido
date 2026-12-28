@@ -214,11 +214,13 @@ export function debateSpeakerSeat(
   const wiredToAsk = new Set(askWires.map((wire) => wire.from.cardId))
   const seatIds = assignedSeatNoteIds([participant, ...participants])
   const shared = (id: string) => wiredToAsk.has(id) && !seatIds.has(id)
-  const othersRead = new Set(participants
+  const otherReads = participants
     .filter((other) => other.id !== participant.id)
-    .flatMap((other) => [...seatReading(other, board, participants).read]))
-  const members = [...(note ? [note] : []), ...privateNotes.filter((card) => !othersRead.has(card.id))]
-    .flatMap((card) => (card.kind === 'group' ? membersOf(board, card.id) : []))
+    .map((other) => seatReading(other, board, participants).read)
+  const othersRead = new Set(otherReads.flatMap((ids) => [...ids]))
+  const members = [...(note ? [note] : []), ...privateNotes]
+    .flatMap((group) => (group.kind === 'group' ? membersOf(board, group.id) : [])
+      .filter((card) => !otherReads.some((ids) => ids.has(group.id) && ids.has(card.id))))
   const answers = [...(note ? [note] : []), ...privateNotes, ...members]
     .filter((card) => card.kind === 'askAi' && !blocked.has(card.id))
     .flatMap((card) => resultCardFor(board, card.id) ?? [])
