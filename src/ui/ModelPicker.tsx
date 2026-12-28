@@ -306,7 +306,7 @@ export function ModelPicker(props: ModelPickerProps) {
               searchInputRef={searchRef}
               disabled={disabled}
               resetKey={openCount}
-              beforeFooter={<ReasoningControl {...props} />}
+              afterFooter={<ReasoningControl {...props} />}
             />
           ) : isLocalHarness(provider) && (
             <>

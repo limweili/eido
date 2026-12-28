@@ -315,6 +315,31 @@ describe('ModelPicker', () => {
     expect(onValueChange).not.toHaveBeenCalled()
   })
 
+  it('keeps Reasoning below the status bar while OpenRouter models load', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    const user = userEvent.setup()
+    render(
+      <FloatingPortalScope className="test-scope">
+        <ModelPicker
+          provider="openrouter"
+          ariaLabel={words.modelLabel}
+          emptyLabel={words.none}
+          value="openai/gpt-5.6-luna"
+          savedModels={['openai/gpt-5.6-luna']}
+          onValueChange={vi.fn()}
+          reasoningEffort="medium"
+          onReasoningEffortChange={vi.fn()}
+        />
+      </FloatingPortalScope>,
+    )
+
+    await user.click(screen.getByRole('combobox', { name: words.modelLabel }))
+    const statusBar = document.querySelector('.e-model-picker__foot')
+    expect(statusBar).toBeInTheDocument()
+    const reasoning = screen.getByRole('radiogroup', { name: words.reasoningEffort })
+    expect(statusBar!.compareDocumentPosition(reasoning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('commits the exact pasted slug on Enter even when a saved model shares the prefix', async () => {
     seedOpenRouterCatalogForTests([
       ...CATALOG_MODELS,

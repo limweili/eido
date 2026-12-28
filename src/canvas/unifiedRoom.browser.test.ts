@@ -147,7 +147,7 @@ async function bindStudio(page: Page) {
 
 async function addClaude(card: Locator, page: Page) {
   await card.getByRole('button', { name: 'Add files or AI', exact: true }).click()
-  await page.getByText('More models', { exact: true }).click()
+  await page.getByText('Browse all models', { exact: true }).click()
   await page.getByRole('radio', { name: 'Claude Code' }).click()
   await page.getByRole('option', { name: 'Opus', exact: true }).click()
   await expect(card.getByRole('button', { name: 'Mention' })).toBeVisible()
@@ -329,7 +329,7 @@ test('a chat model can join an agent without receiving local folder access', asy
     store.setState({ settings: { ...state.settings, apiKey: 'synthetic-key', recommendedModelCatalog: ['x-ai/grok-4.5'] } })
   })
   await card.getByRole('button', { name: 'Add files or AI', exact: true }).click()
-  await page.getByText('More models', { exact: true }).click()
+  await page.getByText('Browse all models', { exact: true }).click()
   await page.getByRole('radio', { name: 'OpenRouter' }).click()
   const models = page.locator('.e-model-picker__popover:visible')
   await expect(models).toBeVisible()
@@ -971,7 +971,7 @@ test('a file link opens beside the Board, and another AI can join while one work
   await send(card, '@Claude check it')
   await expect(card.getByRole('button', { name: 'Claude is working' })).toBeVisible()
   await card.getByRole('button', { name: 'Add files or AI', exact: true }).click()
-  await page.getByText('More models', { exact: true }).click()
+  await page.getByText('Browse all models', { exact: true }).click()
   await page.getByRole('radio', { name: 'Antigravity' }).click()
   await page.getByRole('option', { name: 'Gemini Neon', exact: true }).click()
   await expect(card.locator('.ask-face')).toHaveCount(3)
@@ -1365,7 +1365,7 @@ test('the model picker stays still and the same size for every AI', async ({ pag
     settings: { ...state.settings, apiKey: 'synthetic-key', recommendedModelCatalog: ['x-ai/grok-4.5'] },
   })))
   await card.getByRole('button', { name: 'Add files or AI', exact: true }).click()
-  await page.getByText('More models', { exact: true }).click()
+  await page.getByText('Browse all models', { exact: true }).click()
   const popover = page.locator('.e-model-picker__popover:visible')
   await expect(popover).toBeVisible()
   await expect(popover).toHaveAttribute('data-state', 'entered')
