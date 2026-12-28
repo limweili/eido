@@ -1,4 +1,4 @@
-import type { AiHarnessActivity } from '../../electron/aiHarnessBridgeContract'
+import type { AiHarnessActivity, AiHarnessPermission } from '../../electron/aiHarnessBridgeContract'
 import { BOARD_FILES_ID, type WorkspaceOpenMode, type WorkspacePreview } from '../../electron/workspaceBridgeContract'
 
 export const CLI_WORK_LIMITS = { runs: 64, entries: 80, label: 1200, path: 2048 } as const
@@ -18,11 +18,14 @@ export type CliWorkSnapshot = Readonly<{
   finishedAt?: number
   entries: readonly CliWorkEntry[]
   files: readonly ReportedFile[]
+  permissions: readonly AiHarnessPermission[]
   total: number
   omitted: number
 }>
 
-const runs = new Map<string, { token: symbol; snapshot: CliWorkSnapshot }>()
+type AnswerPermission = (permissionId: string, allow: boolean) => void
+
+const runs = new Map<string, { token: symbol; snapshot: CliWorkSnapshot; answer?: AnswerPermission }>()
 const listeners = new Map<string, Set<() => void>>()
 
 const workspaceListeners = new Set<() => void>()
@@ -63,8 +66,14 @@ export function subscribeCliWork(key: string, listener: () => void): () => void 
   }
 }
 
+export function answerCliWork(key: string, permissionId: string, allow: boolean): void {
+  const run = runs.get(key)
+  if (run?.snapshot.permissions.some(({ id }) => id === permissionId)) run.answer?.(permissionId, allow)
+}
+
 export function startCliWork(key: string, provider: string, workspaceId?: string): {
   activity: (activity: AiHarnessActivity) => void
+  permissions: (permissions: readonly AiHarnessPermission[], answer: AnswerPermission) => void
   finish: (status: 'done' | 'stopped' | 'failed') => void
 } {
   const token = Symbol(key)
@@ -73,7 +82,7 @@ export function startCliWork(key: string, provider: string, workspaceId?: string
   runs.delete(key)
   runs.set(key, {
     token,
-    snapshot: { provider, workspaceId, status: 'running', startedAt: Date.now(), entries: [], files: [], total: 0, omitted: 0 },
+    snapshot: { provider, workspaceId, status: 'running', startedAt: Date.now(), entries: [], files: [], permissions: [], total: 0, omitted: 0 },
   })
   if (workspaceId || previousFolder) workspaceListeners.forEach(listener => listener())
   notify(key)
@@ -101,12 +110,19 @@ export function startCliWork(key: string, provider: string, workspaceId?: string
       run.snapshot = { ...before, entries, files, total: before.total + (known < 0 ? 1 : 0), omitted }
       notify(key)
     },
+    permissions(permissions, answer) {
+      const run = runs.get(key)
+      if (run?.token !== token || run.snapshot.status !== 'running') return
+      run.answer = answer
+      run.snapshot = { ...run.snapshot, permissions }
+      notify(key)
+    },
     finish(status) {
       const run = runs.get(key)
       if (run?.token !== token || run.snapshot.status !== 'running') return
       const entries = status === 'done' && run.snapshot.entries[run.snapshot.entries.length - 1]?.kind === 'progress'
         ? run.snapshot.entries.slice(0, -1) : run.snapshot.entries
-      run.snapshot = { ...run.snapshot, entries, status, finishedAt: Date.now() }
+      run.snapshot = { ...run.snapshot, entries, permissions: [], status, finishedAt: Date.now() }
       notify(key)
       if (workspaceId) workspaceListeners.forEach(listener => listener())
       finished.add(key)

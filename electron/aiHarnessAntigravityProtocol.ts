@@ -1,4 +1,6 @@
 import { activityDetail, activityForTool } from './aiHarnessActivity'
+import { permissionForTool, type AskHarnessPermission } from './aiHarnessPermissions'
+import { BOARD_TOOLS_SERVER_NAME, BOARD_TOOLS_SERVER_TYPE, type BoardTools } from './boardToolsServer'
 import type { AiHarnessActivity } from './aiHarnessBridgeContract'
 import type { AcknowledgeInput, WriteInput } from './aiHarnessSteering'
 
@@ -23,6 +25,8 @@ export function createAntigravityProtocol(options: Readonly<{
   threadId?: string
   model: string
   maxAnswerChars: number
+  ask?: AskHarnessPermission
+  boardTools?: BoardTools
   onWriting?(text: string): void
   write(message: Frame): void
   onActivity(activity: AiHarnessActivity, identity?: string): void
@@ -39,6 +43,7 @@ export function createAntigravityProtocol(options: Readonly<{
   let previousMessage: string | undefined
   let boundary = false
   let characters = 0
+  let denied = false
   const prompts = new Map<number, AcknowledgeInput | undefined>()
   const settings: Array<{ method: string; params: Frame }> = []
 
@@ -115,8 +120,10 @@ export function createAntigravityProtocol(options: Readonly<{
         held = ''
         nextWriting()
         if (event.sessionUpdate === 'tool_call') {
+          const board = record(event.rawInput)?.ServerName === BOARD_TOOLS_SERVER_NAME
           const tool = event.kind === 'execute' ? 'bash' : event.kind === 'search' ? 'grep' : event.kind
-          const activity = activityForTool(tool, event.rawInput, options.workspaceRoots)
+          const activity: AiHarnessActivity = board ? { kind: 'tool', label: 'Using a tool', detail: 'Board tools' }
+            : activityForTool(tool, event.rawInput, options.workspaceRoots)
           const detail = activity.detail ?? (activity.kind === 'file' || activity.kind === 'edit' ? undefined : activityDetail(event.title))
           options.onActivity(detail ? { ...activity, detail } : activity,
             typeof event.toolCallId === 'string' ? event.toolCallId : undefined)
@@ -128,16 +135,33 @@ export function createAntigravityProtocol(options: Readonly<{
     }
   }
 
+  function decide(frameId: string | number, params: Frame | undefined) {
+    const choices = Array.isArray(params?.options) ? params.options.map(record) : []
+    const reply = (allowed: boolean) => {
+      if (state === 'done') return
+      const optionId = choices.find(option => option?.kind === (allowed ? 'allow_once' : 'reject_once'))?.optionId
+      options.write({ jsonrpc: '2.0', id: frameId, result: { outcome: typeof optionId === 'string'
+        ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } } })
+    }
+    const call = record(params?.toolCall)
+    const input = record(call?.rawInput) ?? record(call?.args)
+    if (!options.ask || !call || params?.sessionId !== sessionId) return reply(false)
+    if (options.boardTools && call.name === 'call_mcp_tool' && input?.ServerName === BOARD_TOOLS_SERVER_NAME) return reply(true)
+    const question = permissionForTool(call.name ?? call.title ?? call.kind, input)
+    void options.ask(question).then((allowed) => {
+      if (!allowed) denied = true
+      reply(allowed)
+    })
+  }
+
   function receive(candidate: unknown) {
     if (state === 'new' || state === 'done') return
     const frame = record(candidate)
     if (!frame || frame.jsonrpc !== '2.0') return fail()
     if (typeof frame.method === 'string') {
       if (typeof frame.id === 'number' || typeof frame.id === 'string') {
-        const response = frame.method === 'session/request_permission'
-          ? { result: { outcome: { outcome: 'cancelled' } } }
-          : { error: { code: -32601, message: 'Request unavailable' } }
-        options.write({ jsonrpc: '2.0', id: frame.id, ...response })
+        if (frame.method === 'session/request_permission') return decide(frame.id, record(frame.params))
+        options.write({ jsonrpc: '2.0', id: frame.id, error: { code: -32601, message: 'Request unavailable' } })
         return
       }
       const params = record(frame.params)
@@ -165,7 +189,10 @@ export function createAntigravityProtocol(options: Readonly<{
       if (options.threadId && !canResume && capabilities?.loadSession !== true) return fail()
       state = 'opening'
       request(!options.threadId ? 'session/new' : canResume ? 'session/resume' : 'session/load', {
-        cwd: options.cwd, mcpServers: [], ...(options.threadId ? { sessionId: options.threadId } : {}),
+        cwd: options.cwd, mcpServers: options.boardTools ? [{
+          type: BOARD_TOOLS_SERVER_TYPE, name: BOARD_TOOLS_SERVER_NAME, url: options.boardTools.url,
+          headers: [{ name: 'Authorization', value: `Bearer ${options.boardTools.key}` }],
+        }] : [], ...(options.threadId ? { sessionId: options.threadId } : {}),
       })
       return
     }
@@ -193,6 +220,10 @@ export function createAntigravityProtocol(options: Readonly<{
       prompts.set(next, undefined)
       boundary = true
       return
+    }
+    if (denied && !text.trim()) {
+      denied = false
+      return prompt('The person using Eido did not allow that. Continue without it, or say what you could not do.')
     }
     if (!sessionId || !text.trim()) return fail()
     state = 'done'

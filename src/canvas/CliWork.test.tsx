@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { startCliWork } from '../brain/cliWork'
 import { OverlayProvider } from '../ui/overlays'
 import { BOARD_FILES_ID } from '../../electron/workspaceBridgeContract'
@@ -12,13 +12,101 @@ const folderId = '11111111-1111-4111-8111-111111111111'
 const fileRef = (path: string) => ({ folderId, path })
 const boardFolders = async () => ({ workspaceId: 'current-set', folders: [{ id: folderId, name: 'Project' }] })
 
+const readFirst = () => vi.advanceTimersByTime(1000)
+
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   document.body.replaceChildren()
 })
 
 describe('native work and result preview', () => {
+  it('asks for one permission at a time, sends the answer once and then shows the next', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+    const run = startCliWork('asking-work', 'codex')
+    const answer = vi.fn()
+    render(<CliWork workKey="asking-work" name="Codex" text="" />)
+    act(() => run.permissions([
+      { id: 'first', title: 'Run a command', detail: 'npm test' },
+      { id: 'second', title: 'Delete 1 Card', detail: 'Plan the launch' },
+    ], answer))
+    expect(screen.getByRole('button', { name: 'Codex needs your OK' })).toBeInTheDocument()
+    const prompt = screen.getByRole('group', { name: 'Run a command?' })
+    expect(screen.getByRole('status')).toHaveTextContent('Run a command?')
+    expect(prompt).toHaveTextContent('1 more to answer')
+    expect(prompt).toHaveTextContent('npm test')
+    expect(answer).not.toHaveBeenCalled()
+    readFirst()
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Allow once' }))
+    expect(within(prompt).getByRole('button', { name: 'Deny' })).toBeDisabled()
+    expect(answer.mock.calls).toEqual([['first', true]])
+    act(() => run.permissions([{ id: 'second', title: 'Delete 1 Card', detail: 'Plan the launch' }], answer))
+    const next = within(screen.getByRole('group', { name: 'Delete 1 Card?' }))
+    fireEvent.click(next.getByRole('button', { name: 'Allow once' }))
+    expect(answer).toHaveBeenCalledOnce()
+    readFirst()
+    fireEvent.click(next.getByRole('button', { name: 'Deny' }))
+    expect(answer.mock.calls).toEqual([['first', true], ['second', false]])
+    act(() => run.permissions([], answer))
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+
+  it('keeps the delete and arrow keys inside the question', () => {
+    const board = vi.fn()
+    window.addEventListener('keydown', board)
+    const run = startCliWork('keys', 'codex')
+    render(<CliWork workKey="keys" name="Codex" text="" />)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }], vi.fn()))
+    const deny = screen.getByRole('button', { name: 'Deny' })
+    fireEvent.keyDown(deny, { key: 'Delete' })
+    fireEvent.keyDown(screen.getByText('npm test'), { key: 'Backspace' })
+    fireEvent.keyDown(screen.getByText('npm test'), { key: 'ArrowDown' })
+    expect(board).not.toHaveBeenCalled()
+    fireEvent.keyDown(deny, { key: 'Escape' })
+    expect(board).toHaveBeenCalledOnce()
+    window.removeEventListener('keydown', board)
+    act(() => run.finish('done'))
+  })
+
+  it('still takes an answer after the computer clock moves back', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+    const run = startCliWork('clock', 'codex')
+    const answer = vi.fn()
+    render(<CliWork workKey="clock" name="Codex" text="" />)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }], answer))
+    readFirst()
+    vi.setSystemTime(Date.now() - 3_600_000)
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }))
+    expect(answer).toHaveBeenCalledOnce()
+    act(() => run.finish('done'))
+  })
+
+  it.each([[200, true], [40, false]])('says so when the request is taller than its box (%i px)', (height, says) => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(height)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(40)
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const run = startCliWork('tall', 'codex')
+    render(<CliWork workKey="tall" name="Codex" text="" />)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }], vi.fn()))
+    expect(Boolean(screen.queryByText('Scroll ↕'))).toBe(says)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }, { id: 'second', title: 'Run a command' }], vi.fn()))
+    expect(screen.getByText(says ? 'Scroll ↕ · 1 more' : '1 more to answer')).toBeInTheDocument()
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(says ? 40 : 200)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command', detail: 'npm test' }], vi.fn()))
+    expect(Boolean(screen.queryByText('Scroll ↕'))).toBe(!says)
+    act(() => run.finish('done'))
+  })
+
+  it('takes the question away when the work ends', () => {
+    const run = startCliWork('ended-asking', 'codex')
+    render(<CliWork workKey="ended-asking" name="Codex" text="" />)
+    act(() => run.permissions([{ id: 'first', title: 'Run a command' }], vi.fn()))
+    expect(screen.getByRole('group')).toBeInTheDocument()
+    act(() => run.finish('stopped'))
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+
   it('says what is happening in one line, and shows every step on request, newest last', () => {
     const run = startCliWork('visible-work', 'codex')
     render(<CliWork workKey="visible-work" name="Codex" text="" />)

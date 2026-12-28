@@ -151,13 +151,20 @@ export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, si
   ]))
 }
 
-export function antigravityVersion(command: string, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | undefined> {
-  if (!path.isAbsolute(command)) return Promise.resolve(undefined)
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(3_000)])
-  return Effect.runPromise(runProcess(command, ['--version'], os.tmpdir(), environment, 'status').pipe(
+const antigravityVersions = new Map<string, string>()
+
+export async function antigravityVersion(command: string, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | undefined> {
+  if (!path.isAbsolute(command)) return undefined
+  const installed = await stat(command).then(({ mtimeMs, size }) => `${command}|${mtimeMs}|${size}`, () => undefined)
+  const known = installed && antigravityVersions.get(installed)
+  if (known) return known
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+  const version = await Effect.runPromise(runProcess(command, ['--version'], os.tmpdir(), environment, 'status').pipe(
     Effect.map((result) => result.kind === 'exited' && result.code === 0 ? result.stdout.trim() : undefined),
     stopWhenAborted(limit, Effect.undefined),
   ))
+  if (installed && version) antigravityVersions.set(installed, version)
+  return version
 }
 
 type Conversation = Readonly<{ input: string; answered: (stdout: string) => boolean }>

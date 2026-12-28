@@ -180,6 +180,7 @@ describe('AI provider routing', () => {
       expect.any(Function),
       undefined,
       undefined,
+      expect.any(Function),
     )
   })
 

@@ -58,11 +58,20 @@ export type ProfileMcpOperationOptions = ProfileMcpServerOptions & Readonly<{
   signal: AbortSignal
 }>
 
-type ProfileMcpServerInput = Omit<ProfileMcpServerOptions, 'gateway'> & (
+type ProfileMcpServerInput = Omit<ProfileMcpServerOptions, 'gateway'> & Readonly<{
+  operations?: readonly ProfileGatewayOperationName[]
+  plainToolNames?: boolean
+}> & (
   | Pick<ProfileMcpServerOptions, 'gateway'>
   | Readonly<{ session: ProfileGatewaySession }>
   | ProfileGatewaySessionOptions
 )
+
+const ANTIGRAVITY_MCP_CLIENT = 'antigravity-client'
+
+function plainToolName(name: string): string {
+  return name.replaceAll('.', '_')
+}
 
 export function createProfileMcpServer(options: ProfileMcpServerInput): Server {
   const gateway = 'gateway' in options ? options.gateway
@@ -72,7 +81,8 @@ export function createProfileMcpServer(options: ProfileMcpServerInput): Server {
     { name: 'eido-profile', version: String(PROFILE_GATEWAY_PROTOCOL_VERSION) },
     { capabilities: { tools: {} } },
   )
-  const tools: Tool[] = MCP_TOOLS.map(([name, description]) => {
+  const offered = MCP_TOOLS.filter(([name]) => options.operations?.includes(name) ?? true)
+  const tools: Tool[] = offered.map(([name, description]) => {
     const operation = INSTALLED_PROFILE_GATEWAY_OPERATION_DESCRIPTORS[name]
     return {
       name,
@@ -86,14 +96,21 @@ export function createProfileMcpServer(options: ProfileMcpServerInput): Server {
       },
     }
   })
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
+  server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: options.plainToolNames || server.getClientVersion()?.name === ANTIGRAVITY_MCP_CLIENT
+      ? tools.map(tool => ({ ...tool, name: plainToolName(tool.name) }))
+      : tools,
+  }))
   const callToolMethodSchema = CallToolRequestSchema.pick({ method: true }).loose()
   server.setRequestHandler(callToolMethodSchema, (candidate, extra) => {
     const request = CallToolRequestSchema.parse(candidate)
+    const called = request.params.name
+    const operation = offered.find(([name]) => name === called || plainToolName(name) === called)
+    if (!operation) throw new McpError(ErrorCode.InvalidParams, 'Unknown Eido Profile tool')
     const handled = invokeProfileMcpOperation({
       gateway,
       createRequestId: options.createRequestId,
-      name: request.params.name,
+      name: operation[0],
       params: request.params.arguments ?? {},
       signal: extra.signal,
     })

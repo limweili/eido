@@ -2,6 +2,8 @@ import type { ReasoningEffort } from '../src/graph/types'
 import type { AcknowledgeInput, WriteInput } from './aiHarnessSteering'
 import type { AiHarnessActivity } from './aiHarnessBridgeContract'
 import { activityDetail, commandDetail, harnessFileReference, pageDetail } from './aiHarnessActivity'
+import { markIfSeveralLines, markLines, onOneLine, type AskHarnessPermission, type HarnessPermissionQuestion } from './aiHarnessPermissions'
+import { BOARD_TOOLS_SERVER_NAME, type BoardTools } from './boardToolsServer'
 import path from 'node:path'
 
 type JsonRecord = Readonly<Record<string, unknown>>
@@ -27,6 +29,8 @@ export function createCodexHarnessProtocol(options: Readonly<{
   ignoreProjectInstructions?: boolean
   workspaceRoots?: readonly string[]
   readableRoots?: readonly string[]
+  ask?: AskHarnessPermission
+  boardTools?: BoardTools
   skill?: Readonly<{ name: string; args: string }>
   needsStrictSandbox?: boolean
   write(message: JsonRecord): void
@@ -49,6 +53,9 @@ export function createCodexHarnessProtocol(options: Readonly<{
   let bufferedAnswerChars = 0
   const model = options.model.trim()
   const selectedModel = model && model !== 'default' ? { model } : {}
+  const approvals = options.ask ? { approvalPolicy: 'on-request', approvalsReviewer: 'user' } : { approvalPolicy: 'never' }
+  const changedFiles = new Map<string, string | undefined>()
+  const questions = new Map<string | number, AbortController>()
   const skillDirectories = options.workspaceRoots?.length ? options.workspaceRoots : [options.cwd]
 
   function isDone(): boolean {
@@ -70,9 +77,12 @@ export function createCodexHarnessProtocol(options: Readonly<{
     request(2, options.threadId ? 'thread/resume' : 'thread/start', {
       ...selectedModel,
       cwd: options.cwd,
-      approvalPolicy: 'never',
+      ...approvals,
       sandbox: options.workspaceRoots?.length ? 'workspace-write' : 'read-only',
-      ...(options.ignoreProjectInstructions ? { config: { project_doc_max_bytes: 0 } } : {}),
+      ...(options.ignoreProjectInstructions || options.boardTools ? { config: {
+        ...(options.ignoreProjectInstructions ? { project_doc_max_bytes: 0 } : {}),
+        ...(options.boardTools ? { mcp_servers: codexServers(options.boardTools) } : {}),
+      } } : {}),
       ...(options.threadId
         ? { threadId: options.threadId, excludeTurns: true }
         : { ephemeral: !options.persistSession }),
@@ -136,6 +146,9 @@ export function createCodexHarnessProtocol(options: Readonly<{
   function showItem(candidate: unknown): void {
     const item = record(candidate)
     const id = identifier(item?.id) ? item.id : undefined
+    if (id && item?.type === 'fileChange' && Array.isArray(item.changes)) {
+      changedFiles.set(id, describeFileChanges(item.changes))
+    }
     if (id && item?.type === 'agentMessage') {
       if (typeof item.text === 'string' && item.text) showWriting(id, item.text)
       return
@@ -149,6 +162,19 @@ export function createCodexHarnessProtocol(options: Readonly<{
     const frame = record(message)
     if (!frame) return fail()
     if (typeof frame.method === 'string' && (typeof frame.id === 'string' || typeof frame.id === 'number')) {
+      const question = options.ask && approvalQuestion(frame.method, record(frame.params), changedFiles)
+      if (options.ask && question) {
+        const { id, method } = frame
+        const asked = record(frame.params)
+        const withdrawn = new AbortController()
+        questions.set(id, withdrawn)
+        void options.ask(question, withdrawn.signal).then((allowed) => {
+          questions.delete(id)
+          if (isDone() || withdrawn.signal.aborted) return
+          options.write({ id, result: allowed ? allowedServerRequest(method, asked) : deniedServerRequest(method) })
+        })
+        return
+      }
       const result = deniedServerRequest(frame.method)
       options.write(result
         ? { id: frame.id, result }
@@ -192,7 +218,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
           threadId,
           ...selectedModel,
           cwd: options.cwd,
-          approvalPolicy: 'never',
+          ...approvals,
           sandboxPolicy: options.workspaceRoots?.length
             ? { type: 'workspaceWrite', writableRoots: [...options.workspaceRoots], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
             : { type: 'readOnly', networkAccess: false },
@@ -214,6 +240,11 @@ export function createCodexHarnessProtocol(options: Readonly<{
     }
     const params = record(frame.params)
     if (!params || !threadId || params.threadId !== threadId) return
+    if (frame.method === 'serverRequest/resolved') {
+      const id = params.requestId
+      if (typeof id === 'string' || typeof id === 'number') questions.get(id)?.abort()
+      return
+    }
     if (frame.method === 'turn/started' && state === 'starting') {
       const turn = record(params.turn)
       if (!identifier(turn?.id) || (turnId && turn.id !== turnId)) return fail()
@@ -371,7 +402,7 @@ function activityForCodexItem(item: JsonRecord | undefined, roots: readonly stri
     }
     case 'imageView': return withPath('file', 'Viewing image', item.path)
     case 'mcpToolCall':
-    case 'dynamicToolCall': return withDetail('tool', 'Using tool', [item.server, item.tool].filter(part => typeof part === 'string').join(' · '))
+    case 'dynamicToolCall': return withDetail('tool', 'Using tool', item.server === BOARD_TOOLS_SERVER_NAME ? 'Board tools' : [item.server, item.tool].filter(part => typeof part === 'string').join(' · '))
     case 'collabAgentToolCall': return { kind: 'tool', label: 'Coordinating agents' }
     case 'imageGeneration': return { kind: 'tool', label: 'Generating image' }
     case 'webSearch': {
@@ -404,5 +435,100 @@ function deniedServerRequest(method: string): JsonRecord | undefined {
       return { success: false, contentItems: [] }
     default:
       return undefined
+  }
+}
+
+function codexServers({ url, key }: BoardTools): JsonRecord {
+  return {
+    eido: { command: 'eido', args: ['mcp'], enabled: false },
+    [BOARD_TOOLS_SERVER_NAME]: {
+      url,
+      http_headers: { Authorization: `Bearer ${key}` },
+      startup_timeout_sec: 30,
+      tool_timeout_sec: 86_400,
+      default_tools_approval_mode: 'approve',
+    },
+  }
+}
+
+function describeFileChanges(changes: readonly unknown[]): string | undefined {
+  const described = changes.map(describeFileChange)
+  if (described.includes(undefined)) return undefined
+  const contents = changes.flatMap((candidate) => {
+    const change = record(candidate)
+    if (typeof change?.path !== 'string' || typeof change.diff !== 'string' || !change.diff.trim()) return []
+    return [`In ${onOneLine(change.path)}:\n${markLines(change.diff.trimEnd())}`]
+  })
+  return [
+    [...(changes.length > 1 ? [`${changes.length} files:`] : []), ...described].join('\n'),
+    ...contents,
+  ].join('\n\n')
+}
+
+function describeFileChange(candidate: unknown): string | undefined {
+  const change = record(candidate)
+  const kind = record(change?.kind)
+  if (typeof change?.path !== 'string') return undefined
+  if (kind?.type === 'delete') return `Delete ${onOneLine(change.path)}`
+  return typeof kind?.move_path === 'string' ? `Move ${onOneLine(change.path)}\nto ${onOneLine(kind.move_path)}`
+    : `${kind?.type === 'add' ? 'Create' : 'Change'} ${onOneLine(change.path)}`
+}
+
+function approvalQuestion(
+  method: string,
+  params: JsonRecord | undefined,
+  changedFiles: ReadonlyMap<string, string | undefined>,
+): HarnessPermissionQuestion | undefined {
+  if (!params) return undefined
+  const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined
+  const reason = text(params.reason)
+  const labelled = (label: string, value: string) => markIfSeveralLines(value) === value ? `${label}: ${value}` : `${label}:\n${markLines(value)}`
+  const explained = (title: string, detail: string | undefined): HarnessPermissionQuestion => ({
+    title, detail: [detail, reason && labelled('Reason given', reason)].filter(Boolean).join('\n\n'),
+  })
+  switch (method) {
+    case 'item/commandExecution/requestApproval': {
+      const network = record(params.networkApprovalContext)
+      const folder = text(params.cwd)
+      const command = text(params.command)
+      const place = folder && `Folder: ${onOneLine(folder)}`
+      if (network) {
+        const host = text(network.host)
+        return host ? explained('Use the internet', [onOneLine([host, text(network.protocol)].filter(Boolean).join(' · ')), command && labelled('Command', command), place].filter(Boolean).join('\n\n')) : undefined
+      }
+      if (!command) return undefined
+      return explained(params.kind === 'writeStdin' ? 'Send input to a running command' : 'Run a command outside the sandbox', [markIfSeveralLines(command), place].filter(Boolean).join('\n\n'))
+    }
+    case 'item/fileChange/requestApproval':
+      {
+        const files = identifier(params.itemId) ? changedFiles.get(params.itemId) : undefined
+        if (identifier(params.itemId) && changedFiles.has(params.itemId) && files === undefined) return undefined
+        const root = text(params.grantRoot)
+        return files || root
+          ? explained('Edit files', [files, root && `Everything in this folder, for this reply: ${onOneLine(root)}`].filter(Boolean).join('\n\n')) : undefined
+      }
+    case 'item/permissions/requestApproval':
+      return explained('Get more access for this reply', params.permissions ? JSON.stringify(params.permissions, null, 1) : undefined)
+    case 'mcpServer/elicitation/request': {
+      const meta = record(params._meta)
+      if (meta?.codex_approval_kind !== 'mcp_tool_call') return undefined
+      const input = record(meta.tool_params)
+      return {
+        title: `Use ${text(params.serverName)?.slice(0, 80) ?? 'a tool'}`,
+        detail: [...[text(params.message), text(meta.tool_title)].map(part => part && markIfSeveralLines(part)), input && JSON.stringify(input, null, 1)].filter(Boolean).join('\n\n'),
+      }
+    }
+    default: return undefined
+  }
+}
+
+function allowedServerRequest(method: string, params: JsonRecord | undefined): JsonRecord {
+  switch (method) {
+    case 'item/permissions/requestApproval': {
+      const permissions = record(params?.permissions)
+      return { permissions: Object.fromEntries(Object.entries(permissions ?? {}).filter(([, value]) => value !== null)), scope: 'turn' }
+    }
+    case 'mcpServer/elicitation/request': return { action: 'accept', content: {}, _meta: null }
+    default: return { decision: 'accept' }
   }
 }

@@ -108,4 +108,21 @@ describe('AI harness bridge contract', () => {
       error: 'incompatible-output',
     })
   })
+
+  it('accepts only an exact yes or no to one permission', () => {
+    const answer = { version: 1, operation: 'answer', requestId: 'run', permissionId: 'ask', allow: true }
+    expect(assertAiHarnessRequest(answer)).toEqual(answer)
+    expect(assertAiHarnessRequest({ ...answer, allow: false })).toMatchObject({ allow: false })
+    for (const patch of [{ allow: 'false' }, { allow: 1 }, { allow: undefined }, { permissionId: '' }, { always: true }]) {
+      expect(() => assertAiHarnessRequest({ ...answer, ...patch })).toThrow()
+    }
+  })
+
+  it('refuses a permission request that could hide what is asked', () => {
+    const frame = { version: 1, requestId: 'run', kind: 'permissions', permissions: [{ id: 'ask', title: 'Run a command', detail: 'npm test\nnext' }] }
+    expect(assertAiHarnessEvent(frame)).toEqual(frame)
+    for (const patch of [{ detail: 'safe\u202etxt' }, { detail: 'a\rb' }, { title: '' }, { id: undefined }, { extra: 1 }]) {
+      expect(() => assertAiHarnessEvent({ ...frame, permissions: [{ ...frame.permissions[0], ...patch }] })).toThrow()
+    }
+  })
 })

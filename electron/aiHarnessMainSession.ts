@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import crossSpawn from 'cross-spawn'
 import { Data, Deferred, Effect, Exit, Fiber } from 'effect'
 import { DEFAULT_LOCAL_HARNESS_SETTINGS } from '../src/brain/aiProviderTypes'
+import { EIDO_BOARD_RUN_VARIABLE } from '../src/shared/eidoCliMcpContract'
 import { callsFailingAs } from '../src/shared/promiseBoundary'
 import { antigravityVersion, resolveDefaultCliCommand } from './cliSetupProcess'
 import { harnessEnvironment } from './harnessEnvironment'
@@ -12,7 +13,9 @@ import { createHash } from 'node:crypto'
 import { HistoryRequiredError, openAiHarnessConversations } from './aiHarnessConversations'
 import { createAntigravityProtocol, supportsInteractiveAgy } from './aiHarnessAntigravityProtocol'
 import { createCodexHarnessProtocol } from './aiHarnessCodexProtocol'
-import { createClaudeInput } from './aiHarnessClaudeInput'
+import { createClaudeInput, createClaudePermissions } from './aiHarnessClaudeInput'
+import { createHarnessPermissions } from './aiHarnessPermissions'
+import { BOARD_TOOLS_SERVER_NAME, BOARD_TOOLS_SERVER_TYPE, type BoardTools, type OpenBoardTools } from './boardToolsServer'
 import { createTurnSteering } from './aiHarnessSteering'
 import { processExists, sendSignal, taskkill, waitUntilGone } from './processTree'
 import { createRepeatGuard } from './repeatedOutput'
@@ -43,6 +46,7 @@ type RendererTarget = RendererBridgeWebContents & {
 type ActiveRun = Readonly<{
   ideaId?: string
   steer(request: AiHarnessSteerRequest): Promise<AiHarnessSteerResult>
+  answer(permissionId: string, allow: boolean): void
   cancel(): void
   settled: Deferred.Deferred<void>
 }>
@@ -90,7 +94,8 @@ class HarnessStillRunning extends Data.TaggedError('HarnessStillRunning')<{ mess
 
 export type InstalledAiHarnessMainSession = Readonly<{
   beforeFolderChange(ideaId: string, deleting: boolean): Promise<unknown>
-  route(event: RendererBridgeEvent, args: readonly unknown[]): Promise<AiHarnessRunResult | { canceled: true } | { steer: AiHarnessSteerResult }>
+  route(event: RendererBridgeEvent, args: readonly unknown[]): Promise<AiHarnessRunResult | { canceled: true } | { answered: true } | { steer: AiHarnessSteerResult }>
+  cancelRuns(): void
   close(): Promise<void>
 }>
 
@@ -101,6 +106,7 @@ export function createInstalledAiHarnessMainSession({
   conversationRoot,
   resolveWorkspaceRoots,
   boardFilesDirectory,
+  openBoardTools,
 }: Readonly<{
   target: RendererTarget
   spawnProcess?: SpawnHarnessProcess
@@ -108,6 +114,7 @@ export function createInstalledAiHarnessMainSession({
   conversationRoot?: string
   resolveWorkspaceRoots?: (id: string | undefined, ideaId: string) => Promise<WorkspaceRoots>
   boardFilesDirectory?: (ideaId: string) => Promise<string | undefined>
+  openBoardTools?: OpenBoardTools
 }>): InstalledAiHarnessMainSession {
   const active = new Map<string, ActiveRun>()
   const conversations = openAiHarnessConversations({ root: conversationRoot })
@@ -130,6 +137,10 @@ export function createInstalledAiHarnessMainSession({
       if (request.operation === 'steer') {
         return { steer: await active.get(request.requestId)?.steer(request) ?? 'next-turn' }
       }
+      if (request.operation === 'answer') {
+        active.get(request.requestId)?.answer(request.permissionId, request.allow)
+        return { answered: true }
+      }
       if (request.operation === 'cancel') {
         active.get(request.requestId)?.cancel()
         return { canceled: true }
@@ -138,7 +149,10 @@ export function createInstalledAiHarnessMainSession({
       if (active.has(request.requestId)) {
         return { ok: false, error: 'busy' }
       }
-      return Effect.runPromise(runHarness(request, target, active, spawnProcess, prepareHarnessAssets, conversations, resolveWorkspaceRoots, boardFilesDirectory))
+      return Effect.runPromise(runHarness(request, target, active, spawnProcess, prepareHarnessAssets, conversations, resolveWorkspaceRoots, boardFilesDirectory, openBoardTools))
+    },
+    cancelRuns() {
+      for (const run of active.values()) run.cancel()
     },
     close() {
       closed = true
@@ -172,6 +186,7 @@ const runHarness = (
   conversations: Conversations,
   resolveWorkspaceRoots?: (id: string | undefined, ideaId: string) => Promise<WorkspaceRoots>,
   boardFilesDirectory?: (ideaId: string) => Promise<string | undefined>,
+  openBoardTools?: OpenBoardTools,
 ): Effect.Effect<AiHarnessRunResult> => Effect.suspend(() => {
   let temporaryDirectory: string | undefined
   let conversation: ConversationTurn | undefined
@@ -262,14 +277,23 @@ const runHarness = (
   const steering = createTurnSteering()
   let claude: ReturnType<typeof createClaudeInput> | undefined
   let cancelProtocol: (() => void) | undefined
+  let boardTools: BoardTools | undefined
+  const permissions = createHarnessPermissions((waiting) => (
+    sendIfRendererOpen(target, { version: 1, requestId: request.requestId, kind: 'permissions', permissions: waiting })
+  ))
+  const endAccess = () => {
+    permissions.close()
+    void boardTools?.close().catch(() => undefined)
+  }
   const cancel = () => {
     canceled = true
     steering.close()
+    endAccess()
     discovery.abort()
     try { cancelProtocol?.() } catch { }
     terminate()
   }
-  const fail = () => { failed = true; steering.close(); terminate() }
+  const fail = () => { failed = true; steering.close(); endAccess(); terminate() }
   let repeating = false
   const repeats = createRepeatGuard()
   const watchWriting = (delta: string) => {
@@ -285,7 +309,7 @@ const runHarness = (
     flushTimer ??= setTimeout(flush, 50)
     flushTimer.unref()
   }
-  active.set(request.requestId, { ideaId: request.ideaId, cancel, settled, steer: steering.steer })
+  active.set(request.requestId, { ideaId: request.ideaId, cancel, settled, steer: steering.steer, answer: permissions.answer })
 
   let protocol: ReturnType<typeof createAntigravityProtocol> | ReturnType<typeof createCodexHarnessProtocol> | undefined
   let stdoutBuffer = ''
@@ -333,9 +357,10 @@ const runHarness = (
       ? yield* lookUpTool(() => resolveDefaultCliCommand(request.harness, env, discovery.signal)) : request.command
     yield* stopIfCanceled
     if (!command) return failure('unavailable')
-    const useAcp = Boolean(request.interactive && request.harness === 'antigravity'
+    const wantsAcp = request.harness === 'antigravity' && !request.skill && Boolean(request.interactive || request.ideaId)
       && !(yield* findFolders).granted.readOnly.length
-      && supportsInteractiveAgy(yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal))))
+    const agyVersion = wantsAcp ? yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal)) : undefined
+    const useAcp = wantsAcp && (agyVersion === undefined ? path.isAbsolute(command) : supportsInteractiveAgy(agyVersion))
     yield* stopIfCanceled
     if (request.conversation) conversation = yield* conversations.prepare(request, useAcp ? 'agy-acp' : undefined)
     yield* stopIfCanceled
@@ -353,6 +378,16 @@ const runHarness = (
     )
     selectedWorkspace = workspaceRoots[0]
     yield* stopIfCanceled
+    const ideaId = request.ideaId
+    const asks = Boolean(ideaId) && (request.harness !== 'antigravity' || useAcp)
+    const askForAccess = asks && granted.readOnly.length === 0 ? permissions.ask : undefined
+    if (ideaId && asks && openBoardTools) {
+      boardTools = yield* Effect.tryPromise(() => openBoardTools({ ideaId, client: request.harness, ask: permissions.ask })).pipe(
+        Effect.orElseSucceed(() => undefined),
+      )
+      yield* stopIfCanceled
+    }
+    const task = boardTools ? `${prompt}\n\n${boardGuidance(ideaId!, request.cardId, askForAccess !== undefined)}` : prompt
     const cwd = selectedWorkspace ?? conversation?.directory ?? prepared.directory ?? os.tmpdir()
     const launch = () => {
       const started = (spawnProcess ?? crossSpawn as SpawnHarnessProcess)(command, argsFor(request, {
@@ -361,10 +396,10 @@ const runHarness = (
         roots: workspaceRoots,
         readOnlyRoots: granted.readOnly,
         commands: granted.editable.length > 0,
-        useAcp,
+        useAcp, asks, boardTools,
       }), {
         cwd,
-        env,
+        env: asks ? runEnvironment(env, boardTools) : env,
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         detached: process.platform !== 'win32',
@@ -377,18 +412,22 @@ const runHarness = (
       started.stdin.on('error', () => { if (!protocolCompleted && !canceled) fail() })
       const shared = {
         cwd,
-        prompt,
+        prompt: task,
         workspaceRoots,
         readableRoots,
         threadId: conversation?.threadId,
+        ask: askForAccess,
+        boardTools,
         onActivity: reportActivity,
         onProgress: reportProgress,
         write: (message: unknown) => { started.stdin.write(`${JSON.stringify(message)}\n`) },
         onComplete: (result: { threadId: string; text: string }) => {
           steering.close()
+          permissions.close()
           threadId = result.threadId
           fallbackText = result.text
           protocolCompleted = true
+          endAccess()
           started.stdin.end()
           terminate()
         },
@@ -424,7 +463,9 @@ const runHarness = (
       }
       const receiver = acp ?? codex
       protocol = receiver
-      if (request.interactive && request.harness === 'claude-code') claude = createClaudeInput(shared.write, fail, conversation?.threadId)
+      const claudeAsks = asks && request.harness === 'claude-code'
+      const answerClaude = claudeAsks ? createClaudePermissions(shared.write, askForAccess ?? (async () => false)) : undefined
+      if (request.harness === 'claude-code' && (request.interactive || claudeAsks)) claude = createClaudeInput(shared.write, fail, conversation?.threadId)
       const live = receiver ?? claude
       if (request.interactive && live) steering.bind(live.steer, sameWorkspace)
       consumeLine = (line: string) => {
@@ -434,6 +475,7 @@ const runHarness = (
           try { receiver.receive(JSON.parse(line)) } catch { fail() }
           return
         }
+        if (answerClaude?.(line)) return
         const parsed = parseOutputLine(request.harness, line, readableRoots, claude)
         if (!parsed) return
         if (parsed.error) { fail(); return }
@@ -442,6 +484,7 @@ const runHarness = (
           protocolCompleted = true
           threadId = parsed.threadId
           steering.close()
+          endAccess()
           if (claude) started.stdin.end()
           if (process.platform === 'win32') terminate()
         }
@@ -469,8 +512,8 @@ const runHarness = (
       })
       started.stderr.resume()
       if (receiver) receiver.start()
-      else if (claude) claude.start(prompt)
-      else started.stdin.end(promptForHarness(request.harness, prompt, request.skill))
+      else if (claude) claude.start(withSkill(task, request.skill))
+      else started.stdin.end(promptForHarness(request.harness, task, request.skill))
     }
     const exit = yield* Effect.acquireUseRelease(
       Effect.try({ try: launch, catch: (cause) => new HarnessNotStarted({ cause }) }),
@@ -515,6 +558,9 @@ const runHarness = (
     clearTimeout(writing?.timer)
     steering.close()
     claude?.close()
+    permissions.close()
+    const tools = boardTools
+    if (tools) yield* Effect.ignore(Effect.tryPromise(() => tools.close()))
     flush()
     if (temporaryDirectory) yield* removeStagedFiles(temporaryDirectory)
     if (!child?.pid && conversation) yield* Effect.ignore(conversation.restoreBeforeLaunch)
@@ -537,36 +583,87 @@ function usesReadOnlySandbox(harness: AiHarnessRunRequest['harness'], readOnlyRo
   return harness === 'codex' && process.platform === 'win32' && readOnlyRoots.length > 0
 }
 
+type RunAccess = Readonly<{
+  threadId?: string
+  attachmentDirectory?: string
+  roots: readonly string[]
+  readOnlyRoots: readonly string[]
+  commands: boolean
+  useAcp: boolean
+  asks: boolean
+  boardTools?: BoardTools
+}>
+
+const BOARD_KEY_VARIABLE = 'EIDO_BOARD_KEY'
+const NO_TOOL_LIMIT_MS = String(24 * 60 * 60 * 1000)
+
+function runEnvironment(env: NodeJS.ProcessEnv, boardTools?: BoardTools): NodeJS.ProcessEnv {
+  const direct = [env.NO_PROXY ?? env.no_proxy, '127.0.0.1'].filter(Boolean).join(',')
+  return {
+    ...env,
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    ...(boardTools ? {
+      [BOARD_KEY_VARIABLE]: boardTools.key,
+      [EIDO_BOARD_RUN_VARIABLE]: '1',
+      MCP_TOOL_TIMEOUT: NO_TOOL_LIMIT_MS,
+      CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: NO_TOOL_LIMIT_MS,
+      NO_PROXY: direct,
+      no_proxy: direct,
+    } : {}),
+  }
+}
+
+function boardGuidance(ideaId: string, cardId: string | undefined, moreAccess: boolean): string {
+  const command = (id: string, name: string, payload: Readonly<Record<string, unknown>>) => ({ version: 1, id, name, payload: { ideaId, ...payload } })
+  const example = {
+    version: 1, schemaVersion: 1, expectedRevision: 12, idempotencyKey: 'a new value for each change', dryRun: false,
+    commands: [
+      command('new', 'card.create', { kind: 'note', body: 'Text', ...(cardId ? { near: [cardId] } : { position: { x: 0, y: 0 } }) }),
+      ...(cardId ? [command('link', 'connection.create', { from: { createdByCommandId: 'new' }, to: { cardId } })] : []),
+    ],
+  }
+  return [
+    '## THIS BOARD',
+    `You are answering in ${cardId ? `Card ${JSON.stringify(cardId)}` : 'a Card'} on an open Eido Board. Its ideaId is ${JSON.stringify(ideaId)}. `
+      + `The ${BOARD_TOOLS_SERVER_NAME} tools read and change this Board, and only this Board. Use them when the person asks about its Cards or asks you to add, edit, move or connect Cards. Do not use the eido command or another Eido server for this.`,
+    'To change the Board, get the revision from profile_status, then send command_batch exactly in this form with that expectedRevision:',
+    JSON.stringify(example),
+    `To find Cards, send graph_query with ${JSON.stringify({ recordKinds: ['block', 'card', 'connection'], projection: ['from', 'kind', 'position', 'text', 'title', 'to'], limit: 100, byteLimit: 131_072 })}. A block holds the text of the Card whose id is its parentId.`,
+    'Other payloads, each also with ideaId: card.update-content {cardId, body}; cards.arrange {frames: [{card: {cardId}, position: {x, y}}]}; card.delete {cardId}; connection.delete {connectionId}. '
+      + 'After a conflict, get the revision again and send the change with a new idempotencyKey. Eido asks the person before a delete.',
+    ...(moreAccess ? ['If the person asks for something that needs a file, command or network access you do not have, request approval for it with your own tool instead of refusing. Eido shows the request to the person and gives you their answer.'] : []),
+  ].join('\n\n')
+}
+
 function argsFor(
   request: AiHarnessRunRequest,
-  { threadId, attachmentDirectory, roots, readOnlyRoots, commands, useAcp }: Readonly<{
-    threadId?: string
-    attachmentDirectory?: string
-    roots: readonly string[]
-    readOnlyRoots: readonly string[]
-    commands: boolean
-    useAcp: boolean
-  }>,
+  { threadId, attachmentDirectory, roots, readOnlyRoots, commands, useAcp, asks, boardTools }: RunAccess,
 ): string[] {
   const model = request.model.trim()
   const additionalDirectories = roots.slice(1)
-  const access = { files: roots.length > 0, commands }
+  const access = {
+    files: roots.length > 0, commands, asks, board: Boolean(boardTools), skill: Boolean(request.skill),
+    moreAccess: asks && readOnlyRoots.length === 0,
+  }
   const readOnlyPaths = [...(attachmentDirectory ? [attachmentDirectory] : []), ...readOnlyRoots]
   switch (request.harness) {
     case 'claude-code':
       return [
         '-p',
         '--verbose',
-        ...(request.skill ? [] : ['--safe-mode']),
+        ...(request.skill ? [] : asks ? ['--setting-sources', '', '--strict-mcp-config'] : ['--safe-mode']),
         ...(request.skill && !access.commands ? ['--setting-sources', 'user'] : []),
-        ...(request.skill || request.interactive ? ['--input-format', 'stream-json'] : []),
+        ...(boardTools ? ['--mcp-config', JSON.stringify({ mcpServers: { [BOARD_TOOLS_SERVER_NAME]: {
+          type: BOARD_TOOLS_SERVER_TYPE, url: boardTools.url, headers: { Authorization: `Bearer \${${BOARD_KEY_VARIABLE}}` }, alwaysLoad: true,
+        } } })] : []),
+        ...(request.skill || request.interactive || asks ? ['--input-format', 'stream-json'] : []),
         ...(request.interactive ? ['--replay-user-messages'] : []),
         '--output-format', 'stream-json',
         '--include-partial-messages',
         ...(request.conversation ? [] : ['--no-session-persistence']),
         ...(threadId ? ['--resume', threadId] : []),
-        '--permission-mode', access.files ? 'acceptEdits' : 'dontAsk',
-        '--permission-prompts', 'none',
+        '--permission-mode', access.files ? 'acceptEdits' : access.moreAccess ? 'default' : 'dontAsk',
+        ...(access.moreAccess ? ['--permission-prompt-tool', 'stdio'] : ['--permission-prompts', 'none']),
         '--settings', JSON.stringify(claudePermissions(access, readOnlyPaths)),
         ...(additionalDirectories.length ? ['--add-dir', ...additionalDirectories] : []),
         ...(model && model !== 'default' ? ['--model', model] : []),
@@ -580,13 +677,14 @@ function argsFor(
     case 'antigravity':
       {
         const antigravityModel = antigravityModelFor(model)
+        const restricted = [...(access.files ? [] : ['write_file(*)']), ...(access.commands ? [] : ['command(*)'])]
         const settings = JSON.stringify({
           toolPermission: 'proceed-in-sandbox',
           allowNonWorkspaceAccess: false,
           permissions: {
             allow: ['read_url(*)', ...readOnlyPaths.map((directory) => `read_file(${directory})`)],
-            ask: [],
-            deny: [...(access.files ? readOnlyRoots.map((directory) => `write_file(${directory})`) : ['write_file(*)']), ...(access.commands ? [] : ['command(*)'])],
+            ask: asks ? restricted : [],
+            deny: [...readOnlyRoots.map((directory) => `write_file(${directory})`), ...(asks ? [] : restricted)],
           },
         })
         const directories = additionalDirectories.flatMap((directory) => ['--add-dir', directory])
@@ -607,24 +705,35 @@ function argsFor(
   }
 }
 
-function claudePermissions(access: Readonly<{ files: boolean; commands: boolean }>, readOnlyPaths: readonly string[]) {
+function claudePermissions(
+  access: Readonly<{ files: boolean; commands: boolean; asks: boolean; board: boolean; skill: boolean; moreAccess: boolean }>,
+  readOnlyPaths: readonly string[],
+) {
   const sandboxedCommands = access.commands && process.platform !== 'win32'
+  const restricted = [
+    ...(!access.files ? ['Edit', 'Write', 'NotebookEdit'] : []),
+    ...(!sandboxedCommands ? ['Bash', 'PowerShell', 'Monitor'] : []),
+  ]
+  const refused = [
+    ...(access.asks ? ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...(access.skill ? ['mcp__eido'] : [])] : []),
+    ...(access.moreAccess ? [] : restricted),
+  ]
   return {
     permissions: {
-      allow: ['WebSearch', 'WebFetch', ...readOnlyPaths.map((directory) => `Read(${claudeDirectoryPattern(directory)})`)],
+      allow: ['WebSearch', 'WebFetch', ...(access.board ? [`mcp__${BOARD_TOOLS_SERVER_NAME}`] : []), ...readOnlyPaths.map((directory) => `Read(${claudeDirectoryPattern(directory)})`)],
       deny: [
         ...readOnlyPaths.map((directory) => `Edit(${claudeDirectoryPattern(directory)})`),
-        ...(!access.files ? ['Edit', 'Write', 'NotebookEdit'] : []),
-        ...(!sandboxedCommands ? ['Bash', 'PowerShell', 'Monitor'] : []),
+        ...refused,
       ],
-      blockWritesOutsideWorkingDirectories: true,
+      ...(access.moreAccess && access.skill ? { ask: restricted } : {}),
+      ...(access.moreAccess && !access.skill ? {} : { blockWritesOutsideWorkingDirectories: true }),
     },
     ...(sandboxedCommands ? {
       sandbox: {
         enabled: true,
         failIfUnavailable: true,
         autoAllowBashIfSandboxed: true,
-        allowUnsandboxedCommands: false,
+        allowUnsandboxedCommands: access.moreAccess && !access.skill,
         ...(readOnlyPaths.length ? { filesystem: { denyWrite: readOnlyPaths } } : {}),
       },
     } : {}),
@@ -704,8 +813,12 @@ function sameRoots(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((root, index) => root === right[index])
 }
 
+function withSkill(prompt: string, skill?: AiHarnessRunRequest['skill']): string {
+  return skill ? `/${skill.name}${skill.args ? ` ${skill.args}` : ''}\n\n${prompt}` : prompt
+}
+
 function promptForHarness(harness: AiHarnessRunRequest['harness'], prompt: string, skill?: AiHarnessRunRequest['skill']): string {
-  const content = skill ? `/${skill.name}${skill.args ? ` ${skill.args}` : ''}\n\n${prompt}` : prompt
+  const content = withSkill(prompt, skill)
   if (harness === 'claude-code' && skill) return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`
   if (harness !== 'antigravity') return content
   return `${JSON.stringify({
@@ -839,11 +952,12 @@ function firstText(...candidates: unknown[]): string | undefined {
   return undefined
 }
 
-function sendIfRendererOpen(target: RendererTarget, event: AiHarnessEvent): void {
+function sendIfRendererOpen(target: RendererTarget, event: AiHarnessEvent): boolean {
   try {
     target.send(AI_HARNESS_EVENT_CHANNEL, Object.freeze(event))
+    return true
   } catch {
-    return
+    return false
   }
 }
 

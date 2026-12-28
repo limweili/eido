@@ -597,11 +597,11 @@ export const words = {
   localHarnessCommandLabel: 'Command',
   localHarnessCommandHint: 'The command name used to start the harness.',
   localHarnessAccessClaudeCode:
-    'Claude Code can search the web and save new files for the Board. Add a folder to let it edit your own files. Shell commands require a native sandbox and are disabled on Windows.',
+    'Claude Code can search the web, change the Board its Card is on and save new files for that Board. Undo does not reverse its Board changes. Add a folder to let it edit your own files. It asks in the Card before it goes further. On a Board with a read-only folder, Eido refuses instead of asking.',
   localHarnessAccessCodex:
-    'Codex can search the web and save new files for the Board. Add a folder to let it edit your own files. Its shell uses the Codex sandbox without network access.',
+    'Codex can search the web, change the Board its Card is on and save new files for that Board. Undo does not reverse its Board changes. Add a folder to let it edit your own files. It runs commands in its own sandbox, without network access, and does not ask first. It asks in the Card before it goes further. On a Board with a read-only folder, Eido refuses instead of asking.',
   localHarnessAccessAntigravity:
-    'Antigravity can search the web and save new files for the Board. Add a folder to let it edit your own files and run sandboxed commands.',
+    'Antigravity can search the web, change the Board its Card is on and save new files for that Board. Undo does not reverse its Board changes. Add a folder to let it edit your own files. It can also write to the temporary folder of your computer without asking. It asks in the Card before it goes further. On a Board with a read-only folder, it cannot change the Board, and Eido refuses instead of asking.',
   settingsSaveAndClose: 'Done',
   settingsSaveFailed: 'Eido could not save your key on this computer. Press Done to try again, or close Settings to leave it unsaved.',
   settingsChainTitle: 'Running cards',

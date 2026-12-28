@@ -1,4 +1,5 @@
 export const EIDO_CLI_MCP_BRIDGE_CHANNEL = 'eido:cli-mcp-setup'
+export const EIDO_BOARD_RUN_VARIABLE = 'EIDO_BOARD_RUN'
 export const EIDO_CLI_MCP_BRIDGE_VERSION = 1 as const
 
 export type EidoCliInstallState =

@@ -687,7 +687,7 @@ async function runCardWithAccess(
       provider,
       conversation: { key: JSON.stringify([initialIdeaId, runId, versionId]), history: [], message: compiled.text },
       ...(provider === 'openrouter' ? {} : {
-        cli: { workKey: versionId, ...(interactiveBoard ? { ideaId: interactiveBoard, workspaceId } : {}), task: compiled.sections.task },
+        cli: { workKey: versionId, ...(interactiveBoard ? { ideaId: interactiveBoard, cardId: resultCardId, workspaceId } : {}), task: compiled.sections.task },
       }),
       reasoningEffort,
       systemPrompt,

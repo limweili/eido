@@ -168,7 +168,7 @@ export async function prepareRoomDelivery(
   }
   options.assertValid()
   const cli: StreamOptions['cli'] = {
-    workKey, task, workspaceId,
+    workKey, cardId, task, workspaceId,
     async recover() {
       await validate()
       sent = await options.restore()

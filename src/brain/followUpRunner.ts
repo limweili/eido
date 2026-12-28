@@ -673,6 +673,7 @@ export async function runFollowUp(
                 workKey: assistantMessage.id,
                 workspaceId,
                 ideaId: sourceIdeaId ?? undefined,
+                cardId: run.askAiCardId,
                 assertWorkspace: async () => {
                   if (await resolveBoardWorkspaceId(sourceIdeaId) !== workspaceId || !stillOwnsTurn()) {
                     throw new AiError('plan-changed')
