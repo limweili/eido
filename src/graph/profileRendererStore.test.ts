@@ -117,6 +117,7 @@ function fakePersistence(
       sink = candidate
     }),
     hydrate: vi.fn(async () => current),
+    waitForProfileOperation: () => undefined,
     applyAuthoritativeSnapshot: vi.fn((snapshot) => ({
       status: 'applied' as const,
       revision: snapshot.revision,

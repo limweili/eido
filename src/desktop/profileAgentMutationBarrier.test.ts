@@ -196,6 +196,7 @@ describe('Profile Agent mutation barrier handler', () => {
     })
 
     dispatch(target, { token: 'late-begin', phase: 'begin' })
+    await vi.waitFor(() => expect(persistence.beginAuthoritativeMutation).toHaveBeenCalled())
     dispatch(target, { token: 'late-begin', phase: 'cancel' })
     expect(persistence.finishAuthoritativeMutation).not.toHaveBeenCalled()
 
@@ -213,6 +214,163 @@ describe('Profile Agent mutation barrier handler', () => {
       revision: 7,
     })
     expect(onTerminalFailure).not.toHaveBeenCalled()
+  })
+
+  it.each(['the end of an agent run', 'the end of a Board change'])(
+    'cancels at once while it waits for %s, and lets the next agent edit wait',
+    async (waitsFor) => {
+      const target = new EventTarget()
+      const busy = deferred()
+      const acknowledgements: ProfileRendererAgentBarrierAck[] = []
+      const checkpoint = { generation: 3, nativeGeneration: 2, revision: 7 }
+      const beginAuthoritativeMutation = vi.fn(async () => checkpoint)
+      let leases = 0
+      registerProfileAgentMutationBarrierHandler(
+        target,
+        {} as InstalledProfileBridge,
+        {
+          beginAuthoritativeMutation,
+          sealAuthoritativeMutation: vi.fn(),
+          applyAuthoritativeSnapshot: vi.fn(),
+          finishAuthoritativeMutation: vi.fn(async () => checkpoint),
+        },
+        () => ({}) as never,
+        {
+          async acquireExecutionLease() {
+            if (leases > 0) throw new Error('Another lease is held')
+            leases += 1
+            if (waitsFor === 'the end of an agent run') await busy.promise
+            return () => { leases -= 1 }
+          },
+          waitForRendererTransition: () => busy.promise,
+        },
+      )
+      target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+        acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
+      })
+      const pause = () => new Promise((resolve) => { setTimeout(resolve, 0) })
+
+      for (const token of ['first', 'second']) {
+        dispatch(target, { token, phase: 'begin' })
+        await pause()
+        dispatch(target, { token, phase: 'cancel' })
+        dispatch(target, { token, phase: 'cancel' })
+      }
+      expect(acknowledgements).toEqual(['first', 'first', 'second', 'second'].map((token) => (
+        { token, phase: 'cancel', ok: true }
+      )))
+
+      dispatch(target, { token: 'third', phase: 'begin' })
+      await pause()
+      expect(beginAuthoritativeMutation).not.toHaveBeenCalled()
+      busy.resolve()
+      await vi.waitFor(() => expect(acknowledgements).toContainEqual({
+        token: 'third', phase: 'begin', ok: true, ...checkpoint,
+      }))
+      expect(beginAuthoritativeMutation).toHaveBeenCalledOnce()
+      dispatch(target, { token: 'third', phase: 'cancel' })
+      await vi.waitFor(() => expect(leases).toBe(0))
+    },
+  )
+
+  it('does not stop an agent run for an edit that was cancelled before its turn', async () => {
+    const target = new EventTarget()
+    const busy = deferred()
+    const stopAgentRuns = vi.fn(async () => () => undefined)
+    registerProfileAgentMutationBarrierHandler(
+      target,
+      {} as InstalledProfileBridge,
+      {
+        beginAuthoritativeMutation: vi.fn(),
+        sealAuthoritativeMutation: vi.fn(),
+        applyAuthoritativeSnapshot: vi.fn(),
+        finishAuthoritativeMutation: vi.fn(),
+      },
+      () => ({}) as never,
+      { acquireExecutionLease: stopAgentRuns, waitForRendererTransition: () => busy.promise },
+    )
+    const pause = () => new Promise((resolve) => { setTimeout(resolve, 0) })
+
+    for (const token of ['first', 'second']) {
+      dispatch(target, { token, phase: 'begin' })
+      await pause()
+      dispatch(target, { token, phase: 'cancel' })
+    }
+    expect(stopAgentRuns).toHaveBeenCalledOnce()
+    busy.resolve()
+    await pause()
+
+    expect(stopAgentRuns).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the next agent edit when the wait of a cancelled one fails', async () => {
+    const target = new EventTarget()
+    const acknowledgements: ProfileRendererAgentBarrierAck[] = []
+    const checkpoint = { generation: 3, nativeGeneration: 2, revision: 7 }
+    let failWait!: (error: Error) => void
+    const failingWait = new Promise<void>((_resolve, reject) => { failWait = reject })
+    registerProfileAgentMutationBarrierHandler(
+      target,
+      {} as InstalledProfileBridge,
+      {
+        beginAuthoritativeMutation: vi.fn(async () => checkpoint),
+        sealAuthoritativeMutation: vi.fn(),
+        applyAuthoritativeSnapshot: vi.fn(),
+        finishAuthoritativeMutation: vi.fn(async () => checkpoint),
+      },
+      () => ({}) as never,
+      { waitForRendererTransition: vi.fn(async () => undefined).mockReturnValueOnce(failingWait as Promise<undefined>) },
+    )
+    target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+      acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
+    })
+
+    dispatch(target, { token: 'first', phase: 'begin' })
+    await new Promise((resolve) => { setTimeout(resolve, 0) })
+    dispatch(target, { token: 'first', phase: 'cancel' })
+    dispatch(target, { token: 'second', phase: 'begin' })
+    failWait(new Error('Synthetic wait failure'))
+    await vi.waitFor(() => expect(acknowledgements).toHaveLength(2))
+    dispatch(target, { token: 'second', phase: 'cancel' })
+    await vi.waitFor(() => expect(acknowledgements).toEqual([
+      { token: 'first', phase: 'cancel', ok: true },
+      { token: 'second', phase: 'begin', ok: true, ...checkpoint },
+      { token: 'second', phase: 'cancel', ok: true },
+    ]))
+  })
+
+  it.each(['before', 'after'])('answers that nothing changed when the cancel arrives %s the begin fails', async (when) => {
+    const target = new EventTarget()
+    const acknowledgements: ProfileRendererAgentBarrierAck[] = []
+    let failBegin!: (error: Error) => void
+    const failingBegin = new Promise<never>((_resolve, reject) => { failBegin = reject })
+    registerProfileAgentMutationBarrierHandler(
+      target,
+      {} as InstalledProfileBridge,
+      {
+        beginAuthoritativeMutation: () => failingBegin,
+        sealAuthoritativeMutation: vi.fn(),
+        applyAuthoritativeSnapshot: vi.fn(),
+        finishAuthoritativeMutation: vi.fn(),
+      },
+      () => ({}) as never,
+    )
+    target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+      acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
+    })
+    const pause = () => new Promise((resolve) => { setTimeout(resolve, 0) })
+
+    dispatch(target, { token: 'failing', phase: 'begin' })
+    await pause()
+    if (when === 'before') dispatch(target, { token: 'failing', phase: 'cancel' })
+    failBegin(new Error('Synthetic begin failure'))
+    await pause()
+    if (when === 'after') dispatch(target, { token: 'failing', phase: 'cancel' })
+    await pause()
+
+    expect(acknowledgements).toHaveLength(2)
+    expect(acknowledgements).toContainEqual({ token: 'failing', phase: 'begin', ok: false })
+    expect(acknowledgements).toContainEqual({ token: 'failing', phase: 'cancel', ok: true })
   })
 
   it('joins concurrent exact completion, replays a lost final ACK, and terminalizes active disposal', async () => {

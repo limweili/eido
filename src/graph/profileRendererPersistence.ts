@@ -145,6 +145,7 @@ export type ProfileRendererPersistence = Readonly<{
   connectStateSink(sink: ProfileRendererStateSink): void
   hydrate(): Promise<ProfileRendererHydration>
   applyAuthoritativeSnapshot(snapshot: ProfileSnapshot): ProfileRendererAuthoritativeApplyResult
+  waitForProfileOperation(): Promise<void> | undefined
   beginAuthoritativeMutation(
     state: ProfileRendererCommitState,
     recaptureState?: () => ProfileRendererCommitState,
@@ -2176,6 +2177,7 @@ export function createProfileRendererPersistence(
       }
       return Object.freeze({ status: 'applied' as const, revision: candidate.revision })
     },
+    waitForProfileOperation: () => lifecycleExclusive ? waitForLifecycleRelease() : undefined,
     beginAuthoritativeMutation: beginLiveAuthoritativeMutation,
     captureAuthoritativeMutationProgress(state) {
       if (!lifecycleExclusive
