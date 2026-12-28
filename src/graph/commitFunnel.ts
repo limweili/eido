@@ -147,12 +147,14 @@ export function stampIntentEvents(
       typeof event.seq === 'number' && Number.isFinite(event.seq) ? Math.max(maximum, event.seq) : maximum,
     0,
   )
+  const lastAt = ctx.retainedEvents[ctx.retainedEvents.length - 1]?.at
+  const at = lastAt !== undefined && lastAt > ctx.at ? lastAt : ctx.at
   return drafts.map(
     (draft, index) =>
       ({
         ...draft,
         id: newId('evt'),
-        at: ctx.at,
+        at,
         ...(ctx.ideaId ? { ideaId: ctx.ideaId } : {}),
         commitId: ctx.commitId,
         actorId: ctx.actorId,
