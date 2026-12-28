@@ -53,7 +53,7 @@ describe('Profile capture', () => {
   })
 
   it('shares no object with the source and lets nobody change the capture', () => {
-    const board = imageBoard()
+    const board = { ...imageBoard(), own: JSON.parse('{"__proto__":{"list":[1]}}') as unknown }
     const captured = captureProfileGuiInertJson(board, '$board')
     const sources = new Set(everyObject(board))
 
