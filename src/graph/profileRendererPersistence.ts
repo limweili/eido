@@ -170,7 +170,7 @@ export type ProfileRendererPersistence = Readonly<{
   renameIdea(id: string, name: string): Promise<ProfileRendererHydration>
   renameCurrentIdea(name: string, targetIdeaId?: string): Promise<ProfileRendererHydration>
   deleteIdea(id: string, options?: Readonly<{ inOneSave?: boolean }>): Promise<ProfileRendererHydration>
-  deleteIdeaAfterRefusedSave?(id: string): Promise<void>
+  openSavedProfileAfterRefusedSave?(): Promise<ProfileRendererPersistence>
   duplicateIdea(sourceIdeaId: string, name?: string): Promise<ProfileRendererLifecycleResult>
   duplicateCurrentIdea(name?: string): Promise<ProfileRendererLifecycleResult>
   exportPortable(request: ProfileRendererPortableExportRequest): Promise<ProfileBridgePortableExportResult>
@@ -2557,9 +2557,9 @@ export function createProfileRendererPersistence(
         }
       })
     },
-    async deleteIdeaAfterRefusedSave(id) {
+    async openSavedProfileAfterRefusedSave() {
       if (terminalError?.failure?.code !== 'idea-remap-too-large') {
-        throw new ProfileRendererPersistenceError('Only a refused save lets a Board be deleted this way')
+        throw new ProfileRendererPersistenceError('Only a refused save lets the saved Profile be opened again')
       }
       const saved = createProfileRendererPersistence(bridge, options)
       saved.connectStateSink(Object.freeze({
@@ -2572,7 +2572,7 @@ export function createProfileRendererPersistence(
         applyTerminalFailure: () => undefined,
       }))
       await saved.hydrate()
-      await saved.deleteIdea(id, { inOneSave: true })
+      return saved
     },
     async duplicateIdea(sourceIdeaId, name) {
       return enqueueCatalogOp(() => withLifecycleCheckpoint(

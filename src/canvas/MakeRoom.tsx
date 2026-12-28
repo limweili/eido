@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useGraph } from '../graph/store'
 import type { IdeaSummary } from '../graph/types'
-import { words } from '../shared/words'
+import { filesMissingFromExportMessage, words } from '../shared/words'
 import { useDialogs } from '../ui/overlays'
 import { Button, StateWord } from '../ui/primitives'
 
@@ -14,15 +14,31 @@ const messages = {
 export function MakeRoom() {
   const boards = useGraph((store) => store.ideas)
   const deleteBoard = useGraph((store) => store.deleteBoardAfterRefusedSave)
+  const backUp = useGraph((store) => store.backUpAfterRefusedSave)
   const dialogs = useDialogs()
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [backingUp, setBackingUp] = useState(false)
+  const [backupResult, setBackupResult] = useState('')
   const [state, setState] = useState<keyof typeof messages>('refused')
   const { title, hint } = messages[state]
+  const busy = deletingId !== null || backingUp
+
+  const saveBackup = async () => {
+    setBackupResult('')
+    setBackingUp(true)
+    const result = await backUp()
+    setBackingUp(false)
+    if (result === 'cancelled') return
+    if (result === 'failed') setBackupResult(words.backupForRoomFailed)
+    else if (result.missingFiles > 0) {
+      setBackupResult(`${words.backupForRoomSaved} ${filesMissingFromExportMessage(result.missingFiles)}`)
+    } else setBackupResult(words.backupForRoomSaved)
+  }
 
   const confirmDelete = async (board: IdeaSummary) => {
     const confirmed = await dialogs.confirm({
       title: `${words.deleteIdea} "${board.name}"?`,
-      message: words.ideaDeleteConsequence,
+      message: words.boardDeleteForRoomConsequence,
       confirmLabel: words.deleteIdea,
       tone: 'danger',
     })
@@ -41,6 +57,12 @@ export function MakeRoom() {
           </div>
           {state === 'refused' && boards.length > 0 && (
             <div className="make-room-boards">
+              {backingUp ? (
+                <StateWord tone="running">{words.backupForRoomRunning}</StateWord>
+              ) : (
+                <Button disabled={busy} onClick={() => void saveBackup()}>{words.backupAllBoards}</Button>
+              )}
+              <p className="t-hint" role="status">{backupResult}</p>
               {boards.map((board) => (
                 <div key={board.id} className="idea-row">
                   <span className="make-room-name t-value">{board.name}</span>
@@ -49,7 +71,7 @@ export function MakeRoom() {
                   ) : (
                     <Button
                       aria-label={`${words.deleteIdea} ${board.name}`}
-                      disabled={deletingId !== null}
+                      disabled={busy}
                       onClick={() => void confirmDelete(board)}
                     >
                       {words.deleteIdea}

@@ -38,6 +38,7 @@ const limits = PROFILE_ROOM_BYTES as Record<'newFiles' | 'largeSave' | 'anySave'
 const AT = '2026-07-19T00:00:00.000Z'
 const roots: string[] = []
 const owners: SqliteProfileOwnerCoordinator[] = []
+let backupPath: string | undefined
 const store = () => useGraph.getState()
 
 const note = (id: string, text: string, extra: Partial<Card> = {}): Card => (
@@ -118,6 +119,8 @@ async function start(root: string, boards: Record<string, SavedBoard>) {
       onTerminalLoss: () => () => {},
     } as unknown as ProfileUtilityClient,
     trustedActorId: 'actor-trusted-owner',
+    choosePortableExportPath: async () => backupPath,
+    choosePortableRestorePath: async () => backupPath,
     createHydrationEpoch: () => nextId('epoch'),
     createIdentity: () => ({ clientTxnId: nextId('txn'), idempotencyKey: nextId('key'), committedAt: new Date().toISOString() }),
   })
@@ -358,6 +361,28 @@ it.each([
   if (deleted !== 'open') markLinks()
   expect(await eido.save()).toBeNull()
   expect((await eido.saved()).activeIdeaId).toBe(left[0])
+}, 60_000)
+
+it('saves a full backup of every Board after a refused change, then still deletes one', async () => {
+  const boards = { first: board([note('typed', 'x')]), other: board([note('long', 'w'.repeat(5_000))]) }
+  const { root, used } = await savedProfile(boards)
+  limitTo(used + 5_000)
+  const full = await start(root, boards)
+  expect(await store().backUpAfterRefusedSave()).toBe('failed')
+  await typeUntilRefused(full, 'typed')
+  backupPath = undefined
+  expect(await store().backUpAfterRefusedSave()).toBe('cancelled')
+  backupPath = path.join(root, 'kept.eido')
+  expect(await store().backUpAfterRefusedSave()).toEqual({ missingFiles: 0 })
+  expect(await store().deleteBoardAfterRefusedSave('other')).toBe(true)
+  await full.close()
+
+  const eido = await start(root, boards)
+  expect(store().ideas.map(({ id }) => id)).toEqual(['first'])
+  expect(await store().restoreFullBackupFromNative()).toBe(true)
+  const restored = await eido.saved()
+  expect(Object.keys(restored.boards).sort()).toEqual(['first', 'other'])
+  expect(restored.boards.other!.cards[0]!.blocks[0]!.text).toBe('w'.repeat(5_000))
 }, 60_000)
 
 it('can delete one Board after another, and the only Board, after a refused change', async () => {

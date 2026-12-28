@@ -9,7 +9,7 @@ import { ProfileStartupSurface } from './App'
 import { BoardsPopover } from './canvas/BoardsPopover'
 import { useGraph } from './graph/store'
 import { PROFILE_CONTRACT_VERSIONS } from './persistence/profileServiceContract'
-import { words } from './shared/words'
+import { filesMissingFromExportMessage, words } from './shared/words'
 import { OverlayProvider } from './ui/overlays'
 
 afterEach(cleanup)
@@ -41,8 +41,13 @@ describe('installed Profile startup surfaces', () => {
     }))
     let finish = (_deleted: boolean) => {}
     const deleteBoardAfterRefusedSave = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve }))
+    const backUpAfterRefusedSave = vi.fn<() => Promise<{ missingFiles: number } | 'cancelled' | 'failed'>>()
+      .mockResolvedValueOnce('failed')
+      .mockResolvedValueOnce('cancelled')
+      .mockResolvedValueOnce({ missingFiles: 0 })
+      .mockResolvedValueOnce({ missingFiles: 2 })
     const before = useGraph.getState()
-    useGraph.setState({ profileStartupErrorKind: 'too-large', ideas, deleteBoardAfterRefusedSave })
+    useGraph.setState({ profileStartupErrorKind: 'too-large', ideas, deleteBoardAfterRefusedSave, backUpAfterRefusedSave })
     render(<OverlayProvider><ProfileStartupSurface state="failed" /></OverlayProvider>)
     const answer = async (name: string) => {
       await user.click(screen.getByRole('button', { name: 'Delete Photos' }))
@@ -51,6 +56,13 @@ describe('installed Profile startup surfaces', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeTitle)
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeHint)
+    for (const said of [
+      words.backupForRoomFailed, '', words.backupForRoomSaved,
+      `${words.backupForRoomSaved} ${filesMissingFromExportMessage(2)}`,
+    ]) {
+      await user.click(screen.getByRole('button', { name: words.backupAllBoards }))
+      expect(screen.getByRole('status').textContent).toBe(said)
+    }
     await answer(words.cancel)
     await vi.waitFor(() => expect(document.querySelector('[role=dialog]')).toBeNull())
     expect(deleteBoardAfterRefusedSave).not.toHaveBeenCalled()
@@ -58,6 +70,7 @@ describe('installed Profile startup surfaces', () => {
     await answer(words.deleteIdea)
     expect(await screen.findByText(words.deletingBoardForRoom)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete Plan' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: words.backupAllBoards })).toBeDisabled()
     await act(async () => finish(works))
     expect(screen.getByRole('alert')).toHaveTextContent(title)
     expect(screen.getByRole('alert')).toHaveTextContent(hint)
@@ -66,6 +79,7 @@ describe('installed Profile startup surfaces', () => {
     useGraph.setState({
       profileStartupErrorKind: null, ideas: before.ideas,
       deleteBoardAfterRefusedSave: before.deleteBoardAfterRefusedSave,
+      backUpAfterRefusedSave: before.backUpAfterRefusedSave,
     })
   })
 

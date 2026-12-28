@@ -1,3 +1,4 @@
+import { newId } from '../../shared/ids'
 import { saveIdeaBoard } from '../save'
 import type { SetGraph, GetGraph } from './types'
 import { packagedDeletingIds, sessionModOrigins, stagedModOrigins, shared } from './sharedState'
@@ -13,6 +14,7 @@ export type SaveRecoveryActions = {
   restoreProfileRecovery: (candidateId: string) => Promise<void>
   startFreshProfile: () => Promise<void>
   deleteBoardAfterRefusedSave: (id: string) => Promise<boolean>
+  backUpAfterRefusedSave: () => Promise<Readonly<{ missingFiles: number }> | 'cancelled' | 'failed'>
 }
 
 export function createSaveRecoveryActions(
@@ -101,10 +103,10 @@ export function createSaveRecoveryActions(
     },
 
     deleteBoardAfterRefusedSave: async (id) => {
-      const profilePersistence = packagedProfilePersistence()
-      if (!profilePersistence?.deleteIdeaAfterRefusedSave) return false
       try {
-        await profilePersistence.deleteIdeaAfterRefusedSave(id)
+        const saved = await packagedProfilePersistence()?.openSavedProfileAfterRefusedSave?.()
+        if (!saved) return false
+        await saved.deleteIdea(id, { inOneSave: true })
       } catch {
         return false
       }
@@ -112,6 +114,17 @@ export function createSaveRecoveryActions(
         void window.eidoWorkspaces?.forgetBoardFolders?.(id).catch(() => undefined)
       }
       return true
+    },
+
+    backUpAfterRefusedSave: async () => {
+      try {
+        const saved = await packagedProfilePersistence()?.openSavedProfileAfterRefusedSave?.()
+        if (!saved) return 'failed'
+        const result = await saved.exportPortable({ operationId: newId('profile-export') })
+        return 'cancelled' in result ? 'cancelled' : { missingFiles: result.missingFiles }
+      } catch {
+        return 'failed'
+      }
     },
 
     startFreshProfile: async () => {
