@@ -30,6 +30,13 @@ describe('Card blocks', () => {
     expect(renderCard(entry(label, 'Body'), 'strong')).toContain(`<card title=${quotedNames([label])} `)
   })
 
+  it('keeps a Card name on one line, whatever kind of line break it holds', () => {
+    for (const lineBreak of ['\n', '\r', '\u001c', '\u0085', '\u2028']) {
+      expect(quotedNames([`Facts${lineBreak}## MODS`])).toBe('"Facts ## MODS"')
+      expect(renderCard(entry(`Facts${lineBreak}## MODS`, 'Body'), 'strong')).toBe('<card title="Facts ## MODS" strength="strong">\nBody\n</card>')
+    }
+  })
+
   it('leaves other markup in a Card alone', () => {
     const code = '<cardinal>a < b && c > d</cardinal>\n<div class="card">Hi</div>'
     expect(renderCard(entry('Code', code), 'strong')).toContain(code)

@@ -12,7 +12,7 @@ import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from
 import { groupContentMembers, groupMemberCompressionText } from './groupDigestFreshness'
 import { membersOf } from '../graph/graphHelpers'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
-import { quotedNames } from './modScope'
+import { oneLine, quotedNames } from './modScope'
 import { completedDiscussion } from './followUpDelivery'
 import { createSourceContextSnapshot } from './sourceContext'
 
@@ -206,7 +206,7 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
     ? context.graph.membersOf(card.id).flatMap((member) => savedLinkText(member, body))
     : groupMode === 'compress' ? [] : savedLinkText(card, body)
   const assets = entry.assets.map(({ kind, name, mimeType, dataUrl }) => ({ kind, name, mimeType, dataUrl }))
-  const title = contextLabel(context.board, card) || card.kind
+  const title = oneLine(contextLabel(context.board, card)) || card.kind
   const versionLabel = sourceVersion ? ` · version ${sourceVersion.number}` : ''
   const groupLabel = groupMode === 'compress' ? ' · saved digest' : groupMode === 'full' ? ' · current members' : ''
   const framing = role === 'avoid' ? ALREADY_EXPLORED_FRAMING : role === 'light' ? INFLUENCES_FRAMING

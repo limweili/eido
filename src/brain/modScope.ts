@@ -1,6 +1,8 @@
 import type { Card, SavedBoard } from '../graph/types'
 
-export const oneLine = (value: string) => value.replace(/\s*[\n\r\v\f\u0085\u2028\u2029][\s\u0085]*/g, ' ').trim()
+const LINE_BREAK = /[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/
+
+export const oneLine = (value: string) => value.split(LINE_BREAK).map((line) => line.trim()).filter(Boolean).join(' ')
 
 export const attributeText = (value: string) => oneLine(value).replace(/\s+/g, ' ')
   .replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
