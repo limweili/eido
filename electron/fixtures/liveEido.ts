@@ -46,6 +46,7 @@ let eachMessage: () => void | Promise<void> = () => undefined
 export function onEachProfileMessage(step: typeof eachMessage) {
   eachMessage = step
 }
+const submittedSaves: string[] = []
 
 export const store = () => useGraph.getState()
 
@@ -140,6 +141,8 @@ async function startEido() {
   })
   const bridge = createInstalledProfileBridge(async (_channel, request) => {
     await eachMessage()
+    const { operation, requestId } = request as ProfileBridgeRequest
+    if (operation === 'commit-gui-projection') submittedSaves.push(requestId)
     const response = await host.route(request as ProfileBridgeRequest)
     if (!response.ok && response.operation === 'commit-gui-projection') refusedSaves.push(response.error.code)
     await eachMessage()
@@ -266,6 +269,7 @@ export function useLiveEido() {
     root = mkdtempSync(path.join(tmpdir(), 'eido-live-'))
     refusedSaves.length = 0
     onEachProfileMessage(() => undefined)
+    submittedSaves.length = 0
     await startEido()
   })
 
@@ -276,5 +280,5 @@ export function useLiveEido() {
     rmSync(root, { recursive: true, force: true })
   })
 
-  return { refusedSaves }
+  return { refusedSaves, submittedSaves }
 }
