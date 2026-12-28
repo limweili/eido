@@ -360,7 +360,7 @@ describe('Mod settings: part titles', () => {
     const editor = prose(root, 'Warmth prompt')
     const textNode = editor.firstChild
     typeInto(warmth, 'tone')
-    expect(editor).toHaveTextContent('Tone: 63%.')
+    expect(editor).toHaveTextContent('tone: 63 out of 100.')
     expect(editor.firstChild).toBe(textNode)
     expect(warmth).toHaveFocus()
     expect(warmth.value).toBe('tone')
@@ -373,8 +373,8 @@ describe('Mod settings: part titles', () => {
     fireEvent.keyDown(warmth, { key: 'Enter' })
     expect(commits).toHaveLength(1)
     expect(commits[0]!.label).toBe('Rename Mod part')
-    expect(commits[0]!.mod.state.items[0]).toEqual({ id: 'slider-item-0', label: 'TONE', v: 63, frame: '' })
-    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('Tone: 63%.')
+    expect(commits[0]!.mod.state.items[0]).toEqual({ id: 'slider-item-0', label: 'tone', v: 63, frame: '' })
+    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('tone: 63 out of 100.')
     expect(warmth).not.toHaveFocus()
     expect(sessionFor(root)!.dirty()).toBe(false)
   })
@@ -397,11 +397,11 @@ describe('Mod settings: part titles', () => {
       const examples = title(root, 'Worked examples title')
       typeInto(examples, 'reply length of words')
       const editor = prose(root, 'Reply length of words prompt')
-      expect(editor).toHaveTextContent('Reply length of words: 2.')
+      expect(editor).toHaveTextContent('reply length of words: 2.')
       expect(editor.dataset.mode).toBe('automatic')
       examples.blur()
       expect(commits).toHaveLength(1)
-      expect(commits[0]!.mod.state.items[0]).toMatchObject({ label: 'REPLY LENGTH OF WORDS', frame: '' })
+      expect(commits[0]!.mod.state.items[0]).toMatchObject({ label: 'reply length of words', frame: '' })
       for (const mounted of mounts.splice(0)) mounted.dispose()
       document.body.replaceChildren()
     }
@@ -415,7 +415,7 @@ describe('Mod settings: part titles', () => {
     expect(prose(root, 'Demos prompt')).toHaveTextContent('Show 2 demos, with code.')
     examples.blur()
     expect(commits).toHaveLength(1)
-    expect(commits[0]!.mod.state.items[0]!.label).toBe('DEMOS')
+    expect(commits[0]!.mod.state.items[0]!.label).toBe('demos')
     expect(commits[0]!.mod.state.items[0]!.frame).toBe(custom)
   })
 
@@ -425,21 +425,21 @@ describe('Mod settings: part titles', () => {
     const editor = prose(root, 'Warmth prompt')
     typeInto(warmth, '')
     expect(warmth.value).toBe('')
-    expect(editor).toHaveTextContent('Warmth: 62%.')
+    expect(editor).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(sessionFor(root)!.dirty()).toBe(false)
     warmth.blur()
     expect(commits).toHaveLength(0)
     expect(warmth.value).toBe('WARMTH')
   })
 
-  it('normalizes case and outer spaces, and a return to the baseline is clean', () => {
+  it('trims outer spaces and keeps typed case, and a return to the baseline is clean', () => {
     const { root, commits } = mountFor('slider')
     const warmth = title(root, 'Warmth title')
-    typeInto(warmth, ' warmth ')
+    typeInto(warmth, ' WARMTH ')
     expect(sessionFor(root)!.dirty()).toBe(false)
     typeInto(warmth, 'warm th ')
     expect(sessionFor(root)!.dirty()).toBe(true)
-    expect(prose(root, 'Warm th prompt')).toHaveTextContent('Warm th: 62%.')
+    expect(prose(root, 'Warm th prompt')).toHaveTextContent('warm th: 62 out of 100.')
     typeInto(warmth, 'WARMTH')
     expect(sessionFor(root)!.dirty()).toBe(false)
     warmth.blur()
@@ -455,8 +455,8 @@ describe('Mod settings: part titles', () => {
     sync(changed)
     expect(warmth.value).toBe('tone ')
     expect(warmth).toHaveFocus()
-    expect(prose(root, 'Formality prompt')).toHaveTextContent('Formality: 90%.')
-    expect(prose(root, 'Tone prompt')).toHaveTextContent('Tone: 62%.')
+    expect(prose(root, 'Formality prompt')).toHaveTextContent('FORMALITY: 90 out of 100.')
+    expect(prose(root, 'Tone prompt')).toHaveTextContent('tone: 62 out of 100.')
   })
 
   it('resolves identically named parts and IDs with colons by ID', () => {
@@ -471,13 +471,13 @@ describe('Mod settings: part titles', () => {
     typeInto(second, 'tone')
     second.blur()
     expect(commits).toHaveLength(1)
-    expect(commits[0]!.mod.state.items.map(({ id, label }) => `${id}=${label}`)).toEqual(['a:b=WARMTH', 'a:b:c=TONE'])
+    expect(commits[0]!.mod.state.items.map(({ id, label }) => `${id}=${label}`)).toEqual(['a:b=WARMTH', 'a:b:c=tone'])
 
     const first = prose(root, 'Warmth prompt')
     typeAtStart(first, 'Keep ')
     first.blur()
     expect(commits).toHaveLength(2)
-    expect(commits[1]!.mod.state.items.map(({ frame }) => frame)).toEqual(['Keep Warmth: {value}.', ''])
+    expect(commits[1]!.mod.state.items.map(({ frame }) => frame)).toEqual(['Keep WARMTH: {value}.', ''])
   })
 })
 
@@ -485,9 +485,9 @@ describe('Mod settings: live prompts', () => {
   it('turns Warmth custom on the first change and clean again when it returns', () => {
     const { root, commits } = mountFor('slider')
     const editor = prose(root, 'Warmth prompt')
-    expect(editor).toHaveTextContent('Warmth: 62%.')
+    expect(editor).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(editor.dataset.mode).toBe('automatic')
-    expect(pills(editor)).toEqual(['62%'])
+    expect(pills(editor)).toEqual(['62 out of 100'])
     const reset = button(root, 'Reset Warmth prompt')
     expect(reset.hidden).toBe(true)
     expect(reset).not.toHaveAttribute('title')
@@ -496,7 +496,7 @@ describe('Mod settings: live prompts', () => {
     typeAtStart(editor, 'Keep ')
     expect(editor.dataset.mode).toBe('custom')
     expect(reset.hidden).toBe(false)
-    expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+    expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
     expect(sessionFor(root)!.dirty()).toBe(true)
 
     deleteAtStart(editor, 5)
@@ -515,17 +515,17 @@ describe('Mod settings: live prompts', () => {
     editor.dispatchEvent(new Event('blur'))
     expect(commits).toHaveLength(1)
     expect(commits[0]!.label).toBe('Edit Mod prompt')
-    expect(commits[0]!.mod.state.items[0]!.frame).toBe('Keep Warmth: {value}.')
+    expect(commits[0]!.mod.state.items[0]!.frame).toBe('Keep WARMTH: {value}.')
     expect(commits[0]!.mod.state.items[0]!.frame).not.toContain('62%')
-    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('Keep Warmth: 62%.')
+    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('Keep WARMTH: 62%.')
   })
 
   it('reverts a committed custom sentence to the template as one commit of an empty frame', () => {
-    const { root, commits } = mountFor('slider', (mod) => { mod.state.items[0]!.frame = 'Keep Warmth: {value}.' })
+    const { root, commits } = mountFor('slider', (mod) => { mod.state.items[0]!.frame = 'Keep WARMTH: {value}.' })
     const editor = prose(root, 'Warmth prompt')
     expect(editor.dataset.mode).toBe('custom')
     deleteAtStart(editor, 5)
-    expect(frameIn(editor)).toBe('Warmth: {value}.')
+    expect(frameIn(editor)).toBe('WARMTH: {value}.')
     editor.blur()
     expect(commits).toHaveLength(1)
     expect(commits[0]!.mod.state.items[0]!.frame).toBe('')
@@ -540,7 +540,7 @@ describe('Mod settings: live prompts', () => {
     expect(commits[0]!.label).toBe('Edit Mod prompt')
     expect(commits[0]!.mod.state.items[0]!.frame).toBe('')
     await flush()
-    expect(editor).toHaveTextContent('Warmth: 62%.')
+    expect(editor).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(editor.dataset.mode).toBe('automatic')
     expect(button(root, 'Reset Warmth prompt').hidden).toBe(true)
     expect(editor).toHaveFocus()
@@ -553,7 +553,7 @@ describe('Mod settings: live prompts', () => {
     typeAtStart(editor, 'Keep ')
     await user.click(button(root, 'Reset Warmth prompt'))
     expect(commits).toHaveLength(0)
-    expect(editor).toHaveTextContent('Warmth: 62%.')
+    expect(editor).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(sessionFor(root)!.dirty()).toBe(false)
     editor.blur()
     expect(commits).toHaveLength(0)
@@ -567,18 +567,18 @@ describe('Mod settings: live prompts', () => {
     const restore = restoreFor(editor)
     expect(restore.hidden).toBe(false)
     expect(restore.dataset.kind).toBe('append')
-    expect(restore).toHaveTextContent('+62%')
-    expect(restore).toHaveAccessibleDescription('Value is still added at the end.')
+    expect(restore).toHaveTextContent('+62 out of 100')
+    expect(restore).toHaveAccessibleDescription('Name and value are added at the start.')
     editor.blur()
     expect(commits[0]!.mod.state.items[0]!.frame).toBe('Use 62% warmth')
-    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('Use 62% warmth 62%')
+    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('WARMTH (62 out of 100): Use 62% warmth')
   })
 
   it('restores the automatic sentence at once when every word is cleared', () => {
     const { root, commits } = mountFor('slider')
     const editor = prose(root, 'Warmth prompt')
     replaceText(editor, '')
-    expect(editor).toHaveTextContent('Warmth: 62%.')
+    expect(editor).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(editor.dataset.mode).toBe('automatic')
     expect(sessionFor(root)!.dirty()).toBe(false)
     editor.blur()
@@ -594,10 +594,10 @@ describe('Mod settings: live prompts', () => {
     preview.state.items[0]!.v = 80
     mounted.preview!(preview as DeepReadonly<Mod<'slider'>>)
     expect(pills(editor)).toEqual(['80%'])
-    expect(editor).toHaveTextContent('Keep Warmth: 80%.')
+    expect(editor).toHaveTextContent('Keep WARMTH: 80%.')
     expect(editor.firstChild).toBe(typed)
     expect(editor).toHaveFocus()
-    expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+    expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
     expect(within(root).getByRole('button', { name: 'More stops' })).toBeDisabled()
     mounted.preview!(null)
     expect(pills(editor)).toEqual(['62%'])
@@ -618,13 +618,13 @@ describe('Mod settings: drafts, flush and discard', () => {
     typeInto(formality, 'tone')
     expect(commit).toHaveBeenCalledOnce()
     expect(commits).toHaveLength(0)
-    expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+    expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
     refuse = false
     expect(flushModSettings(root)).toBe(true)
     expect(commits).toHaveLength(1)
     expect(commits[0]!.label).toBe('Edit Mod settings')
     expect(commits[0]!.mod.state.items.map(({ label, frame }) => `${label}|${frame}`))
-      .toEqual(['WARMTH|Keep Warmth: {value}.', 'TONE|'])
+      .toEqual(['WARMTH|Keep WARMTH: {value}.', 'tone|'])
     last(received).state.items[0]!.v = 1
     expect(pills(prose(root, 'Warmth prompt'))).toEqual(['62%'])
     expect(flushModSettings(root)).toBe(true)
@@ -639,7 +639,7 @@ describe('Mod settings: drafts, flush and discard', () => {
     typeInto(within(root).getByRole('textbox', { name: 'X high end' }), 'hot')
     flushModSettings(root)
     expect(commits.map((commit) => commit.label)).toEqual(['Rename Pad end'])
-    expect(commits[0]!.mod.state.axes.x.hi).toBe('HOT')
+    expect(commits[0]!.mod.state.axes.x.hi).toBe('hot')
   })
 
   it('adds nothing for a clean flush', () => {
@@ -660,7 +660,7 @@ describe('Mod settings: drafts, flush and discard', () => {
     expect(banner).toBeVisible()
     expect(banner).toHaveTextContent("Couldn't save changes.")
     expect(sessionFor(root)!.dirty()).toBe(true)
-    expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+    expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
     refuse = false
     expect(flushModSettings(root)).toBe(true)
     expect(commits).toHaveLength(1)
@@ -687,21 +687,21 @@ describe('Mod settings: drafts, flush and discard', () => {
         Array.from(root.children).indexOf(root.querySelector('.mod-guide')!),
       )
       expect(sessionFor(root)!.dirty()).toBe(true)
-      expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+      expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
 
       await user.click(within(banner).getByRole('button', { name: 'Retry' }))
       expect(commit).toHaveBeenCalledTimes(2)
       expect(banner).toBeVisible()
-      expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+      expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
 
       refuse = false
       await user.click(within(banner).getByRole('button', { name: 'Retry' }))
       expect(commits.map((entry) => entry.label)).toEqual(['Edit Mod prompt'])
-      expect(commits[0]!.mod.state.items[0]!.frame).toBe('Keep Warmth: {value}.')
+      expect(commits[0]!.mod.state.items[0]!.frame).toBe('Keep WARMTH: {value}.')
       expect(banner).not.toBeVisible()
       expect(sessionFor(root)!.dirty()).toBe(false)
       await flush()
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep Warmth: {value}.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep WARMTH: {value}.')
     })
 
     it('throws away the draft on Discard and shows the last saved Mod', async () => {
@@ -719,8 +719,8 @@ describe('Mod settings: drafts, flush and discard', () => {
       expect(sessionFor(root)!.dirty()).toBe(false)
       expect(commits).toHaveLength(0)
       expect(title(root, 'Warmth title')).toHaveValue('WARMTH')
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Warmth: {value}.')
-      expect(prose(root, 'Warmth prompt')).toHaveTextContent('Warmth: 62%.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('WARMTH: {value}.')
+      expect(prose(root, 'Warmth prompt')).toHaveTextContent('WARMTH: 62 out of 100.')
     })
 
     it('retries a refused structural edit and treats a throwing host as a refusal', async () => {
@@ -777,24 +777,24 @@ describe('Mod settings: drafts, flush and discard', () => {
       setInteractive(false)
       expect(banner).toBeVisible()
       expect(root.dataset.modSettingsRefused).toBe('true')
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep Warmth: {value}.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep WARMTH: {value}.')
       expect(sessionFor(root)!.dirty()).toBe(true)
       expect(retry).toBeDisabled()
       expect(discard).toBeDisabled()
       expect(flushModSettings(root)).toBe(false)
       expect(commit).toHaveBeenCalledOnce()
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep Warmth: {value}.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep WARMTH: {value}.')
 
       setInteractive(true)
       expect(banner).toBeVisible()
       expect(retry).toBeEnabled()
       expect(discard).toBeEnabled()
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep Warmth: {value}.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep WARMTH: {value}.')
       expect(sessionFor(root)!.dirty()).toBe(true)
       refuse = false
       await user.click(retry)
       expect(commits.map((entry) => entry.label)).toEqual(['Edit Mod prompt'])
-      expect(commits[0]!.mod.state.items[0]!.frame).toBe('Keep Warmth: {value}.')
+      expect(commits[0]!.mod.state.items[0]!.frame).toBe('Keep WARMTH: {value}.')
       expect(banner).not.toBeVisible()
       expect(root.dataset.modSettingsRefused).toBeUndefined()
       expect(sessionFor(root)!.dirty()).toBe(false)
@@ -838,7 +838,7 @@ describe('Mod settings: drafts, flush and discard', () => {
       expect(root.dataset.modSettingsRefused).toBeUndefined()
       expect(sessionFor(root)!.dirty()).toBe(false)
       expect(commits).toHaveLength(0)
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Warmth: {value}.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('WARMTH: {value}.')
     })
 
     it('queues a refused Stops change and refused text, and Retry saves both in order', async () => {
@@ -857,7 +857,7 @@ describe('Mod settings: drafts, flush and discard', () => {
       await user.click(within(banner).getByRole('button', { name: 'Retry' }))
       expect(commits.map((entry) => entry.label)).toEqual(['Set Mod stops', 'Edit Mod prompt'])
       expect(last(commits).mod.state.steps).toBe(2)
-      expect(last(commits).mod.state.items[0]!.frame).toBe('Keep Warmth: {value}.')
+      expect(last(commits).mod.state.items[0]!.frame).toBe('Keep WARMTH: {value}.')
       expect(banner).not.toBeVisible()
       expect(sessionFor(root)!.refused()).toBe(false)
     })
@@ -889,7 +889,7 @@ describe('Mod settings: drafts, flush and discard', () => {
       const actions = { undo: vi.fn(), redo: vi.fn() }
       runBoardHistory('redo', actions)
       expect(actions.redo).not.toHaveBeenCalled()
-      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep Warmth: {value}.')
+      expect(frameIn(prose(root, 'Warmth prompt'))).toBe('Keep WARMTH: {value}.')
       expect(within(root).getByRole('alert')).toBeVisible()
       expect(within(root).getByRole('button', { name: 'Retry' })).toHaveFocus()
       runBoardHistory('undo', actions)
@@ -1008,7 +1008,7 @@ describe('Mod settings: drafts, flush and discard', () => {
       const banner = within(root).getByRole('alert')
       expect(banner).toBeVisible()
       refuse = false
-      typeInto(warmth, 'warmth')
+      typeInto(warmth, 'WARMTH')
       expect(sessionFor(root)!.dirty()).toBe(false)
       expect(banner).not.toBeVisible()
     })
@@ -1029,8 +1029,8 @@ describe('Mod settings: drafts, flush and discard', () => {
     typeAtStart(editor, 'Keep ')
     discardModSettings(root)
     expect(sessionFor(root)!.dirty()).toBe(false)
-    expect(prose(root, 'Warmth prompt')).toHaveTextContent('Warmth: 62%.')
-    expect(frameIn(editor)).toBe('Warmth: {value}.')
+    expect(prose(root, 'Warmth prompt')).toHaveTextContent('WARMTH: 62 out of 100.')
+    expect(frameIn(editor)).toBe('WARMTH: {value}.')
     editor.blur()
     expect(commits).toHaveLength(0)
 
@@ -1039,7 +1039,7 @@ describe('Mod settings: drafts, flush and discard', () => {
     expect(prose(root, 'Tone prompt')).toBeInTheDocument()
     discardModSettings(root)
     expect(warmth.value).toBe('WARMTH')
-    expect(prose(root, 'Warmth prompt')).toHaveTextContent('Warmth: 62%.')
+    expect(prose(root, 'Warmth prompt')).toHaveTextContent('WARMTH: 62 out of 100.')
     warmth.blur()
     expect(commits).toHaveLength(0)
   })
@@ -1065,7 +1065,7 @@ describe('Mod settings: drafts, flush and discard', () => {
     expect(flushModSettings(root)).toBe(true)
     expect(commits).toHaveLength(0)
     setInteractive(true)
-    expect(prose(root, 'Warmth prompt')).toHaveTextContent('Warmth: 62%.')
+    expect(prose(root, 'Warmth prompt')).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(sessionFor(root)!.dirty()).toBe(false)
     unsubscribe()
   })
@@ -1077,10 +1077,10 @@ describe('Mod settings: drafts, flush and discard', () => {
     const moved = cloneDetached(current())
     moved.state.items[0]!.v = 80
     sync(moved)
-    expect(frameIn(editor)).toBe('Keep Warmth: {value}.')
+    expect(frameIn(editor)).toBe('Keep WARMTH: {value}.')
     expect(pills(editor)).toEqual(['80%'])
     flushModSettings(root)
-    expect(commits[0]!.mod.state.items[0]).toMatchObject({ v: 80, frame: 'Keep Warmth: {value}.' })
+    expect(commits[0]!.mod.state.items[0]).toMatchObject({ v: 80, frame: 'Keep WARMTH: {value}.' })
   })
 
   it('drops a draft whose part disappeared', () => {
@@ -1176,8 +1176,8 @@ describe('Mod settings: stops', () => {
       .toEqual(['0%', '50%', '100%'])
 
     typeInto(names[1] as HTMLInputElement, 'Balanced')
-    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['balanced'])
-    expect(pills(prose(root, 'Formality prompt'))).toEqual(['balanced'])
+    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['Balanced, step 2 of 3'])
+    expect(pills(prose(root, 'Formality prompt'))).toEqual(['Balanced, step 2 of 3'])
     ;(names[1] as HTMLInputElement).blur()
     await flush()
     expect(last(commits).label).toBe('Rename Mod stop')
@@ -1213,7 +1213,7 @@ describe('Mod settings: stops', () => {
       mod.state.steps = 2
       mod.state.stops = ['low', 'high']
     })
-    expect(pills(prose(root, 'Detail prompt'))).toEqual(['40%'])
+    expect(pills(prose(root, 'Detail prompt'))).toEqual(['40 out of 100'])
     const middle = within(root).getByRole('textbox', { name: 'Stop label at 50%' }) as HTMLInputElement
     expect(middle.value).toBe('')
     typeInto(middle, 'mid')
@@ -1293,7 +1293,7 @@ describe('Mod settings: stops', () => {
     it('keeps Balanced at 50% through 3, 4 and 5 stops', async () => {
       const { root, commits, more } = await sliderWithStops(['Cool', 'Balanced', 'Warm'])
       expect(shownNames(root)).toEqual(['0%=Cool', '50%=Balanced', '100%=Warm'])
-      expect(pills(prose(root, 'Warmth prompt'))).toEqual(['balanced'])
+      expect(pills(prose(root, 'Warmth prompt'))).toEqual(['Balanced, step 2 of 3, from Cool to Warm'])
       await more()
       await flush()
       expect(readout(root, 'Stops')).toBe('4')
@@ -1605,7 +1605,7 @@ describe('Mod settings: Pad', () => {
     for (const name of ['X low end', 'X high end', 'Y low end', 'Y high end']) {
       expect(within(root).getByRole('textbox', { name })).toBeInTheDocument()
     }
-    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['62% of the way from cool to warm'])
+    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['62% of the way from COOL to WARM'])
     expect(root.querySelector('.mod-pad-ends__arrow')).toHaveAttribute('aria-hidden', 'true')
   })
 
@@ -1624,8 +1624,8 @@ describe('Mod settings: Pad', () => {
     expect(title(root, 'Y Warmth title')).toHaveValue('WARMTH')
     expect(within(root).getByRole('textbox', { name: 'X low end' })).toHaveValue('BRIEF')
     expect(within(root).getByRole('textbox', { name: 'Y high end' })).toHaveValue('WARM')
-    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['62% of the way from cool to warm'])
-    expect(pills(prose(root, 'Depth prompt'))).toEqual(['38% of the way from brief to thorough'])
+    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['62% of the way from COOL to WARM'])
+    expect(pills(prose(root, 'Depth prompt'))).toEqual(['38% of the way from BRIEF to THOROUGH'])
   })
 
   it('shows only the percent and a hint while one end is empty', () => {
@@ -1639,7 +1639,7 @@ describe('Mod settings: Pad', () => {
     expect(high).toHaveAttribute('aria-describedby', hint.id)
     expect(high).toHaveAccessibleDescription('')
     typeInto(high, '')
-    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['62%'])
+    expect(pills(prose(root, 'Warmth prompt'))).toEqual(['38% of the way toward COOL'])
     expect(hint.hidden).toBe(false)
     expect(hint).toHaveTextContent('Fill both ends to name the scale.')
     expect(high).toHaveAccessibleDescription('Fill both ends to name the scale.')
@@ -1689,7 +1689,7 @@ describe('Mod settings: Switch and Select', () => {
     expect(jargonRow.dataset.muted).toBe('true')
     const jargon = prose(root, 'Allow jargon prompt')
     expect(jargon).toHaveAttribute('contenteditable', 'true')
-    expect(jargon).toHaveTextContent('Allow jargon.')
+    expect(jargon).toHaveTextContent('ALLOW JARGON.')
     expect(rowFor(root, 'switch-item-0').querySelector('.mod-row-state')).toHaveTextContent('On')
     expect(rowFor(root, 'switch-item-0').querySelector('.mod-row-state')).toHaveAttribute('data-tone', 'accent')
 
@@ -1697,7 +1697,7 @@ describe('Mod settings: Switch and Select', () => {
     jargon.blur()
     expect(commits[0]!.mod.state.items[2]!.frame).toBe('Jargon is fine.')
     expect(readModContext(commits[0]!.mod).sentences[2]).toEqual(expect.objectContaining({
-      text: 'allow jargon is off, says nothing.',
+      text: 'ALLOW JARGON is off.',
       mute: true,
     }))
     await flush()
@@ -1722,7 +1722,7 @@ describe('Mod settings: Switch and Select', () => {
     expect(picked[0]!.closest<HTMLElement>('.mod-script-row')!.dataset.modPartId).toBe('select-option-0')
     expect(rowFor(root, 'select-option-1').dataset.muted).toBe('true')
     const untouched = prose(root, 'Public prompt')
-    expect(untouched).toHaveTextContent('Audience: public.')
+    expect(untouched).toHaveTextContent('AUDIENCE: PUBLIC.')
     expect(untouched.dataset.mode).toBe('automatic')
     replaceText(prose(root, 'Client prompt'), 'Write for a client.')
     prose(root, 'Client prompt').blur()
@@ -1730,7 +1730,7 @@ describe('Mod settings: Switch and Select', () => {
     replaceText(untouched, 'Plain words')
     expect(untouched.dataset.mode).toBe('custom')
     replaceText(untouched, '')
-    expect(untouched).toHaveTextContent('Audience: public.')
+    expect(untouched).toHaveTextContent('AUDIENCE: PUBLIC.')
     expect(untouched.dataset.mode).toBe('automatic')
   })
 
@@ -1758,7 +1758,7 @@ describe('Mod settings: Switch and Select', () => {
   it('speaks an untouched pick by its label and keeps Picked with its option through moves', () => {
     const { root, current } = mountFor('select', (mod) => { mod.state.picked = 3 })
     expect(readModContext(current()).sentences).toEqual([
-      { text: 'Audience: public.', html: 'Audience: public.' },
+      { text: 'AUDIENCE: PUBLIC.', html: 'AUDIENCE: PUBLIC.' },
     ])
     const grip = (id: string) => rowFor(root, id).querySelector<HTMLButtonElement>('.mod-grip')!
     const pickedRow = () => root.querySelector('.mod-row-state:not([hidden])')!.closest<HTMLElement>('.mod-script-row')!.dataset.modPartId
@@ -1780,7 +1780,7 @@ describe('Mod settings: Order and Mixer', () => {
   it('ranks Order rows by permutation and lets a phrase outrank its title', () => {
     const { root, commits } = mountFor('order', (mod) => { mod.state.perm = [2, 0, 1] })
     const overall = prose(root, 'Overall prompt')
-    expect(overall).toHaveTextContent('Priorities: brevity, then clarity, then depth.')
+    expect(overall).toHaveTextContent('PRIORITIES: BREVITY, then CLARITY, then DEPTH.')
     expect(Array.from(root.querySelectorAll('.mod-row-rank')).map((rank) => rank.textContent))
       .toEqual(['#1', '#2', '#3'])
     expect(rowFor(root, 'order-item-2').querySelector('.mod-row-rank')).toHaveTextContent('#1')
@@ -1788,14 +1788,14 @@ describe('Mod settings: Order and Mixer', () => {
 
     const depth = title(root, 'Depth title')
     typeInto(depth, 'rigor')
-    expect(pills(overall)).toEqual(['brevity, then clarity, then rigor'])
+    expect(pills(overall)).toEqual(['BREVITY, then CLARITY, then rigor'])
     expect(prose(root, 'Rigor phrase')).toHaveTextContent('rigor')
     depth.blur()
-    expect(commits[0]!.mod.state.items[1]).toMatchObject({ label: 'RIGOR', frame: '' })
+    expect(commits[0]!.mod.state.items[1]).toMatchObject({ label: 'rigor', frame: '' })
 
     const phrase = prose(root, 'Rigor phrase')
     replaceText(phrase, 'deep rigor')
-    expect(pills(overall)).toEqual(['brevity, then clarity, then deep rigor'])
+    expect(pills(overall)).toEqual(['BREVITY, then CLARITY, then deep rigor'])
     phrase.blur()
     expect(last(commits).mod.state.items[1]!.frame).toBe('deep rigor')
     expect(JSON.stringify(last(commits).mod.state.perm)).toBe('[2,0,1]')
@@ -1814,7 +1814,7 @@ describe('Mod settings: Order and Mixer', () => {
     const user = userEvent.setup()
     const { root, commits } = mountFor('mixer')
     const overall = prose(root, 'Overall prompt')
-    expect(overall).toHaveTextContent('Mixer: blend 50% clarity, 32% depth and 18% brevity.')
+    expect(overall).toHaveTextContent('MIXER: 50% CLARITY, 32% DEPTH and 18% BREVITY.')
     expect(overall.dataset.mode).toBe('automatic')
     replaceText(overall, 'Mix it.')
     overall.blur()
@@ -1822,19 +1822,19 @@ describe('Mod settings: Order and Mixer', () => {
     expect(overall.dataset.mode).toBe('custom')
     await user.click(button(root, 'Reset overall prompt'))
     expect(last(commits).mod.state.frame).toBe('')
-    expect(readModContext(last(commits).mod).sentences[0]!.text).toBe('Mixer: blend 50% clarity, 32% depth and 18% brevity.')
+    expect(readModContext(last(commits).mod).sentences[0]!.text).toBe('MIXER: 50% CLARITY, 32% DEPTH and 18% BREVITY.')
     await flush()
-    expect(overall).toHaveTextContent('Mixer: blend 50% clarity, 32% depth and 18% brevity.')
+    expect(overall).toHaveTextContent('MIXER: 50% CLARITY, 32% DEPTH and 18% BREVITY.')
     expect(overall.dataset.mode).toBe('automatic')
   })
 
   it('omits a channel percent, warns in amber and updates the blend live', () => {
     const { root, commits } = mountFor('mixer')
     const depth = prose(root, 'Depth phrase')
-    expect(depth).toHaveTextContent('32% depth')
+    expect(depth).toHaveTextContent('32% DEPTH')
     replaceText(depth, 'deep cuts')
-    expect(pills(prose(root, 'Overall prompt'))).toEqual(['50% clarity, deep cuts and 18% brevity'])
-    expect(prose(root, 'Overall prompt')).toHaveTextContent('Mixer: blend 50% clarity, deep cuts and 18% brevity.')
+    expect(pills(prose(root, 'Overall prompt'))).toEqual(['50% CLARITY, deep cuts and 18% BREVITY'])
+    expect(prose(root, 'Overall prompt')).toHaveTextContent('MIXER: 50% CLARITY, deep cuts and 18% BREVITY.')
     const restore = restoreFor(depth)
     expect(restore.hidden).toBe(false)
     expect(restore.dataset.kind).toBe('optional')
@@ -1852,14 +1852,14 @@ describe('Mod settings: Order and Mixer', () => {
       mod.state.items[2]!.v = 33.3
     })
     const overall = prose(root, 'Overall prompt')
-    expect(pills(overall)).toEqual(['34% depth, 33% clarity and 33% brevity'])
+    expect(pills(overall)).toEqual(['34% DEPTH, 33% CLARITY and 33% BREVITY'])
     const grip = rowFor(root, 'mixer-item-2').querySelector<HTMLButtonElement>('.mod-grip')!
     grip.focus()
     fireEvent.keyDown(grip, { key: 'ArrowUp' })
     fireEvent.keyDown(rowFor(root, 'mixer-item-2').querySelector<HTMLButtonElement>('.mod-grip')!, { key: 'ArrowUp' })
     expect(current().state.items.map(({ id, v }) => `${id}=${v}`))
       .toEqual(['mixer-item-2=33.3', 'mixer-item-0=33.3', 'mixer-item-1=33.4'])
-    expect(pills(overall)).toEqual(['34% depth, 33% brevity and 33% clarity'])
+    expect(pills(overall)).toEqual(['34% DEPTH, 33% BREVITY and 33% CLARITY'])
     expect(Array.from(root.querySelectorAll('.mod-script-row')).map((row) => (row as HTMLElement).dataset.modPartId))
       .toEqual(['mixer-item-2', 'mixer-item-0', 'mixer-item-1'])
   })
@@ -1872,7 +1872,7 @@ describe('Mod settings: Radar and Matrix', () => {
     const readoutLine = root.querySelector<HTMLElement>('.mod-radar-readout')!
     expect(root.querySelectorAll('.mod-radar-readout')).toHaveLength(1)
     expect(root.querySelectorAll('.mod-script-row')).toHaveLength(5)
-    expect(readoutLine.textContent).toMatch(/^Tone of voice: warmth 70%, detail 50%/)
+    expect(readoutLine.textContent).toMatch(/^TONE OF VOICE: WARMTH 70 out of 100, DETAIL 50 out of 100/)
     expect(readoutLine).toHaveAttribute('title', readoutLine.textContent!)
 
     const pace = prose(root, 'Pace phrase')
@@ -1888,7 +1888,7 @@ describe('Mod settings: Radar and Matrix', () => {
     const restore = restoreFor(detail)
     expect(restore.dataset.kind).toBe('optional')
     expect(restore.hidden).toBe(false)
-    expect(readoutLine.textContent).toContain('warmth 70%, thorough, a brisk 40% pace')
+    expect(readoutLine.textContent).toContain('WARMTH 70 out of 100, thorough, a brisk 40% pace')
     detail.blur()
     await flush()
 
@@ -1936,7 +1936,7 @@ describe('Mod settings: Radar and Matrix', () => {
     typeInto(levels[2]!, 'heavily')
     levels[2]!.blur()
     expect(commits[0]!.label).toBe('Rename Matrix level')
-    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('Warmth: intro heavily, close lightly.')
+    expect(readModContext(commits[0]!.mod).sentences[0]!.text).toBe('WARMTH: INTRO heavily, BODY none, CLOSE lightly.')
     await flush()
 
     await user.click(button(root, 'More levels'))
@@ -1978,7 +1978,7 @@ describe('Mod settings: Radar and Matrix', () => {
     rowTitle.blur()
     const committed = commits[0]!.mod
     expect(readModContext(committed).sentences).toEqual([expect.objectContaining({
-      text: 'every cell is empty, says nothing.',
+      text: 'Every cell is empty, so this Mod is not sent.',
       mute: true,
     })])
     for (const part of [...committed.state.rows, ...committed.state.cols]) {
@@ -2189,7 +2189,7 @@ describe('Mod settings: draft engine', () => {
       ['treatment', 'Treat shares as soft targets.'],
     ]))
     expect(JSON.stringify(base)).toBe(before)
-    expect(readModContext(draft).sentences[0]!.text).toBe('Mix it as 50% plain words, 32% depth and 18% brevity.')
+    expect(readModContext(draft).sentences[0]!.text).toBe('Mix it as 50% plain words, 32% DEPTH and 18% BREVITY.')
     expect(draft.treatOverride).toBe('Treat shares as soft targets.')
   })
 
@@ -2197,8 +2197,8 @@ describe('Mod settings: draft engine', () => {
     const base = createSeedMod('slider', { createId: (role, ordinal) => `s-${role}-${ordinal}` })
     base.state.items[0]!.frame = 'Warmth: {value}.'
     const draft = buildDraftMod(base, new Map([['label:s-item-0', 'tone']])) as Mod<'slider'>
-    expect(draft.state.items[0]).toMatchObject({ label: 'TONE', frame: '' })
-    expect(readModContext(draft).sentences[0]!.text).toBe('Tone: 62%.')
+    expect(draft.state.items[0]).toMatchObject({ label: 'tone', frame: '' })
+    expect(readModContext(draft).sentences[0]!.text).toBe('tone: 62 out of 100.')
   })
 
   it('treats only layout changes as structural', () => {
@@ -2239,8 +2239,8 @@ describe('Mod settings: draft engine', () => {
     sync(changed)
     expect(Array.from(root.querySelectorAll('.mod-script-row'))).toEqual(rows)
     expect(proses(root)).toEqual(editors)
-    expect(pills(prose(root, 'Humor prompt'))).toEqual(['99%'])
-    expect(prose(root, 'Tempo prompt')).toHaveTextContent('Tempo: 70%.')
+    expect(pills(prose(root, 'Humor prompt'))).toEqual(['99 out of 100'])
+    expect(prose(root, 'Tempo prompt')).toHaveTextContent('TEMPO: 70 out of 100.')
   })
 
   it('stops board keys and pointer presses at its own controls', () => {

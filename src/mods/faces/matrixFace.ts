@@ -227,7 +227,7 @@ function mountMatrixFace(context: ModFaceMountContext<'matrix'>) {
           const next = cloneDetached(current)
           const nextColumn = next.state.cols.find(({ id }) => id === column.id)
           if (!nextColumn) return false
-          nextColumn.label = nextLabel.toUpperCase()
+          nextColumn.label = nextLabel
           return commitLocal(next, 'Rename matrix column')
         },
       }))
@@ -265,7 +265,7 @@ function mountMatrixFace(context: ModFaceMountContext<'matrix'>) {
           const next = cloneDetached(current)
           const nextRow = next.state.rows.find(({ id }) => id === row.id)
           if (!nextRow) return false
-          nextRow.label = nextLabel.toUpperCase()
+          nextRow.label = nextLabel
           return commitLocal(next, 'Rename matrix row')
         },
       }))

@@ -40,9 +40,9 @@ describe('Mod context popover', () => {
     const dialog = screen.getByRole('dialog', { name: 'Mod context' })
     const sentences = within(dialog).getAllByRole('listitem')
     expect(sentences.map((sentence) => sentence.textContent)).toEqual([
-      'Cite sources.',
-      'End with a summary.',
-      'allow jargon is off, says nothing.',
+      'CITE SOURCES.',
+      'END WITH A SUMMARY.',
+      'ALLOW JARGON is off.',
     ])
     expect(sentences.map((sentence) => sentence.classList.contains('is-muted'))).toEqual([
       false,
@@ -60,7 +60,7 @@ describe('Mod context popover', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Mod context' })
     const values = Array.from(dialog.querySelectorAll('li b')).map((value) => value.textContent)
-    expect(values).toEqual(['62%', '35%'])
+    expect(values).toEqual(['62 out of 100', '35 out of 100'])
     expect(within(dialog).getByText('AI context')).toBeInTheDocument()
     expect(within(dialog).queryByText('Sends to AI')).toBeNull()
   })
@@ -76,16 +76,16 @@ describe('Mod context popover', () => {
     const dialog = screen.getByRole('dialog', { name: 'Mod context' })
     const note = within(dialog).getByRole('region', { name: 'AI guide' })
     expect(note).toHaveTextContent(
-      'Each value is a proportion out of 4. Read it as a share, not an exact count.',
+      'A level, not an exact amount.',
     )
     expect(within(dialog).queryByRole('textbox')).toBeNull()
     expect(within(note).queryByText('Custom')).toBeNull()
 
     const changed = structuredClone(mod)
-    changed.state.steps = 7
+    changed.state.mode = 'number'
     view.rerender(<ModContextPopover mod={changed} open onOpenChange={vi.fn()} trigger={trigger} />)
     expect(note).toHaveTextContent(
-      'Each value is a proportion out of 7. Read it as a share, not an exact count.',
+      'Exact amounts.',
     )
     expect(note.textContent).toContain(readModContext(changed).treatment)
   })
@@ -96,7 +96,7 @@ describe('Mod context popover', () => {
     })
     mod.state.mode = 'ratio'
     mod.state.steps = 4
-    mod.treatOverride = 'Each value is a proportion out of 4. Read it as a share, not an exact count.'
+    mod.treatOverride = 'A level, not an exact amount.'
     const view = render(<ModContextPopover mod={mod} open onOpenChange={vi.fn()} trigger={trigger} />)
     const note = () => screen.getByRole('region', { name: 'AI guide' })
     expect(within(note()).queryByText('Custom')).toBeNull()

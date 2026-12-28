@@ -32,7 +32,7 @@ export type LiveEditor = Readonly<{
 export const liveEditorWords = {
   pressAgain: 'Press again to remove value',
   restoreTip: 'Restore value',
-  appendHint: 'Value is still added at the end.',
+  appendHint: 'Name and value are added at the start.',
   omittedHint: 'Value is omitted.',
 } as const
 

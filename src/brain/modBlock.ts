@@ -1,21 +1,16 @@
-import type { ModContext } from '../mods/prompt'
-
-export const MODS_PREAMBLE =
-  'Mods are hand-set controls the user tuned for this request. Each one\n' +
-  'states how to read its values, then speaks them. Follow them exactly.'
+import { sentSentences, type ModContext } from '../mods/prompt'
 
 export function renderModBlockEntry(context: ModContext): string {
+  const sentences = sentSentences(context)
+  if (!sentences.length) return ''
   return [
-    `### ${context.title}`,
+    `### ${context.title.trim() || 'Mod'}${context.scope ? ` (only for how you use ${context.scope})` : ''}`,
     `How to read it: ${context.treatment}`,
-    ...context.sentences.map(({ text }) => `- ${text}`),
+    ...sentences.map(({ text }) => `- ${text}`),
   ].join('\n')
 }
 
 export function renderModsBlock(contexts: readonly ModContext[]): string | undefined {
-  if (contexts.length === 0) return undefined
-  return [
-    `## MODS\n${MODS_PREAMBLE}`,
-    ...contexts.map(renderModBlockEntry),
-  ].join('\n\n')
+  const entries = contexts.map(renderModBlockEntry).filter(Boolean)
+  return entries.length ? ['## MODS', ...entries].join('\n\n') : undefined
 }

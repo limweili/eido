@@ -155,10 +155,10 @@ describe('the reference matrix face', () => {
     expect(cell).toHaveAccessibleName('WARMTH on INTRO: strongly')
   })
 
-  it('announces only named matrix pairs and preserves the visible-silence sentence when empty', () => {
+  it('announces every matrix level and preserves the visible-silence sentence when empty', () => {
     const populated = mountMatrix()
     expect(populated.root.querySelector('.mx-summary')).toHaveTextContent(
-      'Warmth: intro strongly, close lightly. Detail: body lightly.',
+      'WARMTH: INTRO strongly, BODY none, CLOSE lightly. DETAIL: INTRO none, BODY lightly, CLOSE none.',
     )
     populated.host.dispose()
 
@@ -168,7 +168,7 @@ describe('the reference matrix face', () => {
       },
     })
     expect(empty.root.querySelector('.mx-summary')).toHaveTextContent(
-      'every cell is empty, says nothing.',
+      'Every cell is empty, so this Mod is not sent.',
     )
     for (const cell of empty.root.querySelectorAll('.mx-cell')) {
       expect(cell).toHaveAttribute('aria-valuetext', 'none')

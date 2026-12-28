@@ -219,7 +219,7 @@ describe('the reference pad face', () => {
     expect(mounted.root.querySelector('.i-pad-end--xhi')).toHaveTextContent('ELECTRIC')
     expect(x).toHaveAttribute('aria-valuetext', '63% of the way from still to electric')
     expect(readModContext(renamed).sentences[0].text).toBe(
-      'Warmth: 63% of the way from still to electric.',
+      'WARMTH: 63% of the way from STILL to ELECTRIC.',
     )
   })
 

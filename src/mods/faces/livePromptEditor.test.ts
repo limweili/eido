@@ -977,7 +977,7 @@ describe('live prompt editor: pill drag and restore', () => {
     expect(restore.querySelector('.mod-restore-value')!.textContent).toBe('62%')
     expect(restore.querySelector('[aria-hidden="true"]')!.textContent).toBe('+')
     const appendHint = document.getElementById(restore.getAttribute('aria-describedby')!)!
-    expect(appendHint.textContent).toBe('Value is still added at the end.')
+    expect(appendHint.textContent).toBe('Name and value are added at the start.')
     expect(append.prose.parentElement!.dataset.restore).toBe('append')
 
     append.editor.update(warmth({ frame: 'Keep it warm', value: '70%' }), 'paint')

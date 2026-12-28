@@ -265,9 +265,9 @@ describe('the reference order face', () => {
     expect(boardKey).not.toHaveBeenCalled()
     expect(mounted.commits).toHaveLength(1)
     expect(mounted.commits[0].label).toBe('Rename priority')
-    expect(mounted.commits[0].mod.state.items[0].label).toBe('FOCUS')
-    expect(name.textContent).toBe('FOCUS')
-    expect(mounted.root.querySelector('[aria-label="Remove FOCUS"]')).toBeInTheDocument()
+    expect(mounted.commits[0].mod.state.items[0].label).toBe('focus')
+    expect(name.textContent).toBe('focus')
+    expect(mounted.root.querySelector('[aria-label="Remove focus"]')).toBeInTheDocument()
   })
 
   it('removes priorities inside the face while repairing the permutation', () => {

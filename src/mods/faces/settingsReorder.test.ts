@@ -194,12 +194,12 @@ describe('moveModPart', () => {
     const mod = seed('order', (current) => { current.state.perm = [2, 0, 1] })
     const items = JSON.stringify(mod.state.items)
     const before = readModContext(mod).sentences[0]!.text
-    expect(before).toBe('Priorities: brevity, then clarity, then depth.')
+    expect(before).toBe('PRIORITIES: BREVITY, then CLARITY, then DEPTH.')
     const first = visualIds(mod, 'parts')[0]!
     expect(moveModPart(mod, 'parts', first, 2)).toBe(true)
     expect(mod.state.perm).toEqual([0, 1, 2])
     expect(JSON.stringify(mod.state.items)).toBe(items)
-    expect(readModContext(mod).sentences[0]!.text).toBe('Priorities: clarity, then depth, then brevity.')
+    expect(readModContext(mod).sentences[0]!.text).toBe('PRIORITIES: CLARITY, then DEPTH, then BREVITY.')
   })
 
   it('keeps the picked option by ID when it moves and when a sibling crosses it', () => {
@@ -988,7 +988,7 @@ describe('reordering inside Mod settings', () => {
     arrow(sheet.gripFor(x.id), 'ArrowDown')
     expect(sheet.commits.map((commit) => commit.label)).toEqual(['Rename Pad end', 'Swap Pad axes'])
     const swapped = sheet.current() as Mod<'pad'>
-    expect(swapped.state.axes.y).toMatchObject({ id: x.id, lo: 'CHILLY' })
+    expect(swapped.state.axes.y).toMatchObject({ id: x.id, lo: 'chilly' })
     expect(swapped.state.axes.x).toMatchObject({ id: y.id, lo: y.lo })
   })
 
@@ -1024,8 +1024,8 @@ describe('reordering inside Mod settings', () => {
     const grip = sheet.gripFor('slider-item-0')
     grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     expect(sheet.commits.map((commit) => commit.label)).toEqual(['Rename Mod part', 'Reorder Mod parts'])
-    expect(sheet.commits[0]!.mod.state.items[0]!.label).toBe('TONE')
-    expect(sheet.commits[1]!.mod.state.items.map(({ label }) => label)).toEqual(['FORMALITY', 'TONE'])
+    expect(sheet.commits[0]!.mod.state.items[0]!.label).toBe('tone')
+    expect(sheet.commits[1]!.mod.state.items.map(({ label }) => label)).toEqual(['FORMALITY', 'tone'])
   })
 
   describe('pointer drags', () => {

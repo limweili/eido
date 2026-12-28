@@ -56,8 +56,8 @@ describe('the strict ergonomic Mod adapter', () => {
         ],
       },
       context: {
-        treatment: 'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-        valueSentences: ['Use balanced detail.'],
+        treatment: 'How much of each to use, from none to the most that fits.',
+        valueSentences: ['Use balanced (step 2 of 3, from light to deep) detail.'],
       },
     })
   })
@@ -76,7 +76,7 @@ describe('the strict ergonomic Mod adapter', () => {
         stops: [],
         items: [{ id: 'item-0', label: 'DETAIL', v: 25, frame: '' }],
       },
-      valueSentences: ['Detail: 25%.'],
+      valueSentences: ['DETAIL: 25 out of 100.'],
     },
     {
       kind: 'count',
@@ -102,7 +102,7 @@ describe('the strict ergonomic Mod adapter', () => {
       expectedState: {
         items: [{ id: 'item-0', label: 'CITATIONS', on: false, frame: 'Cite every claim.' }],
       },
-      valueSentences: ['citations is off, says nothing.'],
+      valueSentences: ['CITATIONS is off.'],
     },
     {
       kind: 'pad',
@@ -131,8 +131,8 @@ describe('the strict ergonomic Mod adapter', () => {
         v: { x: 25, y: 75 },
       },
       valueSentences: [
-        'Novelty: 25% of the way from familiar to surprising.',
-        'Keep rigor 75% of the way from loose to strict.',
+        'NOVELTY: 25% of the way from FAMILIAR to SURPRISING.',
+        'Keep rigor 75% of the way from LOOSE to STRICT.',
       ],
     },
     {
@@ -152,7 +152,7 @@ describe('the strict ergonomic Mod adapter', () => {
           { id: 'option-1', label: 'EXPERT', frame: '' },
         ],
       },
-      valueSentences: ['Kinds: expert.'],
+      valueSentences: ['KINDS: EXPERT.'],
     },
     {
       kind: 'order',
@@ -173,7 +173,7 @@ describe('the strict ergonomic Mod adapter', () => {
         perm: [1, 0],
         frame: 'Rank {value}.',
       },
-      valueSentences: ['Rank speed, then source quality.'],
+      valueSentences: ['Rank SPEED, then source quality.'],
     },
     {
       kind: 'filter',
@@ -211,7 +211,7 @@ describe('the strict ergonomic Mod adapter', () => {
           { id: 'item-1', label: 'INTUITION', v: 40, frame: '' },
         ],
       },
-      valueSentences: ['Mix 60% evidence and 40% intuition.'],
+      valueSentences: ['Mix 60% EVIDENCE and 40% INTUITION.'],
     },
     {
       kind: 'radar',
@@ -240,7 +240,7 @@ describe('the strict ergonomic Mod adapter', () => {
           { id: 'axis-2', label: 'SPEED', v: 20, frame: null },
         ],
       },
-      valueSentences: ['Kinds: clarity 70%, rigor 50%, speed 20%.'],
+      valueSentences: ['KINDS: CLARITY 70 out of 100, RIGOR 50 out of 100, SPEED 20 out of 100.'],
     },
     {
       kind: 'matrix',
@@ -262,7 +262,7 @@ describe('the strict ergonomic Mod adapter', () => {
         ],
         cells: [[1, 0]],
       },
-      valueSentences: ['Warmth: intro high.'],
+      valueSentences: ['WARMTH: INTRO high, BODY none.'],
     },
   ] as const)(
     'creates, validates, and projects a $kind Mod',
