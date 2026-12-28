@@ -21,14 +21,14 @@ export function firstMatch(source: ArrayLike<string>, wanted: ArrayLike<string>)
   return -1
 }
 
-const unshown = /(?<=\n)(?:[ \t:|-]+(?=\n|$)|[ \t]*(?:```.*|(?:(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+)+(?:\[[ xX]\][ \t]+)?))|\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|[\\*_~`=[\]]/g
+const unshown = /(?<=\n)(?:[ \t:|-]+(?=\n|$)|[ \t]*(?:```.*|(?:(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+)+(?:\[[ xX]\][ \t]+)?))|\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|==|[\\*_~`[\]]/g
 
 function shownCharacters(text: string) {
   const characters: string[] = []
   const starts: number[] = []
   const shown = text.replace(unshown, mark => '\0'.repeat(mark.length))
-  for (const { 0: found, index } of shown.matchAll(/[\s|]+|[^\0]/gu)) {
-    const character = /^[\s|]/.test(found) ? ' ' : found
+  for (const { 0: found, index } of shown.matchAll(/[^\0]/gu)) {
+    const character = /[\s|]/.test(found) ? ' ' : found
     if (character === ' ' && (!characters.length || characters[characters.length - 1] === ' ')) continue
     characters.push(character)
     starts.push(index)
@@ -37,14 +37,29 @@ function shownCharacters(text: string) {
 }
 
 function shownRange(text: string, selected: string): readonly [number, number] | undefined {
+  if (selected.includes('](')) return
   const wanted = shownCharacters(selected).characters
-  if (wanted[wanted.length - 1] === ' ') wanted.pop()
   if (!wanted.length) return
   const source = shownCharacters(text)
   const first = firstMatch(source.characters, wanted)
   if (first < 0) return
   const last = first + wanted.length - 1
-  return [source.starts[first], source.starts[last] + source.characters[last].length]
+  const before = selected.slice(0, selected.indexOf(wanted[0]))
+  const ending = wanted[wanted.length - 1]
+  const after = selected.slice(selected.lastIndexOf(ending) + ending.length)
+  const start = source.starts[first]
+  const end = source.starts[last] + ending.length
+  const range = [
+    text.endsWith(before, start) ? start - before.length : start,
+    text.startsWith(after, end) ? end + after.length : end,
+  ] as const
+  const quoted = text.slice(...range)
+  let at = 0
+  for (const character of selected.replace(/\s/g, '')) {
+    at = quoted.indexOf(character, at) + 1
+    if (!at) return
+  }
+  return range
 }
 
 export function replySelection(message: RoomMessage, selected: string): RoomReply | undefined {
@@ -70,21 +85,24 @@ export function plainWords(text: string) {
     .replace(/\*\*|__|~~|`|^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+|(^\s+)/gm, '$1')
 }
 
-export function replyExcerpt(parent: RoomMessage, link?: RoomReply) {
+function excerptRange(parent: RoomMessage, link?: RoomReply) {
   const range = link?.range
-  if (Array.isArray(range) && range.length === 2) {
-    const [start, end] = range
-    if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end && end <= parent.text.length) {
-      return parent.text.slice(start, end)
-    }
-  }
+  if (!Array.isArray(range) || range.length !== 2) return
+  const [start, end] = range
+  if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end && end <= parent.text.length) return range
+}
+
+export function replyExcerpt(parent: RoomMessage, link?: RoomReply) {
+  const range = excerptRange(parent, link)
+  if (range) return parent.text.slice(range[0], range[1])
   const text = plainWords(parent.text).trim().replace(/\s+/g, ' ')
   return text.length > 120 ? text.slice(0, 119) + '…' : text
 }
 
 export function shownExcerpt(parent: RoomMessage, link: RoomReply) {
   const excerpt = replyExcerpt(parent, link)
-  const cutLink = link.range && /^[^[\]\n]*\]\(/.test(parent.text.slice(link.range[1]))
+  const range = excerptRange(parent, link)
+  const cutLink = range && /^[^[\]\n]*\]\(/.test(parent.text.slice(range[1]))
   return plainWords(excerpt
     .replace(/^([^[\]\n]*)\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)/, '$1')
     .replace(cutLink ? /\[(?=[^[\]\n]*$)/ : '', ''))
