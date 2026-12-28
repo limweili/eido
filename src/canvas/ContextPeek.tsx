@@ -765,14 +765,21 @@ function buildOverview(input: ProjectionInput): ContextOverview {
   for (const root of roots) {
     if (!nodeByCard.has(root.entry.cardId)) nodeByCard.set(root.entry.cardId, root)
   }
+  const strongNodeByCard = new Map<string, TreeParent>()
+  for (const root of roots) {
+    if (root.item.strength === 'strong' && !strongNodeByCard.has(root.entry.cardId)) strongNodeByCard.set(root.entry.cardId, root)
+  }
   const orphans: ChildDraft[] = []
+  const strongOrphans: ChildDraft[] = []
   for (const { entry, index } of deeper) {
+    const strong = entry.strength === 'strong'
     const wire = entry.connectionId ? wires.get(entry.connectionId) : undefined
     const parentId = wire && wire.from.cardId === entry.cardId ? wire.to.cardId : undefined
-    const parent = parentId ? nodeByCard.get(parentId) : undefined
+    const parent = parentId ? (strong ? strongNodeByCard : nodeByCard).get(parentId) : undefined
     const childDraft: ChildDraft = { entry, index, children: [] }
+    if (strong) strongNodeByCard.set(entry.cardId, childDraft)
     if (!parent) {
-      orphans.push(childDraft)
+      (strong ? strongOrphans : orphans).push(childDraft)
       if (!nodeByCard.has(entry.cardId)) nodeByCard.set(entry.cardId, childDraft)
       continue
     }
@@ -799,9 +806,10 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     ? roots.filter((root) => !assignedNoteIds.has(root.entry.cardId))
     : roots
 
-  const strongPositiveItems: ContextItem[] = sharedRoots
-    .filter((root) => root.item.strength === 'strong')
-    .map(finalizeRoot)
+  const strongPositiveItems: ContextItem[] = [
+    ...sharedRoots.filter((root) => root.item.strength === 'strong').map(finalizeRoot),
+    ...childrenFromDrafts(strongOrphans, usedKeys, wires, compiledOnlyIds, editableGroupModeIds),
+  ]
   const lightPositiveItems: ContextItem[] = [
     ...sharedRoots.filter((root) => root.item.strength !== 'strong').map(finalizeRoot),
     ...childrenFromDrafts(orphans, usedKeys, wires, compiledOnlyIds, editableGroupModeIds),

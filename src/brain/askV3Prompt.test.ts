@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { membersOf } from '../graph/graphHelpers'
+import { createSeedMod } from '../mods/seeds'
 import type { Card, CardAsset, Connection, Output, SavedBoard } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import type { DebateParticipant, InlineDebateMessage } from './askMode'
@@ -355,6 +356,16 @@ describe('Debate private-Note isolation', () => {
     expect(shared(board).text).toContain('A-UP-MARK')
     expect(debatePrivateCardIds(board, PARTICIPANTS, 'ask').has('a')).toBe(true)
     expect(shared(board).text).not.toContain('A-SEAT-MARK')
+  })
+
+  it('sends a Mod on one AI\'s own Card to that AI, beside the Mods everyone gets', () => {
+    const tone = (id: string): Card => ({ ...note(id, id, ''), blocks: [], kind: 'mod', modV2: { ...createSeedMod('switch'), title: id } })
+    const board = withBoard((current) => ({
+      cards: [...current.cards, tone('A-MOD'), tone('ROOM-MOD')],
+      connections: [...current.connections, feed('w-a-mod', 'A-MOD', 'a', { role: 'modifies' }), feed('w-room-mod', 'ROOM-MOD', 'ask', { role: 'modifies' })],
+    }))
+    const heard = PARTICIPANTS.map((participant) => speakerRequest(board, participant).instruction.match(/^### .*$/gm))
+    expect(heard).toEqual([['### ROOM-MOD', '### A-MOD'], ['### ROOM-MOD'], ['### ROOM-MOD']])
   })
 
   it('scenario 4: a seat Note that feeds another seat never reaches that seat', () => {

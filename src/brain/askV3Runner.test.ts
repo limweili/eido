@@ -1583,6 +1583,19 @@ describe('unified room', () => {
     for (const reply of replies()) expect(reply.instruction).not.toContain('CREW-MEMBER')
   })
 
+  it('never pays to shorten a Card that belongs to another AI', async () => {
+    seedCompactedGroup('answer')
+    useGraph.setState((state) => ({ connections: [...state.connections, feed('w-safari', 'crew-b', 'ask')] }))
+    useGraph.getState().setConnectionAsAi('w-crew', 'crew/model')
+    useGraph.getState().setConnectionAsAi('w-safari', 'safari/model')
+    await runRound('ask')
+    expect(replies().map((reply) => reply.model)).toEqual(expect.arrayContaining(['crew/model', 'safari/model']))
+    for (const call of calls) {
+      expect(call.instruction.includes('CREW-MEMBER-B'), `${call.kind} for ${call.model}`).toBe(call.model === 'safari/model')
+    }
+    expect(replies().find((reply) => reply.model === 'crew/model')?.instruction).toContain('CREW-MEMBER-A')
+  })
+
   it('runs the chosen face alone and drains two complete rounds in connection order', async () => {
     useGraph.setState({
       cards: [askCard('answer'), card('seat', 'note', 'Private brief'), card('parent', 'note', 'Exclusive ancestor')],

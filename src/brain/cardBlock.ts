@@ -1,14 +1,11 @@
 import type { CompiledInstruction, ContextEntry } from './compiler'
-import { quotedNames } from './modScope'
+import { attributeText, quotedNames } from './modScope'
 
 export type CardStrength = 'light' | 'strong' | 'avoid'
 
 export type CardSections = Pick<CompiledInstruction['sections'], 'buildOn' | 'influences' | 'alreadyExplored' | 'leftOut' | 'omitted'>
 
 export const CARDS_HEADING = '## CARDS'
-
-const attributeText = (value: string) => value.replace(/\s+/g, ' ').trim()
-  .replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 const cardBody = (value: string) => value.trim().replace(/<(?=\s*\/?\s*card\b)/gi, '&lt;')
 
@@ -36,7 +33,7 @@ export function renderCardsBlock(sections: CardSections, heading = CARDS_HEADING
     ...sections.buildOn.map((entry) => renderCard(entry, 'strong')),
     ...sections.alreadyExplored.map((entry) => renderCard(entry, 'avoid')),
     sections.leftOut ?? '',
-    sections.omitted?.length ? `(Left out to save space: ${cardBody(quotedNames(sections.omitted))}.)` : '',
+    sections.omitted?.length ? `(Left out to save space: ${quotedNames(sections.omitted)}.)` : '',
   ].filter(Boolean)
   return cards.length ? `${heading}\n${cards.join('\n\n')}` : ''
 }

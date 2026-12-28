@@ -1,9 +1,10 @@
 import type { Card, SavedBoard } from '../graph/types'
 
-const flat = (label: string) => label.replace(/\s+/g, ' ').trim()
+export const attributeText = (value: string) => value.replace(/\s+/g, ' ').trim()
+  .replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function quotedNames(labels: readonly string[]): string {
-  const names = [...new Set(labels.map(flat).filter(Boolean))].map((label) => `"${label}"`)
+  const names = [...new Set(labels.map(attributeText).filter(Boolean))].map((label) => `"${label}"`)
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 

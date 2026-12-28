@@ -907,6 +907,30 @@ describe('graph grouping', () => {
     expect(rawText()!.match(/<card title="Child" strength="strong">\nChild text\./g)).toHaveLength(1)
   })
 
+  it('lists a Card under Strong when it is sent as Strong, even if a Light Card leads to it first', async () => {
+    const user = userEvent.setup()
+    seed(
+      [ask({ mode: 'answer' }, 'Task'), note('mood', 'Mood', 'Mood text.'), note('facts', 'Facts', 'Facts text.'),
+        note('proof', 'Proof', 'Proof text.'), note('source', 'Source', 'Source text.'), note('aside', 'Aside', 'Aside text.')],
+      [
+        feed('w-mood', 'mood', 'ask', { strength: 'weak', meta: { contextOrder: 0 } }),
+        feed('w-facts', 'facts', 'ask', { meta: { contextOrder: 1 } }),
+        feed('w-proof-mood', 'proof', 'mood'), feed('w-proof-facts', 'proof', 'facts'),
+        feed('w-source', 'source', 'proof'), feed('w-aside', 'aside', 'mood'),
+      ],
+    )
+    openAsk()
+    expect(rootKeys(section(words.strong))).toEqual(['wire:w-facts', 'indirect:w-proof-mood'])
+    expect(childKeys('indirect:w-proof-mood')).toEqual(['indirect:w-source'])
+    expect(rootKeys(section(words.weak))).toEqual(['wire:w-mood'])
+    expect(childKeys('wire:w-mood')).toEqual(['indirect:w-aside'])
+    expect(sectionCount(words.strong)).toBe('3')
+    expect(sectionCount(words.weak)).toBe('2')
+    await showPrompt(user)
+    for (const title of ['Facts', 'Proof', 'Source']) expect(rawText()).toContain(`<card title="${title}" strength="strong">`)
+    for (const title of ['Mood', 'Aside']) expect(rawText()).toContain(`<card title="${title}" strength="light">`)
+  })
+
   it('renders a Group child with its chip, never walks through a Group parent, and keeps an orphan read-only', () => {
     seed(
       [
