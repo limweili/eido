@@ -17,6 +17,7 @@ import {
   type Dirent,
 } from 'node:fs'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { Data, Effect } from 'effect'
 import type { ProfileLogicalDocument } from '../src/persistence/profileLogicalProjection'
 import {
@@ -1317,12 +1318,14 @@ SELECT candidate_id, kept_at FROM profile_recovery_kept_copies
   function removeCopyThatAddsNothing(directory: string, verifiedCopy: string): void {
     try {
       requireDirectory(directory)
-      const addsNothing = readdirSync(directory).every((name) => {
-        requireSingleLinkRegularFile(path.join(directory, name))
-        return name === `${path.basename(profileDatabasePath)}-shm`
-          || addsNothingToFile(path.join(directory, name), path.join(verifiedCopy, name))
-      })
-      if (addsNothing) rmSync(directory, { recursive: true })
+      const files = describeCopyFiles(directory)
+      const addsNothing = files.every(({ name, size }) => (
+        name === `${path.basename(profileDatabasePath)}-shm`
+          || addsNothingToFile(path.join(directory, name), size, path.join(verifiedCopy, name))
+      ))
+      if (addsNothing && isDeepStrictEqual(describeCopyFiles(directory), files)) {
+        rmSync(directory, { recursive: true })
+      }
     } catch {
     }
   }
@@ -1735,17 +1738,26 @@ function requireSingleLinkRegularFile(location: string) {
   return metadata
 }
 
-function addsNothingToFile(location: string, verifiedLocation: string): boolean {
+function describeCopyFiles(directory: string) {
+  return readdirSync(directory).map((name) => {
+    const { dev, ino, size, mtimeNs, ctimeNs } = requireSingleLinkRegularFile(path.join(directory, name))
+    return { name, dev, ino, size, mtimeNs, ctimeNs }
+  })
+}
+
+function addsNothingToFile(location: string, size: bigint, verifiedLocation: string): boolean {
   const file = openSync(location, constants.O_RDONLY)
   try {
     const verifiedFile = openSync(verifiedLocation, constants.O_RDONLY)
     try {
       const block = Buffer.allocUnsafe(COMPARED_BLOCK_BYTES)
       const verified = Buffer.allocUnsafe(COMPARED_BLOCK_BYTES)
+      let compared = 0
       for (let position = 0; ; position += COMPARED_BLOCK_BYTES) {
         reportProfileProgress()
         const count = readUntilFull(file, block, COMPARED_BLOCK_BYTES, position)
-        if (count === 0) return true
+        if (count === 0) return BigInt(compared) === size
+        compared += count
         const verifiedCount = readUntilFull(verifiedFile, verified, count, position)
         const written = block.subarray(0, count)
         if (!written.equals(verified.subarray(0, verifiedCount))
