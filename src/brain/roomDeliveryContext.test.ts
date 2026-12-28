@@ -885,6 +885,16 @@ describe('Native room privacy', () => {
       expect(headings(third)).toEqual([])
     })
 
+    it('gives the answer of an Ask AI Card to each AI that reads its Group, even when its Result Card also feeds one of them', () => {
+      const scenario: SavedBoard = {
+        ...packBoard([card('asked', '', { kind: 'askAi', groupId: 'pack' }), card('reply', '', { kind: 'result', groupId: 'pack', title: 'REPLY TITLE' })],
+          [feed('asked', 'reply'), feed('reply', 'right'), { ...feed('pack', 'right'), id: 'w-pack-right' }]),
+        outputs: [{ id: 'out', resultCardId: 'reply', chosenVersionId: 'v', versions: [{ id: 'v', number: 1, text: 'Earlier answer', fromRunId: 'run', createdAt }] }],
+      }
+      for (const speaker of [left, right]) expect(sent(scenario, speaker)).toContain('Earlier answer')
+      expect(sent(scenario, third)).not.toMatch(/Earlier answer|REPLY TITLE/)
+    })
+
     it('stays with its owner alone when the other AI reads the whole Group too', () => {
       const scenario = packBoard([], [feed('proof', 'right'), { ...feed('pack', 'right'), id: 'w-pack-right' }])
       expect(sent(scenario, left)).toContain('Pack fact')
