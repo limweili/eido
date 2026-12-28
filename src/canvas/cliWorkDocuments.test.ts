@@ -64,8 +64,8 @@ describe('local work previews', () => {
   it('drops shapes that copy each other or copy too much', () => {
     const uses = (content: string) => [...new DOMParser().parseFromString(cliPreviewHtml(content), 'text/html').querySelectorAll('use')]
       .map(use => use.attributes.length)
-    expect(uses('<svg><g id="a"><path/></g><g id="b"><use href="#a"/><use href="#a"/></g><use href="#b"/><use id="c" href="#a"/><use xlink:href="#c"/><use href="#%61"/><use href="#gone"/></svg>'))
-      .toEqual([1, 1, 0, 2, 0, 0, 0])
+    expect(uses('<svg><g id="a"><path/></g><g id="b"><use href="#a"/><use href="#a"/></g><use href="#b"/><use id="c" href="#a"/><use xlink:href="#c"/><path id="%61"/><use href="#%61"/><path id="a&#9;5"/><use href="#a&#9;5"/><path id="a&#1;5"/><use href="#a&#1;5"/><use href="#gone"/></svg>'))
+      .toEqual([1, 1, 0, 2, 0, 0, 0, 0, 0])
     const kept = uses(`<svg><g id="a">${'<path/>'.repeat(999)}</g>${'<use href="#a"/>'.repeat(30)}</svg>`)
     expect(kept.filter(Boolean)).toHaveLength(20)
     expect(cliPreviewHtml('<svg><filter><feImage href="#a"/></filter></svg>')).not.toContain('href')

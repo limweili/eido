@@ -2,11 +2,11 @@ import { BrowserWindow } from 'electron'
 import {
   createReportPageAssets, isReportPageRequests, reportPageAddress, type ReportPageAnswers, type ReportPageSource,
 } from './reportPageAssets'
+import { NO_NAME_LOOKUPS_ARGUMENT } from './shellPolicy'
 import { MAX_RENDERED_PAGE } from './workspaceBridgeContract'
 
 const DEADLINE_MS = 6_000
 export const MAX_PAGE_MARKUP = 4 * 1024 * 1024
-const NO_NAME_LOOKUPS = '--blink-settings=dnsPrefetchingEnabled=false'
 const POLICY = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' report:; style-src 'unsafe-inline' report:; img-src data: blob: report:; font-src data:; base-uri 'none'; form-action 'none'"
 
 const READ_PAGE = `new Promise(done => {
@@ -170,7 +170,7 @@ export function createReportPageRenderer({
         webPreferences: {
           sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false,
           disableDialogs: true, spellcheck: false, offscreen: true, backgroundThrottling: false,
-          partition: 'report-page', additionalArguments: [NO_NAME_LOOKUPS],
+          partition: 'report-page', additionalArguments: [NO_NAME_LOOKUPS_ARGUMENT],
         },
       })
       const { webContents } = window

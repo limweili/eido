@@ -117,7 +117,7 @@ import { createProfileAgentRunLiveService } from './profileAgentRunLiveService'
 import { createInstalledProfileSaveIdentity } from './profileSaveIdentity'
 import { createEidoProtocolHandler, EIDO_CONNECT_SRC, isEidoProviderRequest } from './protocol'
 import { createWindowSecurityPolicy, isTrustedAppUrl } from './security'
-import { createSecureWebPreferences, EIDO_APP_URL, registerEidoScheme } from './shellPolicy'
+import { createSecureWebPreferences, EIDO_APP_URL, forbidPageNameLookups, registerEidoScheme } from './shellPolicy'
 import {
   createInstalledLinkPreviewMainSession,
   type InstalledLinkPreviewMainSession,
@@ -216,6 +216,7 @@ function resolveInstalledProfile(argv: readonly string[]): ProfileInstallation {
 
 function configurePrimaryBeforeReady(): void {
   registerEidoScheme((schemes) => protocol.registerSchemesAsPrivileged(schemes))
+  forbidPageNameLookups((name, value) => app.commandLine.appendSwitch(name, value))
 }
 
 function prepareInstalledProfileRoot(installation: ProfileInstallation): void {

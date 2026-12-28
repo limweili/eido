@@ -102,7 +102,7 @@ function limitCopiedShapes(document: Document): void {
   let left = MAX_COPIED_SHAPES
   for (const use of document.querySelectorAll('use')) {
     const reference = use.getAttribute('href') ?? use.getAttribute('xlink:href')
-    const target = left > 0 && reference && !reference.includes('%') ? document.getElementById(reference.slice(1)) : null
+    const target = left > 0 && reference && /^#[^%\s\u0000-\u001f\u007f]+$/.test(reference) ? document.getElementById(reference.slice(1)) : null
     if (target) left -= target.getElementsByTagName('*').length + 1
     if (target && left >= 0 && target.localName !== 'use' && !target.querySelector('use')) continue
     use.removeAttribute('href')

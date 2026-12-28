@@ -1,4 +1,10 @@
 export const EIDO_APP_URL = 'eido://app/'
+const NO_NAME_LOOKUPS = ['blink-settings', 'dnsPrefetchingEnabled=false'] as const
+export const NO_NAME_LOOKUPS_ARGUMENT = `--${NO_NAME_LOOKUPS.join('=')}`
+
+export function forbidPageNameLookups(appendSwitch: (name: string, value: string) => void): void {
+  appendSwitch(...NO_NAME_LOOKUPS)
+}
 
 interface SchemeRegistration {
   readonly scheme: 'eido'
