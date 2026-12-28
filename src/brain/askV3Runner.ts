@@ -209,10 +209,8 @@ function livePromptBoard(): SavedBoard {
 }
 
 class InlineContextError extends Error {
-  readonly origin: unknown
-  constructor(message: string, origin?: unknown) {
+  constructor(message: string, readonly reason?: unknown) {
     super(message)
-    this.origin = origin
   }
 }
 
@@ -929,7 +927,7 @@ async function executeRoom(
         }
         return 'workspace-unavailable'
       }
-      const key = plainError(error instanceof InlineContextError ? error.origin : error)
+      const key = plainError(error instanceof InlineContextError ? error.reason : error)
       if (key === 'errHarnessUnavailable' || key === 'errHarnessPaused' || key === 'errNoKey' || key === 'errKeyRefused') {
         options.onSetup?.(provider, key)
       }
