@@ -3493,7 +3493,7 @@ function byOrdinal(left: ProfileLogicalRecordSpec, right: ProfileLogicalRecordSp
   return left.ordinal - right.ordinal || left.recordId.localeCompare(right.recordId)
 }
 
-function boardRecordId(ideaId: string): string {
+export function boardRecordId(ideaId: string): string {
   return `board:${ideaId}`
 }
 
@@ -3508,11 +3508,11 @@ export function isReservedForBoardRecord(recordId: string): boolean {
   return recordId.startsWith(BOARD_SETTINGS_PREFIX) || recordId.startsWith(COMPACTION_SUMMARY_PREFIX)
 }
 
-function boardSettingsRecordId(boardId: string): string {
+export function boardSettingsRecordId(boardId: string): string {
   return `${BOARD_SETTINGS_PREFIX}${boardId}`
 }
 
-function compactionSummaryRecordId(boardId: string, cardId: string): string {
+export function compactionSummaryRecordId(boardId: string, cardId: string): string {
   return `${COMPACTION_SUMMARY_PREFIX}${boardId}:${cardId}`
 }
 
