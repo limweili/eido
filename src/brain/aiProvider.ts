@@ -142,7 +142,7 @@ async function streamHarnessCompletion(
       })
     }
     if (!result.ok) throw new AiError(result.error === 'unavailable' ? 'harness-unavailable' : result.error)
-    work?.finish('done')
+    work?.finish(result.stillRunning ? 'still-running' : 'done')
     return result.text
   } catch (error) {
     const reason = error instanceof AiError ? error.message : undefined

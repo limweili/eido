@@ -1659,6 +1659,48 @@ describe('installed AI harness main session', () => {
     }
   })
 
+  it.each([
+    ['Stop ends when a helper outside the group keeps the output open', false, { ok: false, error: 'still-running' }],
+    ['a finished answer is kept when a helper goes on', true, { ok: true, text: 'done', stillRunning: true }],
+  ])('on macOS and Linux %s', async (_name, finished, expected) => {
+    vi.useFakeTimers()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (!finished) throw Object.assign(new Error('no such group'), { code: 'ESRCH' })
+      return true
+    })
+    child.kill.mockReturnValue(true)
+    const spawnProcess = vi.fn(() => child)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess })
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+      const request = createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])
+      const result = session.route(event, [request])
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
+      if (finished) child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'done' })}\n`)
+      await vi.advanceTimersByTimeAsync(10)
+      child.setExitCode(0)
+      child.emit('exit', 0)
+      if (finished) child.emit('close', 0)
+      else {
+        const settled = vi.fn()
+        void result.then(settled)
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(settled).not.toHaveBeenCalled()
+        await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+      }
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(result).resolves.toEqual(expected)
+      expect(child.stdout.destroyed).toBe(!finished)
+    } finally {
+      kill.mockRestore()
+      Object.defineProperty(process, 'platform', platform)
+      vi.useRealTimers()
+    }
+  })
+
   it('lets quitting wait for the slowest possible stop of a Windows tool', async () => {
     vi.useFakeTimers()
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -1703,7 +1745,7 @@ describe('installed AI harness main session', () => {
       await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
       child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'done' })}\n`)
       await vi.advanceTimersByTimeAsync(5_000)
-      await expect(result).resolves.toEqual({ ok: true, text: 'done' })
+      await expect(result).resolves.toEqual({ ok: true, text: 'done', stillRunning: true })
       expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
     } finally {
       Object.defineProperty(process, 'platform', platform)

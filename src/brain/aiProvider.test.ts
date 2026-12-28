@@ -131,6 +131,15 @@ describe('AI provider routing', () => {
     if (error === 'still-running') expect(plainError(await running.catch((cause: unknown) => cause))).toBe('errHarnessStillRunning')
   })
 
+  it.each([[{}, 'done'], [{ stillRunning: true }, 'still-running']] as const)('shows whether the tool of a finished answer has ended (%o)', async (tool, status) => {
+    vi.stubGlobal('window', { eidoAiHarness: { run: async () => ({ ok: true, text: 'done', ...tool }) } })
+    await expect(localProviderCompletions({}).codex!('Draft', {
+      provider: 'codex', model: 'default', reasoningEffort: 'medium', systemPrompt: '', onChunk: vi.fn(),
+      cli: { workKey: `finished-${status}`, task: 'Draft', ideaId: 'board-one' },
+    })).resolves.toBe('done')
+    expect(getCliWork(`finished-${status}`)?.status).toBe(status)
+  })
+
   it('never retries an unavailable Board folder as a folderless session', async () => {
     const run = vi.fn(async () => ({ ok: false, error: 'workspace-unavailable' }))
     const recover = vi.fn()

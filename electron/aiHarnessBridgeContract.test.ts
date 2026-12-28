@@ -106,6 +106,14 @@ describe('AI harness bridge contract', () => {
     expect(assertAiHarnessRunResult({ ok: false, error })).toEqual({ ok: false, error })
   })
 
+  it('admits a finished answer whose tool may still run', () => {
+    const result = { ok: true, text: 'done', stillRunning: true }
+    expect(assertAiHarnessRunResult(result)).toEqual(result)
+    for (const stillRunning of [false, 'yes', undefined]) {
+      expect(() => assertAiHarnessRunResult({ ...result, stillRunning })).toThrow()
+    }
+  })
+
   it('accepts only an exact yes or no to one permission', () => {
     const answer = { version: 1, operation: 'answer', requestId: 'run', permissionId: 'ask', allow: true }
     expect(assertAiHarnessRequest(answer)).toEqual(answer)

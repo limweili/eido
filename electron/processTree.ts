@@ -1,4 +1,4 @@
-import { execFile, type ChildProcess } from 'node:child_process'
+import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { Effect } from 'effect'
 
 const TASKKILL_LIMIT_MS = 5_000
@@ -10,38 +10,49 @@ const COMMAND_SHELL = /(?:^|[\\/])cmd(?:\.exe)?$/i
 
 type TaskkillOutcome = Readonly<{ stopped: boolean; finished: boolean; named: readonly number[] }>
 
-const taskkill = (program: string, pid: number) => Effect.callback<TaskkillOutcome>((resume) => {
-  execFile(program, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: TASKKILL_LIMIT_MS }, (error, _stdout, stderr) => {
-    resume(Effect.succeed({
-      stopped: !error,
-      finished: !error || typeof error.code === 'number',
-      named: processIdsIn(stderr).filter((named) => named !== process.pid),
-    }))
-  })
+type ProgramResult = Readonly<{ error: ExecFileException | null; stdout: string; stderr: string }>
+
+const runWindowsProgram = (program: string, args: string[], timeout: number) => Effect.callback<ProgramResult>((resume) => {
+  try {
+    execFile(program, args, { windowsHide: true, timeout }, (error, stdout, stderr) => {
+      resume(Effect.succeed({ error, stdout, stderr }))
+    })
+  } catch (error) {
+    resume(Effect.succeed({ error: error as ExecFileException, stdout: '', stderr: '' }))
+  }
 })
+
+const taskkill = (program: string, pid: number) => runWindowsProgram(program, ['/PID', String(pid), '/T', '/F'], TASKKILL_LIMIT_MS).pipe(
+  Effect.map(({ error, stderr }): TaskkillOutcome => ({
+    stopped: !error,
+    finished: !error || typeof error.code === 'number',
+    named: processIdsIn(stderr).filter((named) => named !== process.pid),
+  })),
+)
 
 const processIdsIn = (text: string | undefined): number[] => (text?.match(/\d+/g) ?? []).map(Number)
 
-const stopToolsStartedBy = (powershell: string, shell: number) => Effect.callback<readonly number[] | undefined>((resume) => {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    `$shell = Get-CimInstance Win32_Process -Filter 'ProcessId = ${shell}'`,
-    '$tools = @()',
-    '$shells = @($shell | Where-Object { $_ })',
-    `while ($shells.Count) {
-      $children = @(foreach ($parent in $shells) {
-        Get-CimInstance Win32_Process -Filter "ParentProcessId = $($parent.ProcessId)" |
-          Where-Object { $_.Name -ne 'conhost.exe' -and $_.CreationDate -ge $parent.CreationDate }
-      })
-      $tools += $children
-      $shells = @($children | Where-Object { $_.Name -eq 'cmd.exe' })
-    }`,
-    '$tools | ForEach-Object { $_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-  ].join('\n')
-  execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: POWERSHELL_LIMIT_MS }, (error, stdout) => {
-    resume(Effect.succeed(error ? undefined : processIdsIn(stdout)))
-  })
-})
+export const stopToolsScript = (shell: number, owner: number): string => [
+  "$ErrorActionPreference = 'Stop'",
+  `$shells = @(Get-CimInstance Win32_Process -Filter 'ProcessId = ${shell}' |
+    Where-Object { $_.Name -eq 'cmd.exe' -and $_.ParentProcessId -eq ${owner} })`,
+  '$tools = @()',
+  `while ($shells.Count) {
+    $children = @(foreach ($parent in $shells) {
+      Get-CimInstance Win32_Process -Filter "ParentProcessId = $($parent.ProcessId)" |
+        Where-Object { $_.Name -ne 'conhost.exe' -and $_.CreationDate -ge $parent.CreationDate }
+    })
+    $tools += $children
+    $shells = @($children | Where-Object { $_.Name -eq 'cmd.exe' })
+  }`,
+  '$tools | ForEach-Object { $_.ProcessId; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+].join('\n')
+
+const stopToolsStartedBy = (powershell: string, shell: number) => (
+  runWindowsProgram(powershell, ['-NoProfile', '-NonInteractive', '-Command', stopToolsScript(shell, process.pid)], POWERSHELL_LIMIT_MS).pipe(
+    Effect.map(({ error, stdout }) => error ? undefined : processIdsIn(stdout)),
+  )
+)
 
 export const hasNotExited = (child: ChildProcess): boolean => child.exitCode === null && child.signalCode === null
 

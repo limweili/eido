@@ -199,6 +199,7 @@ const runHarness = (
   const closed = Deferred.makeUnsafe<HarnessExit>()
   let escalation: Fiber.Fiber<void> | undefined
   let windowsTermination: Fiber.Fiber<void> | undefined
+  let outputEnd: Fiber.Fiber<void> | undefined
   let streamedText = ''
   let codexWrote = false
   let bufferedAnswer = ''
@@ -261,18 +262,22 @@ const runHarness = (
   let threadId: string | undefined
   let protocolCompleted = false
   const settled = Deferred.makeUnsafe<void>()
-  const stopOnWindows = Effect.fnUntraced(function* (running: ChildProcessWithoutNullStreams) {
-    if (!(yield* stopWindowsTree(running, 'taskkill'))) stillRunning = true
+  const endOutput = Effect.fnUntraced(function* (running: ChildProcessWithoutNullStreams) {
     if (Option.isSome(yield* Deferred.await(closed).pipe(Effect.timeoutOption(OUTPUT_CLOSE_LIMIT_MS)))) return
     stillRunning = true
     for (const stream of [running.stdin, running.stdout, running.stderr]) stream.destroy()
     Deferred.doneUnsafe(closed, Effect.succeed({ code: null, unavailable: false }))
   })
+  const stopOnWindows = Effect.fnUntraced(function* (running: ChildProcessWithoutNullStreams) {
+    if (!(yield* stopWindowsTree(running, 'taskkill'))) stillRunning = true
+    yield* endOutput(running)
+  })
   const terminate = () => {
     if (!child || Deferred.isDoneUnsafe(closed)) return
     const running = child
+    const stopping = canceled || failed || hasNotExited(running)
     if (process.platform === 'win32' && running.pid) {
-      if (canceled || failed || hasNotExited(running)) windowsTermination ??= Effect.runFork(stopOnWindows(running))
+      if (stopping) windowsTermination ??= Effect.runFork(stopOnWindows(running))
       return
     }
     signalHarnessTree(running, 'SIGTERM')
@@ -280,6 +285,7 @@ const runHarness = (
       Effect.timeoutOrElse({ duration: 1500, orElse: () => Effect.sync(() => signalHarnessTree(running, 'SIGKILL')) }),
       Effect.asVoid,
     ))
+    if (stopping) outputEnd ??= Effect.runFork(Fiber.join(escalation).pipe(Effect.andThen(endOutput(running))))
   }
   const discovery = new AbortController()
   const steering = createTurnSteering()
@@ -337,7 +343,7 @@ const runHarness = (
   const joinTree = (started: ChildProcessWithoutNullStreams) => (
     Effect.suspend(() => windowsTermination ? Fiber.join(windowsTermination) : Effect.void).pipe(
       Effect.andThen(joinHarnessTree(started)),
-      Effect.tapError(() => Effect.sync(() => { stillRunning = true })),
+      Effect.catch(() => Effect.sync(() => { stillRunning = true })),
     )
   )
 
@@ -540,7 +546,7 @@ const runHarness = (
       (started, ended) => Exit.isSuccess(ended) ? Effect.void : Effect.gen(function* () {
         terminate()
         yield* Deferred.await(closed)
-        yield* Effect.ignore(joinTree(started))
+        yield* joinTree(started)
       }),
     )
     if (stdoutBuffer.trim()) consumeLine(stdoutBuffer)
@@ -586,7 +592,10 @@ const runHarness = (
       ? Effect.succeed(failure('needs-history'))
       : canceledOr(error._tag === 'WorkspaceUnavailable' ? 'workspace-unavailable' : 'failed')),
     Effect.catchDefect(() => canceledOr('failed')),
-    Effect.map((result) => stillRunning && !result.ok ? failure('still-running') : result),
+    Effect.map((result): AiHarnessRunResult => {
+      if (!stillRunning) return result
+      return result.ok ? { ...result, stillRunning } : failure('still-running')
+    }),
     Effect.ensuring(cleanUp),
   )
 })

@@ -117,6 +117,7 @@ export type AiHarnessEvent = Readonly<{
 export type AiHarnessRunResult = Readonly<{
   ok: true
   text: string
+  stillRunning?: true
 }> | Readonly<{
   ok: false
   error: AiHarnessError
@@ -309,7 +310,8 @@ export function assertAiHarnessEvent(candidate: unknown): AiHarnessEvent {
 export function assertAiHarnessRunResult(candidate: unknown): AiHarnessRunResult {
   if (!isPlainRecord(candidate) || typeof candidate.ok !== 'boolean') return deniedResult()
   if (candidate.ok) {
-    if (!hasExactKeys(candidate, ['ok', 'text']) || typeof candidate.text !== 'string') return deniedResult()
+    if (!hasExactKeys(candidate, ['ok', 'text', ...(candidate.stillRunning === true ? ['stillRunning'] : [])])
+      || typeof candidate.text !== 'string') return deniedResult()
     return Object.freeze(candidate) as AiHarnessRunResult
   }
   if (!hasExactKeys(candidate, ['error', 'ok'])

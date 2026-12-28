@@ -1,7 +1,7 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { Effect } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { stopWindowsToolOnly, stopWindowsTree } from './processTree'
+import { stopToolsScript, stopWindowsToolOnly, stopWindowsTree } from './processTree'
 
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: vi.fn() }))
 
@@ -37,6 +37,14 @@ describe('stopping a Windows tool and its helpers', () => {
   it.each([['ran out of time', RAN_OUT], ['is missing', { code: 'ENOENT' }], ['was refused', { code: 1 }]])('stops the tool itself and says so when taskkill %s twice', async (_reason, error) => {
     const child = running()
     windowsAnswers(child, { error }, { error })
+    await expect(stop(child)).resolves.toBe(false)
+    expect(execFile).toHaveBeenCalledTimes(2)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('stops the tool itself and says so when Windows refuses to start taskkill', async () => {
+    const child = running()
+    vi.mocked(execFile).mockImplementation(() => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }) })
     await expect(stop(child)).resolves.toBe(false)
     expect(execFile).toHaveBeenCalledTimes(2)
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
@@ -122,6 +130,13 @@ describe('stopping a Windows sign-in without its browser', () => {
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
   })
 
+  it('says so and still ends the starter when Windows refuses to start PowerShell', async () => {
+    const child = signIn('cmd.exe')
+    vi.mocked(execFile).mockImplementation(() => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }) })
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
   it('says so when the starter itself does not end', async () => {
     const child = signIn('cmd.exe')
     child.kill.mockReturnValue(false)
@@ -137,3 +152,38 @@ describe('stopping a Windows sign-in without its browser', () => {
     expect(child.kill).not.toHaveBeenCalled()
   })
 })
+
+it.skipIf(process.platform !== 'win32')('ends only the tools that the starter of Eido started', async () => {
+  const native = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  const eido = 50
+  const processes = [
+    [100, 'cmd.exe', eido, 10],
+    [101, 'conhost.exe', 100, 11],
+    [102, 'node.exe', 100, 11],
+    [103, 'cmd.exe', 100, 11],
+    [104, 'node.exe', 103, 12],
+    [105, 'older.exe', 100, 5],
+    [106, 'browser.exe', 102, 13],
+    [200, 'cmd.exe', 999, 10],
+    [201, 'node.exe', 200, 11],
+    [300, 'explorer.exe', eido, 10],
+    [301, 'node.exe', 300, 11],
+  ].map(([id, name, parent, created]) => (
+    `[pscustomobject]@{ ProcessId = ${id}; Name = '${name}'; ParentProcessId = ${parent}; CreationDate = ${created} }`
+  ))
+  const script = [
+    `$processes = @(${processes.join('; ')})`,
+    "function Get-CimInstance { param($Class, $Filter) $field, $value = $Filter -split ' = '; $processes | Where-Object { $_.$field -eq $value } }",
+    'function Stop-Process { param($Id, [switch]$Force, $ErrorAction) "stopped $Id" }',
+    ...[100, 200, 300, 400].flatMap((starter) => [`'starter ${starter}'`, stopToolsScript(starter, eido)]),
+  ].join('\n')
+  const output = await new Promise<string>((resolve, reject) => {
+    native.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+  expect(output.trim().split(/\r?\n/)).toEqual([
+    'starter 100', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104', 'starter 200', 'starter 300', 'starter 400',
+  ])
+}, 30_000)
