@@ -1338,6 +1338,79 @@ describe('Direct Ask AI to Ask AI chains and inline output as context', () => {
     expect(digests().some((call) => call.instruction.includes('GROUP-2-SEATED-SECRET'))).toBe(false)
   })
 
+  it('compacts an AI\'s own Group with a Card that also feeds another AI, and sends that summary to its AI alone', async () => {
+    useGraph.setState({
+      cards: [
+        askCard('chat'),
+        card('crew', 'group', '', { title: 'Launch crew' }),
+        card('fact', 'note', 'CREW-FACT', { title: 'Fact', groupId: 'crew' }),
+        card('proof', 'note', 'PROOF-BODY', { title: 'Proof title', groupId: 'crew' }),
+        card('growth', 'note', 'GROWTH-SEAT', { title: 'Growth lead' }),
+        card('finance', 'note', 'FINANCE-SEAT', { title: 'Finance lead' }),
+      ],
+      connections: [
+        feed('w-crew', 'crew', 'ask', { meta: { groupMode: 'compress' } }),
+        feed('w-growth', 'growth', 'ask'),
+        feed('w-finance', 'finance', 'ask'),
+        feed('w-proof', 'proof', 'growth'),
+        feed('w-proof-fact', 'proof', 'fact'),
+      ],
+    })
+    useGraph.getState().setConnectionAsAi('w-crew', 'anthropic/claude-sonnet-4')
+    useGraph.getState().setConnectionAsAi('w-growth', 'openai/gpt-5')
+    useGraph.getState().setConnectionAsAi('w-finance', 'google/gemini-2.5-pro')
+
+    await runRound('ask', { userMessage: 'Debate.' })
+    expect(digests()).toHaveLength(1)
+    expect(digests()[0]!.instruction).toContain('PROOF-BODY')
+    const reply = (model: string) => replies().filter((call) => call.model === model).map((call) => call.instruction).join('\n')
+    const crew = reply('anthropic/claude-sonnet-4')
+    const growth = reply('openai/gpt-5')
+    const finance = reply('google/gemini-2.5-pro')
+    expect(crew).toContain(FRESH_DIGEST)
+    expect(growth).toContain('PROOF-BODY')
+    expect(finance).toContain('FINANCE-SEAT')
+    expect(growth).not.toContain(FRESH_DIGEST)
+    expect(finance).not.toContain(FRESH_DIGEST)
+    expect(finance).not.toMatch(/PROOF-BODY|Proof title/)
+  })
+
+  for (const feedsGrowth of [true, false]) {
+    it(`sends an AI its Compacted Group in Full when an earlier chat in it names another AI${feedsGrowth ? ' and feeds that AI' : ''}`, async () => {
+      useGraph.setState({
+        cards: [
+          askCard('chat'),
+          card('crew', 'group', '', { title: 'Launch crew' }),
+          card('fact', 'note', 'CREW-FACT', { title: 'Fact', groupId: 'crew' }),
+          card('earlier', 'askAi', 'Earlier question', { title: 'Earlier chat', groupId: 'crew', meta: { [ASK_V3_META_KEY]: {
+            mode: 'debate', debateParticipants: PARTICIPANTS, debateMessages: [
+              { id: 'm1', role: 'user', text: 'Which day?', createdAt: CREATED },
+              { id: 'm2', role: 'speaker', participantId: 'seat-growth', noteId: 'growth', noteTitle: 'Growth lead', model: 'openai/gpt-5', text: 'EARLIER-REPLY', source: 'provider', createdAt: CREATED },
+            ],
+          } } }),
+          card('growth', 'note', 'GROWTH-SEAT', { title: 'Growth lead' }),
+        ],
+        connections: [
+          feed('w-crew', 'crew', 'ask', { meta: { groupMode: 'compress' } }),
+          feed('w-growth', 'growth', 'ask'),
+          ...(feedsGrowth ? [feed('w-earlier', 'earlier', 'growth')] : []),
+        ],
+      })
+      useGraph.getState().setConnectionAsAi('w-crew', 'anthropic/claude-sonnet-4')
+      useGraph.getState().setConnectionAsAi('w-growth', 'openai/gpt-5')
+
+      expect(await runRound('ask', { userMessage: 'Debate.' })).toBe('done')
+      expect(digests()).toHaveLength(0)
+      const reply = (model: string) => replies().filter((call) => call.model === model).map((call) => call.instruction).join('\n')
+      const crew = reply('anthropic/claude-sonnet-4')
+      const brief = crew.slice(0, crew.indexOf('## CONVERSATION'))
+      expect(brief).toContain('CREW-FACT')
+      expect(brief).toContain('EARLIER-REPLY')
+      expect(brief).not.toContain('Growth lead')
+      expect(reply('openai/gpt-5').includes('EARLIER-REPLY')).toBe(feedsGrowth)
+    })
+  }
+
   it('marks an inline Answer stale when adding a direct Avoid connection to an indirectly reachable Note', async () => {
     useGraph.setState({
       cards: [

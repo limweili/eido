@@ -726,6 +726,38 @@ describe('Debate mode', () => {
     expectNoAiWork()
   })
 
+  it.each(['full', 'compress'] as const)('shows a shared %s Group without an answer that only one AI gets', async (groupMode) => {
+    const user = userEvent.setup()
+    seed(
+      [
+        ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'growth'), seat('seat-b', 'anthropic/claude-sonnet-4')] }),
+        note('growth', 'Growth note', 'Position.'),
+        card('crew', 'group', '', { title: 'Launch crew' }),
+        note('fact', 'Crew fact', 'Crew fact text.', { groupId: 'crew' }),
+        card('asked', 'askAi', 'Crew question', { title: 'Asked card', groupId: 'crew' }),
+        card('reply', 'result', '', { title: 'Reply card' }),
+      ],
+      [
+        feed('w-growth', 'growth', 'ask'),
+        feed('w-crew', 'crew', 'ask', { meta: { groupMode } }),
+        feed('w-asked', 'asked', 'reply'),
+        feed('w-reply', 'reply', 'growth'),
+      ],
+    )
+    useGraph.setState({ outputs: [{
+      id: 'out', resultCardId: 'reply', chosenVersionId: 'v',
+      versions: [{ id: 'v', number: 1, text: 'ONLY-GROWTH-ANSWER', fromRunId: 'run', createdAt: '2026-01-01T00:00:00.000Z' }],
+    }] })
+    openAsk()
+    const crew = row('wire:w-crew')
+    await user.click(disclosure(crew))
+    expect(crew).toHaveTextContent('Crew fact text.')
+    expect(crew).not.toHaveTextContent('ONLY-GROWTH-ANSWER')
+    expect(within(crew).queryByRole('button', { name: contextGroupModeLabel('Launch crew') })).toBeNull()
+    expect(groupModeControl(crew)).toHaveTextContent(words.groupFull)
+    expectNoAiWork()
+  })
+
   it('includes weak private feeds and lists only what the speaker prompt carries', async () => {
     const user = userEvent.setup()
     seed(

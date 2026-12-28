@@ -55,7 +55,7 @@ export type ContextSelection = {
 }
 
 export function orderedIncomingConnections(
-  board: SavedBoard,
+  board: Pick<SavedBoard, 'connections'>,
   cardId: string,
   graph?: BoardGraphIndex,
 ): Connection[] {
@@ -72,7 +72,7 @@ export function contextOrder(conn: { meta?: Record<string, unknown> }, fallback:
 }
 
 export function gatherContext(
-  board: SavedBoard,
+  board: Pick<SavedBoard, 'cards' | 'connections'>,
   rootCardId: string,
   policy: ContextPolicy = CONNECTED_THOUGHT_POLICY,
   graph?: BoardGraphIndex,
