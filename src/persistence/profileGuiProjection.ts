@@ -978,11 +978,6 @@ function decodeNewModOrigin(
     || !candidate.sourceToInstanceIdMap.controls.every(validIdentityPair)) {
     invalid(`GUI projection new Mod Card ${cardId} has an invalid stamped origin`)
   }
-  const template = findTemplateVersion(
-    templates,
-    candidate.sourceTemplateId,
-    candidate.sourceTemplateVersion,
-  )
   const sourceIds = [
     candidate.sourceToInstanceIdMap.mod.sourceId,
     ...candidate.sourceToInstanceIdMap.controls.map((pair) => pair.sourceId),
@@ -993,15 +988,25 @@ function decodeNewModOrigin(
   ]
   if (candidate.sourceToInstanceIdMap.mod.sourceId !== candidate.sourceTemplateId
     || candidate.sourceToInstanceIdMap.mod.instanceId !== candidate.instanceId
-    || (template
-      ? !stampedControlsMatchTemplate(candidate.sourceToInstanceIdMap.controls, mod, template)
-      : !isPastTemplateVersion(templates, candidate.sourceTemplateId, candidate.sourceTemplateVersion))
+    || !stampedOriginFitsTemplates(candidate, mod, templates)
     || new Set(sourceIds).size !== sourceIds.length
     || new Set(instanceIds).size !== instanceIds.length
     || sourceIds.some((sourceId) => instanceIds.includes(sourceId))) {
     invalid(`GUI projection new Mod Card ${cardId} cannot verify its stamped template origin`)
   }
   return deepFreeze(cloneJson(candidate))
+}
+
+export function stampedOriginFitsTemplates(
+  origin: Extract<GuiNewModOrigin, { kind: 'stamped' }>,
+  mod: ProfileModDocument,
+  templates: readonly ProfileModTemplateRecord[],
+): boolean {
+  const { sourceTemplateId, sourceTemplateVersion, sourceToInstanceIdMap } = origin
+  const template = findTemplateVersion(templates, sourceTemplateId, sourceTemplateVersion)
+  return template
+    ? stampedControlsMatchTemplate(sourceToInstanceIdMap.controls, mod, template)
+    : isPastTemplateVersion(templates, sourceTemplateId, sourceTemplateVersion)
 }
 
 function findTemplateVersion(
