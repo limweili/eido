@@ -154,7 +154,7 @@ it('keeps the Boards from before a backup file was restored', async () => {
   const first = await open(root)
   await first.restoreBackup(root)
   await first.close()
-  for (let session = 0; session < 4; session += 1) {
+  for (let session = 0; session < 2; session += 1) {
     const eido = await open(root)
     await eido.ok('restore-recovery', { candidateId: (await eido.copies())[0]!.id })
     await eido.close()

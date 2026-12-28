@@ -512,17 +512,22 @@ LIMIT 1
     expect(await copyIds(coordinator)).not.toContain(safety)
   }, 30_000)
 
-  it('also keeps a copy that already held the current Boards when a restore began', async () => {
-    const { coordinator, save } = datedCopies()
+  it('also keeps a copy that already held the current Boards when the first of many restores began', async () => {
+    const { coordinator, save, setClock } = datedCopies()
     const first = await save('2026-03-10T12:00:00.000Z')
+    await save('2026-03-10T12:05:00.000Z')
     const current = await save('2026-03-10T12:10:00.000Z')
-    expect(await coordinator.recover({
-      mode: 'restore', candidateId: first, expectedRevision: coordinator.recoveryHighWaterRevision(),
-    })).toMatchObject({ ok: true })
-    for (const minute of ['30', '40', '50', '55']) {
+    for (const [index, candidateId] of [first, first, first, first, current].entries()) {
+      setClock(`2026-03-10T12:1${index + 1}:00.000Z`)
+      expect(await coordinator.recover({
+        mode: 'restore', candidateId, expectedRevision: coordinator.recoveryHighWaterRevision(),
+      })).toMatchObject({ ok: true })
+    }
+    const madeBeforeRestores = (await copyIds(coordinator)).slice(0, 4)
+    for (const minute of ['30', '40', '45', '50', '55']) {
       await save(`2026-03-10T12:${minute}:00.000Z`, undefined, true, coordinator.recoveryHighWaterRevision())
     }
-    expect(await copyIds(coordinator)).toContain(current)
+    expect((await copyIds(coordinator)).slice(3)).toEqual([...madeBeforeRestores, current])
   })
 
   it('never removes the copy it has just made, even when the clock moved back', async () => {
@@ -1553,7 +1558,8 @@ function datedCopies(
     return point.value.id
   }
   const breakNextCopy = (problem: 'throw' | 'damage') => { nextCopy = problem }
-  return { coordinator, databasePath, save, breakNextCopy }
+  const setClock = (at: string) => { now = at }
+  return { coordinator, databasePath, save, breakNextCopy, setClock }
 }
 
 async function copyIds(coordinator: SqliteProfileOwnerCoordinator): Promise<string[]> {
