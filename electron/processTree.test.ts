@@ -1,6 +1,6 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { Effect } from 'effect'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stopToolsScript, stopWindowsToolOnly, stopWindowsTree } from './processTree'
 
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: vi.fn() }))
@@ -23,6 +23,7 @@ const stop = (child: Child) => Effect.runPromise(stopWindowsTree(child, 'taskkil
 const RAN_OUT = { code: null }
 
 beforeEach(() => { vi.mocked(execFile).mockReset() })
+afterEach(() => { vi.unstubAllEnvs() })
 
 describe('stopping a Windows tool and its helpers', () => {
   it('tries again while the tool still runs and never stops only the tool in between', async () => {
@@ -160,6 +161,32 @@ describe('stopping a Windows sign-in without its browser', () => {
     expect(child.kill).not.toHaveBeenCalled()
   })
 
+  it('says so when PowerShell runs out of time before it names a tool', async () => {
+    const child = signIn('cmd.exe')
+    powershellAnswers(new Error('time'), 'starter found')
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it.each([
+    ['C:\\tools\\other shell.exe', 1, true],
+    ["C:\\tools\\it's a shell.exe", 0, false],
+  ])('looks for the tool behind the shell that Windows is set to use (%s)', async (shell, lookups, stopped) => {
+    vi.stubEnv('comspec', shell)
+    const child = signIn(shell)
+    powershellAnswers(null, 'starter found')
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(stopped)
+    expect(execFile).toHaveBeenCalledTimes(lookups)
+    if (lookups) expect(String(vi.mocked(execFile).mock.calls[0]![1])).toContain("'other shell.exe'")
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it.each(['cmd', 'C:\\WINDOWS\\system32\\CMD.EXE'])('looks for the tool behind %s', async (shell) => {
+    powershellAnswers(null, 'starter found')
+    await expect(stopToolOnly(signIn(shell), 'powershell.exe')).resolves.toBe(true)
+    expect(String(vi.mocked(execFile).mock.calls[0]![1])).toContain("'cmd.exe', 'cmd.exe'")
+  })
+
   it('leaves an ended sign-in alone', async () => {
     const child = signIn('cmd.exe')
     child.exitCode = 0
@@ -169,11 +196,10 @@ describe('stopping a Windows sign-in without its browser', () => {
   })
 })
 
-it.skipIf(process.platform !== 'win32')('ends only the tools that the starter of Eido started', async () => {
-  const native = await vi.importActual<typeof import('node:child_process')>('node:child_process')
-  const eido = 50
-  const processes = [
-    [100, 'cmd.exe', eido, 10],
+describe.skipIf(process.platform !== 'win32')('the script that stops the tools of a starter', () => {
+  const EIDO = 50
+  const PROCESSES = [
+    [100, 'cmd.exe', EIDO, 10],
     [101, 'conhost.exe', 100, 11],
     [102, 'node.exe', 100, 11],
     [103, 'cmd.exe', 100, 11],
@@ -182,24 +208,45 @@ it.skipIf(process.platform !== 'win32')('ends only the tools that the starter of
     [106, 'browser.exe', 102, 13],
     [200, 'cmd.exe', 999, 10],
     [201, 'node.exe', 200, 11],
-    [300, 'explorer.exe', eido, 10],
+    [300, 'explorer.exe', EIDO, 10],
     [301, 'node.exe', 300, 11],
+    [500, 'Other Shell.exe', EIDO, 10],
+    [501, 'node.exe', 500, 11],
+    [502, 'other shell.exe', 500, 11],
+    [503, 'node.exe', 502, 12],
+    [504, 'cmd.exe', 500, 11],
+    [505, 'node.exe', 504, 12],
   ].map(([id, name, parent, created]) => (
     `[pscustomobject]@{ ProcessId = ${id}; Name = '${name}'; ParentProcessId = ${parent}; CreationDate = ${created} }`
   ))
-  const script = [
-    `$processes = @(${processes.join('; ')})`,
-    "function Get-CimInstance { param($Class, $Filter) $field, $value = $Filter -split ' = '; $processes | Where-Object { $_.$field -eq $value } }",
-    'function Stop-Process { param($Id, [switch]$Force, $ErrorAction) "stopped $Id" }',
-    ...[100, 200, 300, 400].flatMap((starter) => [`'starter ${starter}'`, stopToolsScript(starter, eido)]),
-  ].join('\n')
-  const output = await new Promise<string>((resolve, reject) => {
-    native.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (error, stdout) => {
-      if (error) reject(error)
-      else resolve(stdout)
+  const LIST_PROCESSES = "$field, $value = $Filter -split ' = '; $processes | Where-Object { $_.$field -eq $value }"
+
+  async function run(scripts: string[], lookup = LIST_PROCESSES) {
+    const { execFile: start } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+    const script = [
+      `$processes = @(${PROCESSES.join('; ')})`,
+      `function Get-CimInstance { param($Class, $Filter) ${lookup} }`,
+      'function Stop-Process { param($Id, [switch]$Force, $ErrorAction) "stopped $Id" }',
+      ...scripts,
+    ].join('\n')
+    return new Promise<{ failed: boolean; lines: string[] }>((resolve) => {
+      start('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (error, stdout) => {
+        resolve({ failed: Boolean(error), lines: stdout.trim().split(/\r?\n/) })
+      })
     })
-  })
-  expect(output.trim().split(/\r?\n/)).toEqual([
-    'starter 100', 'starter found', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104', 'starter 200', 'starter 300', 'starter 400',
-  ])
-}, 30_000)
+  }
+
+  it('ends only the tools that the starter of Eido started', async () => {
+    const scripts = [100, 200, 300, 400].flatMap((starter) => [`'starter ${starter}'`, stopToolsScript(starter, EIDO, 'cmd.exe')])
+    await expect(run([...scripts, "'starter 500'", stopToolsScript(500, EIDO, 'other shell.exe')])).resolves.toEqual({ failed: false, lines: [
+      'starter 100', 'starter found', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104',
+      'starter 200', 'starter 300', 'starter 400',
+      'starter 500', 'starter found', ...['501', '502', '504', '503', '505'].flatMap((id) => [id, `stopped ${id}`]),
+    ] })
+  }, 30_000)
+
+  it('fails when Windows does not list the tools', async () => {
+    const lookup = `if ($Filter -like 'Parent*') { Write-Error 'refused' } else { ${LIST_PROCESSES} }`
+    await expect(run([stopToolsScript(100, EIDO, 'cmd.exe')], lookup)).resolves.toEqual({ failed: true, lines: ['starter found'] })
+  }, 30_000)
+})
