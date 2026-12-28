@@ -1685,10 +1685,8 @@ describe('installed AI harness main session', () => {
       child.emit('exit', 0)
       if (finished) child.emit('close', 0)
       else {
-        const settled = vi.fn()
-        void result.then(settled)
         await vi.advanceTimersByTimeAsync(10_000)
-        expect(settled).not.toHaveBeenCalled()
+        expect(child.stdout.destroyed).toBe(false)
         await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
       }
       await vi.advanceTimersByTimeAsync(5_000)
