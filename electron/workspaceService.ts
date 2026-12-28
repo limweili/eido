@@ -18,6 +18,7 @@ const MAX_BINARY_BYTES = 8 * 1024 * 1024
 type Binding = WorkspaceDescription & Readonly<{ path: string; device: string; inode: string; birthtime: string }>
 type FolderAccess = Pick<Binding, 'path' | 'device' | 'inode' | 'readOnly'>
 type DiskEntry = Pick<Binding, 'device' | 'inode'>
+type DiskFolder = DiskEntry & Pick<Binding, 'path'>
 type FolderChange = (folders: readonly Binding[]) => readonly Binding[] | WorkspaceFolderRefused
 type BoardBinding = Readonly<{ ideaId: string; workspaceId: string; folders: readonly Binding[] }>
 
@@ -86,7 +87,9 @@ export function createWorkspaceService(options: Readonly<{
   renderPage?(html: string, source?: ReportPageSource): Promise<string | undefined>
   homeDirectory?: string
   protectedDirectories?: readonly string[]
+  diskLookupMs?: number
 }>): WorkspaceService {
+  const { diskLookupMs = DISK_LOOKUP_MS } = options
   const boards = new Map<string, BoardBinding>()
   const sets = new Map<string, BoardBinding>()
   const changes = Semaphore.makeUnsafe(1)
@@ -215,7 +218,7 @@ export function createWorkspaceService(options: Readonly<{
     const existing = checked?.folders ?? []
     const proposed = change(existing)
     const refused = proposed instanceof WorkspaceFolderRefused ? undefined
-      : yield* refusalOnDisk(proposed.filter(folder => !existing.includes(folder)), proposed)
+      : yield* refusalOnDisk(proposed.filter(folder => !existing.includes(folder)), proposed, diskLookupMs)
     const stopping = yield* changes.withPermit(Effect.gen(function* () {
       if (closed) return yield* new WorkspaceBoardUnavailable()
       const previous = boards.get(ideaId)
@@ -388,7 +391,8 @@ export function createWorkspaceService(options: Readonly<{
       canonicalLocation, { concurrency: 'unbounded' },
     )
     const parent = yield* files(() => stat(path.dirname(folder.path), { bigint: true }))
-    if (String(parent.dev) !== folder.device || isProtectedWorkspacePath(folder.path, home, protectedPaths)) {
+    if (String(parent.dev) !== folder.device || isProtectedWorkspacePath(folder.path, home, protectedPaths)
+      || (yield* isProtectedOnDisk(folder, home, protectedPaths, diskLookupMs))) {
       return yield* new WorkspaceFolderProtected()
     }
   })
@@ -476,10 +480,10 @@ export function folderRefusal(
   return undefined
 }
 
-export function mayShareDisk(
-  left: Pick<Binding, 'path' | 'device'>, right: Pick<Binding, 'path' | 'device'>, platform: NodeJS.Platform = process.platform,
-): boolean {
-  return platform === 'win32' && left.device === right.device && [left, right].some(folder => folder.path.startsWith('\\\\'))
+const isNetworkPath = (directory: string) => directory.startsWith('\\\\')
+
+export function mayShareDisk(left: Pick<Binding, 'path' | 'device'>, right: Pick<Binding, 'path' | 'device'>): boolean {
+  return left.device === right.device && isNetworkPath(left.path) !== isNetworkPath(right.path)
 }
 
 export function diskRefusal(left: readonly DiskEntry[], right: readonly DiskEntry[]): FolderRefusal | undefined {
@@ -490,29 +494,57 @@ export function diskRefusal(left: readonly DiskEntry[], right: readonly DiskEntr
 
 const sameEntry = (one: DiskEntry, other: DiskEntry) => one.device === other.device && one.inode === other.inode
 
-const lineageOnDisk = Effect.fnUntraced(function* (folder: Binding): Effect.fn.Return<DiskEntry[] | undefined> {
-  const lineage: DiskEntry[] = []
-  let next: string | undefined = folder.path
+const entriesOnDisk = Effect.fnUntraced(function* (directory: string, lookupMs: number): Effect.fn.Return<(DiskEntry | null)[] | undefined> {
+  const entries: (DiskEntry | null)[] = []
+  let next: string | undefined = directory
   while (next) {
     const target: string = next
-    const answer = yield* Effect.option(files(() => stat(target, { bigint: true }))).pipe(Effect.timeoutOption(DISK_LOOKUP_MS))
-    const info = Option.getOrUndefined(Option.flatten(answer))
-    if (!info) return undefined
-    lineage.push({ device: String(info.dev), inode: String(info.ino) })
+    const answer = yield* files(() => stat(target, { bigint: true })).pipe(
+      Effect.map((info): DiskEntry | null => ({ device: String(info.dev), inode: String(info.ino) })),
+      Effect.catch(({ cause }) => Effect.succeed((cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' ? null : undefined)),
+      Effect.timeoutOption(lookupMs),
+    )
+    const entry = Option.getOrUndefined(answer)
+    if (entry === undefined) return undefined
+    entries.push(entry)
     next = path.dirname(target) === target ? undefined : path.dirname(target)
   }
-  return sameEntry(lineage[0]!, folder) ? lineage : undefined
+  return entries
 })
 
-const refusalOnDisk = Effect.fnUntraced(function* (added: readonly Binding[], folders: readonly Binding[]) {
+const lineageOnDisk = Effect.fnUntraced(function* (folder: DiskFolder, lookupMs: number): Effect.fn.Return<DiskEntry[] | undefined> {
+  const entries = yield* entriesOnDisk(folder.path, lookupMs)
+  const lineage = entries?.filter(entry => entry !== null)
+  return lineage && lineage.length === entries?.length && sameEntry(lineage[0]!, folder) ? lineage : undefined
+})
+
+const refusalOnDisk = Effect.fnUntraced(function* (added: readonly Binding[], folders: readonly Binding[], lookupMs: number) {
   for (const folder of added) {
     for (const opposite of folders.filter(other => other.readOnly !== folder.readOnly && mayShareDisk(folder, other))) {
-      const [left, right] = [yield* lineageOnDisk(folder), yield* lineageOnDisk(opposite)]
+      const [left, right] = [yield* lineageOnDisk(folder, lookupMs), yield* lineageOnDisk(opposite, lookupMs)]
       const refused = left && right ? diskRefusal(left, right) : 'hidden-share'
       if (refused) return refused
     }
   }
   return undefined
+})
+
+const isProtectedOnDisk = Effect.fnUntraced(function* (
+  folder: DiskFolder, home: string, protectedDirectories: readonly string[], lookupMs: number,
+) {
+  if (!isNetworkPath(folder.path)) return false
+  let lineage: DiskEntry[] | undefined
+  for (const directory of [home, ...protectedDirectories]) {
+    if (isNetworkPath(directory)) continue
+    const entries = yield* entriesOnDisk(directory, lookupMs)
+    if (!entries) return true
+    if (!entries.some(entry => entry?.device === folder.device)) continue
+    if (entries.some(entry => entry && sameEntry(entry, folder))) return true
+    lineage ??= yield* lineageOnDisk(folder, lookupMs)
+    const own = entries[0]
+    if (!lineage || (directory !== home && own && lineage.some(entry => sameEntry(entry, own)))) return true
+  }
+  return false
 })
 
 export function isProtectedWorkspacePath(

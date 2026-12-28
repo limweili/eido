@@ -253,20 +253,23 @@ describe('native workspace binding and preview', () => {
     expect(diskRefusal(lineage(work), lineage(reference))).toBe(answer)
   })
 
+  it('does not take the same number on another disk for the same folder', () => {
+    expect(diskRefusal([{ device: '1', inode: '5' }, { device: '1', inode: '1' }], [{ device: '1', inode: '9' }, { device: '2', inode: '5' }, { device: '1', inode: '1' }])).toBeUndefined()
+  })
+
   it('compares a share with a folder on a mounted volume by the top of that volume', () => {
     const mounted = [{ device: '2', inode: '5' }, { device: '2', inode: '1' }, { device: '1', inode: '1' }]
     expect(diskRefusal(mounted, [{ device: '2', inode: '9' }, { device: '2', inode: '1' }])).toBeUndefined()
   })
 
   it.each([
-    ['win32', 'C:\\docs', '1', '\\\\pc\\c\\work', '1', true],
-    ['win32', 'C:\\docs', '1', '\\\\nas\\work', '2', false],
-    ['win32', 'C:\\docs', '1', 'C:\\work', '1', false],
-    ['darwin', '/Users/ada', '1', '/Applications/tools', '1', false],
-  ] as const)('on %s, looks at the disk only for a share on the same disk (%s on %s, %s on %s)', (platform, left, leftDevice, right, rightDevice, answer) => {
+    ['C:\\docs', '1', '\\\\pc\\c\\work', '1', true],
+    ['C:\\docs', '1', '\\\\nas\\work', '2', false],
+    ['C:\\docs', '1', 'C:\\work', '1', false],
+  ] as const)('looks at the disk only for a share on the same disk (%s on %s, %s on %s)', (left, leftDevice, right, rightDevice, answer) => {
     const [one, other] = [{ path: left, device: leftDevice }, { path: right, device: rightDevice }]
-    expect(mayShareDisk(one, other, platform)).toBe(answer)
-    expect(mayShareDisk(other, one, platform)).toBe(answer)
+    expect(mayShareDisk(one, other)).toBe(answer)
+    expect(mayShareDisk(other, one)).toBe(answer)
   })
 
   it.runIf(process.platform === 'win32')('refuses to switch a folder to read-only while a share of its parent is editable, whichever folder it is', async (context) => {
