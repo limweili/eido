@@ -190,17 +190,24 @@ describe('Profile renderer persistence clean-up', () => {
     await expect(persistence.restoreRecovery('candidate')).rejects.toThrow('Profile recovery restore failed')
   })
 
-  it.each([true, false])('answers a failed checkpoint with failure screen %s and takes the next one', async (failureShown) => {
+  it.each([
+    ['was on show before', true],
+    ['came up during it', false],
+  ])('answers a failed checkpoint when the failure screen %s, and takes the next one', async (_name, failureShown) => {
     const target = new EventTarget()
     const answers: unknown[] = []
     target.addEventListener(PROFILE_RENDERER_CHECKPOINT_ACK_EVENT, (event) => {
       answers.push((event as CustomEvent).detail)
     })
-    const capture = vi.fn(() => STATE).mockImplementationOnce(() => { throw new Error('not ready') })
+    let screen = failureShown
+    const capture = vi.fn(() => STATE).mockImplementationOnce(() => {
+      screen = true
+      throw new Error('not ready')
+    })
     const unregister = registerProfileRendererCheckpointHandler(target, {
       schedule: () => 1,
       flush: async () => ({ generation: 1, nativeGeneration: 1, revision: 8 }),
-    }, capture, { failureIsShown: () => failureShown })
+    }, capture, { failureIsShown: () => screen })
     const request = (token: string) => target.dispatchEvent(
       new CustomEvent(PROFILE_RENDERER_CHECKPOINT_REQUEST_EVENT, { detail: { token } }),
     )
