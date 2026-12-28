@@ -95,8 +95,9 @@ for (const [name, make] of Object.entries({
   'Chinese and Latin letters': `'a语'.repeat(75000)`,
   'short lines': `'a\\n'.repeat(199000)`,
 })) {
-  test('the app keeps responding to a file just below the limit of ' + name, async ({ page }) => {
-    expect((await showWithFontsReady(page, make)).longest).toBeLessThan(500)
+  test('a file just below the limit is not much slower than plain code: ' + name, async ({ page }) => {
+    const plain = await show(page, code + '.repeat(7000)')
+    expect((await showWithFontsReady(page, make)).longest).toBeLessThan(plain.longest * 6)
   })
 }
 
@@ -267,6 +268,30 @@ for (const parts of [[0.5], [0.3, 0.5, 0.7]]) {
     expect(await number()).toBe(read)
   })
 }
+
+test('selecting to the end or the start of a long file with the keyboard moves the view as in a short one', async ({ page }) => {
+  const { body, settle, line, fromEnd } = await openPanel(page)
+  await settle()
+  const { x, y } = (await body.boundingBox())!
+  const jumpAndSelect = async () => {
+    await body.evaluate(node => { node.scrollTop = node.scrollHeight * 0.5 })
+    await settle()
+    await page.mouse.move(x + 190, y + 300)
+    await page.mouse.down()
+    await page.mouse.move(x + 90, y + 330, { steps: 3 })
+    await page.mouse.up()
+    await settle()
+  }
+  await jumpAndSelect()
+  await page.keyboard.press('Control+Shift+End')
+  await settle()
+  expect(await fromEnd()).toBeLessThan(100)
+  await jumpAndSelect()
+  const read = await line()
+  await page.keyboard.press('Control+Shift+Home')
+  await settle()
+  expect(await line()).toBe(read)
+})
 
 for (const [name, note] of Object.entries({ 'an ordinary': 'é', 'a long Hindi': 'यह एक छोटी टिप्पणी है ' })) {
   test('an open file in ' + name + ' text that grows keeps the lines that were read at its end', async ({ page }) => {

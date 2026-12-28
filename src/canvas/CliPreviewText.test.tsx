@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CliPreviewText, drawSelectedText, isSlowToDraw, textPieces, textPlace } from './CliPreviewText'
+import { CliPreviewText, drawSelectedText, isSlowToDraw, placeAfterScroll, textPieces, textPlace } from './CliPreviewText'
 
 afterEach(cleanup)
 
@@ -64,6 +64,35 @@ describe('text in the side preview', () => {
     expect(textPlace(body)?.end).toBe(false)
   })
 
+  it('goes back to the line that was read when text above it changes size during a small scroll, and follows a long one', () => {
+    let height = 100
+    const body = render(<div><CliPreviewText text={'ब'.repeat(200_000)} code /></div>).container.firstElementChild as HTMLElement
+    const pieces = [...body.querySelectorAll('pre > span')]
+    vi.spyOn(body, 'clientHeight', 'get').mockReturnValue(500)
+    vi.spyOn(body, 'scrollHeight', 'get').mockImplementation(() => pieces.length * height)
+    pieces.forEach((piece, index) => vi.spyOn(piece, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, index * height - body.scrollTop, 0, height)))
+    const after = (moved: number, end = false) => {
+      height = 100
+      body.scrollTop = end ? 9_500 : 5_050
+      const place = textPlace(body)
+      expect(place).toMatchObject({ piece: end ? 95 : 50, end })
+      height = 80
+      body.scrollTop = Math.min(body.scrollTop, 7_500) + moved
+      const next = placeAfterScroll(body, place)
+      expect(next).toEqual(textPlace(body))
+      return body.scrollTop
+    }
+    expect(after(-30)).toBe(50 * 80 + 50 - 30)
+    expect(after(30)).toBe(50 * 80 + 50 + 30)
+    expect(after(-251)).toBe(5_050 - 251)
+    expect(after(2_450)).toBe(7_500)
+    expect(after(-30, true)).toBe(8_000 - 30)
+    body.scrollTop = 1_000
+    expect(placeAfterScroll(body, undefined)).toEqual(textPlace(body))
+    expect(placeAfterScroll(body, { ...textPlace(body)!, top: 990, piece: 3 })).toEqual(textPlace(body))
+    expect(body.scrollTop).toBe(1_000)
+  })
+
   it('draws the pieces at both ends of a selection, and lets them go afterwards', () => {
     const body = render(<div><CliPreviewText text={'ब'.repeat(21_000)} code /></div>).container.firstElementChild as HTMLElement
     const pieces = [...body.querySelectorAll<HTMLElement>('pre > span')]
@@ -87,6 +116,9 @@ describe('text in the side preview', () => {
     ['a book in Hebrew on one line', 'זהו משפט רגיל בעברית עם word '.repeat(8_000)],
     ['a book in Vietnamese', 'Chúng ta cần nói lại về kích thước. '.repeat(15_000)],
     ['a chat with emoji', 'Done 🎉👍 '.repeat(20_000)],
+    ['a book in Japanese', 'これはサイドプレビューをテストするための日本語の段落です。\n'.repeat(6_600)],
+    ['a book in Korean', '가나다라마바사아자차카타파하 '.repeat(14_000)],
+    ['accented letters', 'aế'.repeat(80_000)],
     ['plain text', 'a'.repeat(1_000_000)],
   ])('draws all of %s', (_, text) => {
     expect(isSlowToDraw(text)).toBe(false)
@@ -96,10 +128,13 @@ describe('text in the side preview', () => {
   it.each([
     ['very much special text', 'é'.repeat(200_000), 'é'],
     ['text that changes script very often', 'яa'.repeat(75_000), 'я'],
-    ['complex text that changes script very often', '语ब '.repeat(37_500), 'ब'],
+    ['Chinese and Hindi letters by turns', '语ब '.repeat(37_500), 'ब'],
+    ['Chinese and Korean letters by turns', '语한 '.repeat(37_500), '한'],
+    ['Hindi and Arabic letters by turns', 'हب '.repeat(37_500), 'ب'],
     ...Object.entries({ letters: 'ब', 'rare letters': '\ua98f', 'letter pairs': '\ufb4f', accents: '\u0301', joiners: '\u200d', 'direction marks': '\u202b', 'direction isolates': '\u2067', emoji: '😀', 'joined letters': '\ufefb' })
       .map(([name, unit]) => [`complex ${name} without a space`, unit.repeat(20_000 / unit.length), unit]),
     ['very many different characters', Array.from({ length: 2_500 }, (_, i) => String.fromCharCode(0x4e00 + i)).join(''), 'é'],
+    ['very many rare letters', Array.from({ length: 1_000 }, (_, i) => String.fromCharCode(0x1200 + i)).join(' '), 'é'],
     ['very many lines and tabs', 'a\tb\n'.repeat(99_999) + '\t', '\n'],
   ])('leaves %s undrawn until it is near the reader', (_, text, more) => {
     expect(isSlowToDraw(text)).toBe(false)
