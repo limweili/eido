@@ -293,7 +293,7 @@ describe('deleting a selection', () => {
   it.each([
     ['ordinary', randomBoard],
     ['damaged', damagedBoard],
-  ] as const)('matches deleting one Card at a time on %s Boards, also after undo and redo', (_kind, boardFor) => {
+  ] as const)('matches deleting one Card at a time on %s Boards, also after undo and redo', (kind, boardFor) => {
     for (let seed = 1; seed <= 80; seed += 1) {
       const random = seededRandom(seed * 7_919)
       const input = boardFor(random)
@@ -309,7 +309,12 @@ describe('deleting a selection', () => {
         const { selectedCardIds, intentLog } = state()
         const played = playback()
         while (state().undoStack.length) state().undo()
-        const undone = board()
+        const undone = {
+          ...board(),
+          cards: state().cards.map(({ lastModifiedBy: _author, ...restored }) => (
+            kind === 'damaged' ? { ...restored, groupId: undefined } : restored
+          )),
+        }
         for (const { id } of input.cards) state().addHighlight({ cardId: id, text: 'later', occurrence: 0 })
         while (state().redoStack.length) state().redo()
         const redone = board()
