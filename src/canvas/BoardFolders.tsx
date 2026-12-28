@@ -80,7 +80,7 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
   return <Popover preferredWidth={360} side="bottom" ariaHasPopup="dialog" open={expanded}
     onOpenChange={open => {
       setExpanded(open)
-      if (open && silent) void changeBoardFolders(ideaId, { kind: 'recheck' })
+      if (open && silent) void changeBoardFolders(ideaId, { kind: 'recheck', opened: true })
     }} dismissOnTab={false} trigger={trigger}>
     <div className="board-folders" role="dialog" aria-label="Board folders">
       <div className="board-folders-heading t-title">Board folders</div>

@@ -14,7 +14,7 @@ type Snapshot = BoardFolders & {
 const RECHECK_AFTER_MS = [3_000, 5_000, 10_000, 15_000]
 const useFolders = create<Snapshot>(() => ({ ...empty, ideaId: null, status: 'ready' }))
 
-type Operation = { kind: 'load' } | { kind: 'recheck' } | { kind: 'add'; readOnly?: boolean } | { kind: 'remove'; id: string }
+type Operation = { kind: 'load' } | { kind: 'recheck'; opened?: boolean } | { kind: 'add'; readOnly?: boolean } | { kind: 'remove'; id: string }
   | { kind: 'access'; id: string; readOnly: boolean }
 let latest = 0
 export async function changeBoardFolders(ideaId: string, action: Operation) {
@@ -26,7 +26,7 @@ export async function changeBoardFolders(ideaId: string, action: Operation) {
   if (previous.ideaId === ideaId && (previous.status === 'changing' || (recheck && previous.status === 'loading'))) return
   const request = ++latest
   const before: BoardFolders & { status?: Snapshot['status'] } = previous.ideaId === ideaId ? previous : empty
-  const rechecks = recheck ? (previous.rechecks ?? 0) + 1 : 0
+  const rechecks = recheck && !action.opened ? (previous.rechecks ?? 0) + 1 : 0
   const loading = action.kind === 'load' || recheck
   if (!recheck) useFolders.setState({ ...before, ideaId, status: loading ? 'loading' : 'changing' }, true)
   try {
@@ -76,6 +76,6 @@ export function useBoardFolderControl() {
     if (!ideaId || !supported || wait === undefined) return
     const timer = setTimeout(() => void changeBoardFolders(ideaId, { kind: 'recheck' }), wait)
     return () => clearTimeout(timer)
-  }, [ideaId, supported, wait])
+  }, [ideaId, supported, wait, state])
   return supported && state.ideaId === ideaId ? state : undefined
 }

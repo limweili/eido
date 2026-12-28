@@ -177,14 +177,14 @@ describe('Board folder access', () => {
       expect(screen.getByRole('button', { name: 'Remove Studio' })).toBeEnabled()
       await act(async () => answer(silent))
       await later(600_000)
-      expect(boardFolders).toHaveBeenCalledTimes(5)
+      expect(boardFolders).toHaveBeenCalledTimes(6)
       fireEvent.click(button)
-      expect(boardFolders).toHaveBeenCalledTimes(5)
+      expect(boardFolders).toHaveBeenCalledTimes(6)
       boardFolders.mockResolvedValue(first)
       fireEvent.click(button)
       expect(await screen.findByText('Can edit')).toBeVisible()
       await later(600_000)
-      expect(boardFolders).toHaveBeenCalledTimes(6)
+      expect(boardFolders).toHaveBeenCalledTimes(7)
     })
 
     it('stays usable when the menu opens during a load that then fails', async () => {
@@ -207,6 +207,31 @@ describe('Board folder access', () => {
       fireEvent.focus(window)
       await later(600_000)
       expect(boardFolders).toHaveBeenCalledTimes(before + 5)
+    })
+
+    it('starts a new round of checks each time the menu opens', async () => {
+      const button = await openMenu()
+      await later(600_000)
+      for (let opened = 0; opened < 4; opened++) {
+        fireEvent.click(button)
+        fireEvent.click(button)
+        await later(0)
+      }
+      const before = boardFolders.mock.calls.length
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 4)
+    })
+
+    it('keeps checking when the menu opens during an automatic check', async () => {
+      const button = await openMenu()
+      fireEvent.click(button)
+      boardFolders.mockImplementationOnce(() => new Promise(() => {}))
+      await later(3_000)
+      fireEvent.click(button)
+      await later(0)
+      const before = boardFolders.mock.calls.length
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 4)
     })
 
     it('keeps the reason of a refused folder while it checks again', async () => {
