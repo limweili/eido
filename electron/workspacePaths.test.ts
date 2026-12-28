@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
+import { resolveWorkspaceAssetPath, resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
 
 describe('workspace path portability', () => {
   const root = 'C:\\Users\\Friend\\My Project'
@@ -27,6 +27,16 @@ describe('workspace path portability', () => {
     'file.txt.', 'file.txt ', '\\\\?\\C:\\Users\\Friend\\My Project\\file.txt',
   ])('rejects nonordinary or out-of-scope Windows paths: %s', (input) => {
     expect(resolveWorkspacePreviewPath(root, input, 'win32')).toBeNull()
+  })
+
+  it('lets a page use design files with secret-sounding names, but never code or hidden files', () => {
+    for (const file of ['tokens.css', 'auth\\logo.png']) {
+      expect(resolveWorkspacePreviewPath(root, file, 'win32')).toBeNull()
+      expect(resolveWorkspaceAssetPath(root, file, 'win32')).toBe(`${root}\\${file}`)
+    }
+    for (const file of ['tokens.js', 'credentials.json', '.git\\logo.png', '..\\logo.png', 'D:\\logo.png', '\\\\server\\share\\logo.png']) {
+      expect(resolveWorkspaceAssetPath(root, file, 'win32'), file).toBeNull()
+    }
   })
 
   it('compares Windows canonical casing and separators without weakening POSIX identity', () => {

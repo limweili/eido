@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOARD_FILES_ID } from './workspaceBridgeContract'
+import type { ReportPageSource } from './reportPageAssets'
 import { createWorkspaceService, folderRefusal, isProtectedWorkspacePath } from './workspaceService'
 
 describe('native workspace binding and preview', () => {
@@ -590,6 +591,40 @@ describe('native workspace binding and preview', () => {
       await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(chartPage)
       renderPage.mockRejectedValueOnce(Error('closed'))
       await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(chartPage)
+    })
+
+    it('gives a drawn page only the files in this Board’s folders', async () => {
+      const seen: Record<string, string | null> = {}
+      const outside = path.join(root, 'outside.png')
+      const renderPage = vi.fn(async (_html: string, source?: ReportPageSource) => {
+        const folder = path.dirname(source!.path)
+        for (const file of [
+          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(workspace, 'app.js'),
+          path.join(folder, 'gone.png'), path.join(folder, 'notes.md'), path.join(folder, '.hidden.png'),
+          path.join(folder, 'credentials.js'), path.join(folder, 'folder.png'), path.join(folder, 'large.png'), outside,
+        ]) {
+          const asset = await source!.read(file, Infinity)
+          seen[path.basename(file)] = asset && asset.mime + ' ' + asset.bytes.toString()
+        }
+        return '<h1>Drawn</h1>'
+      })
+      const current = createWorkspaceService({
+        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), renderPage,
+        chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home'),
+      })
+      await current.addBoardFolder('a')
+      const own = (await current.boardFilesDirectory('a'))!
+      await writeFile(path.join(own, 'page.html'), '<img src="logo.png">')
+      for (const file of ['logo.png', 'tokens.css', '.hidden.png', 'credentials.js', 'notes.md']) await writeFile(path.join(own, file), file)
+      await writeFile(path.join(own, 'large.png'), Buffer.alloc(8 * 1024 * 1024 + 1))
+      await mkdir(path.join(own, 'folder.png'))
+      await writeFile(path.join(workspace, 'app.js'), 'app.js')
+      await writeFile(outside, 'outside')
+      await expect(current.previewBoardFile('a', 'page.html')).resolves.toMatchObject({ rendered: '<h1>Drawn</h1>' })
+      expect(seen).toEqual({
+        'logo.png': 'image/png logo.png', 'tokens.css': 'text/css tokens.css', 'app.js': 'text/javascript app.js',
+        'gone.png': null, 'notes.md': null, '.hidden.png': null, 'credentials.js': null, 'folder.png': null, 'large.png': null, 'outside.png': null,
+      })
     })
 
     it('finds linked files only inside this Board’s own folders', async () => {

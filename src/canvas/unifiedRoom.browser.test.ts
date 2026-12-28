@@ -1031,6 +1031,53 @@ test('a file link opens beside the Board, and another AI can join while one work
   await expect(preview.getByRole('heading', { name: 'Launch report' })).toBeVisible()
 })
 
+test('the side preview resizes across a page and the Board without closing', async ({ page }) => {
+  const card = await createBoard(page)
+  await page.evaluate(() => {
+    Object.assign(window.eidoWorkspaces!, {
+      locate: async (_id: string, target: string) => ({ folderId: '00000000-0000-4000-8000-000000000000', path: target }),
+      previewBoardFile: async () => ({ name: 'page.html', kind: 'html', content: '<h1>Storyboard</h1>' }),
+    })
+    Object.assign(window.eidoAiHarness!, { run: async () => ({ ok: true, text: 'Saved as [page.html](page.html).' }) })
+  })
+  await send(card, 'Draw the storyboard')
+  const link = card.getByRole('link', { name: 'page.html' })
+  await link.click()
+  const preview = page.getByRole('dialog', { name: 'page.html' })
+  const edge = preview.getByRole('separator', { name: 'Resize side panel' })
+  await expect(preview.frameLocator('iframe').getByRole('heading', { name: 'Storyboard' })).toBeVisible()
+  const width = async () => (await preview.boundingBox())!.width
+  const boardWidth = async () => (await page.locator('.board-wrap').boundingBox())!.width
+  const drag = async (by: number) => {
+    const box = (await edge.boundingBox())!
+    await page.mouse.move(box.x + 2, 400)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 2 + by, 400, { steps: 8 })
+    await page.mouse.up()
+  }
+  const initial = await width()
+
+  await drag(-100)
+  await expect.poll(width).toBeCloseTo(initial + 100, 0)
+  await expect.poll(boardWidth).toBeCloseTo(1280 - initial - 100, 0)
+  await drag(500)
+  await expect.poll(width).toBe(330)
+  await drag(-920)
+  await expect.poll(width).toBe(1280 - 384)
+  await expect(preview).toBeVisible()
+  await expect.poll(async () => {
+    const box = (await card.boundingBox())!
+    return box.x >= 0 && box.x + box.width <= 384
+  }).toBe(true)
+
+  await page.keyboard.press('Escape')
+  await expect(preview).toHaveCount(0)
+  await link.click()
+  await expect.poll(width).toBe(1280 - 384)
+  await edge.dblclick({ position: { x: 2, y: 200 } })
+  await expect.poll(width).toBeCloseTo(initial, 0)
+})
+
 test('a quote routes only its new mention and a side thread uses the same flat history with its own draft', async ({ page }) => {
   const card = await createBoard(page)
   await addClaude(card, page)

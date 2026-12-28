@@ -17,6 +17,15 @@ export const BOARD_SEARCH_PANEL_METRICS = Object.freeze({
   viewportInset: 64,
 })
 
+export const SIDE_PREVIEW_METRICS = Object.freeze({
+  minWidth: 330,
+  maxDefaultWidth: 720,
+  defaultShare: 0.42,
+  defaultBoardWidth: 630,
+  minBoardWidth: 384,
+  keyboardStep: 16,
+})
+
 export const UPDATE_NOTICE_METRICS = Object.freeze({ width: 272 })
 
 export const RENDERER_COUNTERS_OVERLAY_METRICS = Object.freeze({

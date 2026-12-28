@@ -1,6 +1,11 @@
+:root {
+  --e-side-preview-default: clamp(330px, calc(100vw - 630px), min(42vw, 720px));
+  --e-side-preview-width: clamp(330px, var(--e-side-preview-chosen, var(--e-side-preview-default)), calc(100vw - 384px));
+}
+
 @media (min-width: 961px) {
   body:has(.cli-preview-layer:not(.is-sheet)) .board-wrap {
-    width: calc(100% - clamp(330px, calc(100vw - 630px), min(42vw, 720px)));
+    width: calc(100% - var(--e-side-preview-width));
   }
 }
 
@@ -18,7 +23,8 @@
 .cli-preview {
   display: flex;
   flex-direction: column;
-  width: clamp(330px, calc(100vw - 630px), min(42vw, 720px));
+  position: relative;
+  width: var(--e-side-preview-width);
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -37,6 +43,27 @@
 
 .cli-preview-layer.is-sheet .cli-preview { width: min(100%, 540px); }
 .cli-preview[aria-hidden='true'] { pointer-events: none; }
+
+.cli-preview__resize {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 1;
+  width: var(--e-sp-2);
+  outline: none;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.cli-preview__resize:is(:hover, :focus-visible, [data-resizing])::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--e-go);
+  pointer-events: none;
+}
+
+.cli-preview:has([data-resizing]) .cli-preview__frame { pointer-events: none; }
 
 .cli-preview__header,
 .cli-preview__footer,

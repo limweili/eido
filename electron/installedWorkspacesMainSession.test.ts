@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createInstalledWorkspacesMainSession } from './installedWorkspacesMainSession'
-import { assertWorkspaceRequest, createInstalledWorkspacesBridge } from './workspaceBridgeContract'
+import { MAX_RENDERED_PAGE, assertWorkspaceRequest, createInstalledWorkspacesBridge } from './workspaceBridgeContract'
 
 const id = '00000000-0000-4000-8000-000000000000'
 
@@ -127,7 +127,7 @@ describe('installed workspace bridge', () => {
     const bridge = (value: unknown) => createInstalledWorkspacesBridge(async () => value).previewBoardFile!('board-a', 'report.html')
     await expect(bridge({ ...page, rendered: '<svg></svg>' })).resolves.toEqual({ ...page, rendered: '<svg></svg>' })
     for (const value of [
-      { ...page, kind: 'markdown', rendered: 'x' }, { ...page, rendered: 1 }, { ...page, rendered: 'x'.repeat(4 * 1024 * 1024 + 1) },
+      { ...page, kind: 'markdown', rendered: 'x' }, { ...page, rendered: 1 }, { ...page, rendered: 'x'.repeat(MAX_RENDERED_PAGE + 1) },
     ]) await expect(bridge(value)).rejects.toThrow('denied')
   })
 })
