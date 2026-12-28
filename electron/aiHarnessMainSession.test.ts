@@ -1596,6 +1596,28 @@ describe('installed AI harness main session', () => {
     }
   })
 
+  it('stops the Windows tree of a tool that Eido cannot talk to after its start', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    child.stdout.setEncoding = () => { throw new Error('synthetic') }
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (...result: unknown[]) => void) => {
+      child.setExitCode(1)
+      done(null, '', '')
+      child.emit('close', 1)
+    }) as never)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess: () => child })
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      await expect(session.route(event, [createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])]))
+        .resolves.toEqual({ ok: false, error: 'failed' })
+      expect(execFile).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.mocked(execFile).mockReset()
+    }
+  })
+
   it('says after Stop that a version check may still run', async () => {
     let endCheck = () => {}
     vi.mocked(antigravityVersion).mockImplementationOnce((_command, _env, _signal, onStillRunning) => new Promise((resolve) => {
@@ -1664,6 +1686,7 @@ describe('installed AI harness main session', () => {
     ['an error ends a run whose helper keeps the output open', false, 'an error', { ok: false, error: 'still-running' }],
     ['a finished answer is kept when a helper goes on', true, 'the tool', { ok: true, text: 'done', stillRunning: true }],
     ['a finished answer is kept when a helper outside the group keeps the output open', true, 'nothing', { ok: true, text: 'done', stillRunning: true }],
+    ['an answer that is read after the tool ended is kept too', true, 'a late answer', { ok: true, text: 'done', stillRunning: true }],
   ])('on macOS and Linux %s', async (_name, finished, ending, expected) => {
     vi.useFakeTimers()
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -1681,10 +1704,12 @@ describe('installed AI harness main session', () => {
       const request = createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])
       const result = session.route(event, [request])
       await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
-      if (finished) child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'done' })}\n`)
+      const answer = () => child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'done' })}\n`)
+      if (finished && ending !== 'a late answer') answer()
       await vi.advanceTimersByTimeAsync(10)
       child.setExitCode(0)
       child.emit('exit', 0)
+      if (ending === 'a late answer') answer()
       if (ending === 'the tool') child.emit('close', 0)
       if (!finished) {
         await vi.advanceTimersByTimeAsync(10_000)

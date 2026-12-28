@@ -17,7 +17,7 @@ import { createClaudeInput, createClaudePermissions } from './aiHarnessClaudeInp
 import { createHarnessPermissions } from './aiHarnessPermissions'
 import { BOARD_TOOLS_SERVER_NAME, BOARD_TOOLS_SERVER_TYPE, type BoardTools, type OpenBoardTools } from './boardToolsServer'
 import { createTurnSteering } from './aiHarnessSteering'
-import { processExists, sendSignal, stopWindowsTree, waitUntilGone } from './processTree'
+import { hasNotExited, processExists, sendSignal, stopWindowsTree, waitUntilGone } from './processTree'
 import { createRepeatGuard } from './repeatedOutput'
 import { activityForTool, progressActivity } from './aiHarnessActivity'
 import type {
@@ -505,7 +505,7 @@ const runHarness = (
           steering.close()
           endAccess()
           if (claude) started.stdin.end()
-          if (process.platform === 'win32') terminate()
+          if (process.platform === 'win32' || !hasNotExited(started)) terminate()
         }
         if (parsed.reset || (parsed.responseId !== undefined && responseId !== undefined && responseId !== parsed.responseId)) resetAnswer()
         if (parsed.responseId !== undefined) responseId = parsed.responseId
@@ -544,7 +544,7 @@ const runHarness = (
         return ended
       }),
       (started, ended) => Exit.isSuccess(ended) ? Effect.void : Effect.gen(function* () {
-        terminate()
+        fail()
         yield* Deferred.await(closed)
         yield* joinTree(started)
       }),

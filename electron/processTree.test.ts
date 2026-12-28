@@ -145,12 +145,16 @@ describe('stopping a Windows sign-in without its browser', () => {
     await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
   })
 
-  it.each([['', true], [`starter found\n${process.ppid}`, false]])('checks only the tools it found when the starter ended by itself', async (stdout, gone) => {
+  it.each([
+    ['nothing', null, '', true],
+    ['a live tool', null, `starter found\n${process.ppid}`, false],
+    ['a live tool before it ran out of time', new Error('time'), `starter found\n${process.ppid}`, false],
+  ])('checks only the tools it found when the starter ended by itself and PowerShell named %s', async (_named, error, stdout, gone) => {
     const child = signIn('cmd.exe')
     vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], options: { timeout: number }, done: (...result: unknown[]) => void) => {
       expect(options.timeout).toBeGreaterThan(0)
       child.exitCode = 0
-      done(null, stdout, '')
+      done(error, stdout, '')
     }) as never)
     await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(gone)
     expect(child.kill).not.toHaveBeenCalled()
