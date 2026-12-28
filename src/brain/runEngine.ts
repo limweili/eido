@@ -537,7 +537,7 @@ async function runCardWithAccess(
           const group = cardById(board, cardId)
           return group?.kind === 'group' && groupDigestFreshness(board, group, store.settings.model) === 'stale'
         })
-        if (changedGroup) throw new PlanChangedRun(undefined, editedCard(startBoard, board, [changedGroup.cardId]))
+        if (changedGroup) throw new PlanChangedRun(undefined, editedCard(initialBoard, board, [changedGroup.cardId]))
         const pass = gatherConnectedThought(withoutUnsettledGroupDigests(board), askAiCardId, {
           budgetTokens,
           mode: compactionMode,

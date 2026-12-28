@@ -513,6 +513,20 @@ describe('runEngine context budget', () => {
     expect(outcome).not.toHaveProperty('changedCard')
   })
 
+  it('names a Group that was edited while it was summarized', async () => {
+    groupBoard()
+    const stream: CompletionStream = async (instruction, opts) => {
+      if (instruction.includes('KEPT-FACT') && !instruction.includes('A fact worth keeping.')) {
+        useGraph.setState((state) => ({
+          cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT '.repeat(500) }] } : item),
+        }))
+      }
+      opts.onChunk('short')
+      return 'short'
+    }
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed', changedCard: 'Facts' })
+  })
+
   it('names a long Card that became short', async () => {
     budgetBoard()
     const stream: CompletionStream = async (_instruction, opts) => {

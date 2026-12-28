@@ -98,6 +98,17 @@ describe('Board limit for one run', () => {
     expect(reached).not.toHaveBeenCalled()
   })
 
+  it('sets no Avoid for a version of the Board that does not exist yet', async () => {
+    const { base } = board()
+    const service = createBoardRunService({
+      ...base, query: async () => items({ kind: 'connection', payload: { polarity: 'helps' } }), status: async () => ({ ok: true, value: { revision: 1 } }),
+    } as unknown as ProfileGatewaySessionService, { ideaId: 'own', memory: createBoardRunMemory(), ask: async () => true })
+    const early = { version: 1, schemaVersion: 1, expectedRevision: 2, idempotencyKey: 'k', dryRun: false,
+      commands: [{ version: 1, id: 'c', name: 'connection.update-meaning', payload: { ideaId: 'own', connectionId: 'one', polarity: 'pushesAgainst' } }] }
+    expect(await service.applyAgentCommandBatch!(early as unknown as ProfileAgentCommandRequest)).toMatchObject({ ok: false, code: 'conflict' })
+    expect(reached).not.toHaveBeenCalled()
+  })
+
   it('cannot change which Board the person is looking at', async () => {
     const { service } = board()
     const activate = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false,

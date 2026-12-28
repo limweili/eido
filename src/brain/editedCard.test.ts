@@ -15,6 +15,8 @@ const board = (change: (item: Card) => Card = (item) => item, connections: Conne
     card('one', { groupId: 'facts', assets: [photo] }),
     card('two', { groupId: 'facts' }),
     card('note', { assets: [photo] }),
+    card('chat', { kind: 'conversation' }),
+    card('mod', { kind: 'mod' }),
   ].map(change),
   connections, outputs: [], runs: [],
 }) as unknown as SavedBoard
@@ -24,6 +26,7 @@ const text = [{ id: 'new', text: 'Edited' }]
 describe('editedCard', () => {
   it.each([
     ['its text', board(only('note', { blocks: text })), 'note'],
+    ['the text of a Conversation', board(only('chat', { blocks: text })), 'chat'],
     ['its file', board(only('note', { assets: [] })), 'note'],
     ['the text of a Card in the Group', board(only('two', { blocks: text })), 'facts'],
     ['a file in the Group', board(only('one', { assets: [] })), 'facts'],
@@ -32,11 +35,12 @@ describe('editedCard', () => {
     ['the prompt of the Group', board(only('facts', { compressionPrompt: 'Only dates.' })), 'facts'],
     ['the name of the Group', board(only('facts', { title: 'Renamed' })), 'facts'],
   ])('finds a change of %s', (_what, after, id) => {
-    expect(editedCard(board(), after, ['facts', 'note'])?.id).toBe(id)
+    expect(editedCard(board(), after, ['facts', 'note', 'chat'])?.id).toBe(id)
   })
 
   it.each([
     ['nothing changed', board(), ['facts', 'note']],
+    ['a Mod was put into the Group', board(only('mod', { groupId: 'facts' })), ['facts']],
     ['a Card was moved', board(only('note', { position: { x: 9, y: 9 } })), ['note']],
     ['a Card that is not asked about changed', board(only('note', { blocks: text })), ['facts']],
     ['the Card is deleted', { ...board(), cards: board().cards.filter(({ id }) => id !== 'note') }, ['note']],

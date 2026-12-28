@@ -179,13 +179,15 @@ export function createBoardRunService(
       if (polarity === 'pushesAgainst' && !reasoned.has(connectionId)) unexplained.add(connectionId)
     }
     if (!unexplained.size) return undefined
-    const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
-    if (!connections.ok) return connections
-    if (!connections.value.some(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))) return undefined
     const status = await base.status()
     if (!status.ok) return status
-    const wasSentBefore = request.expectedRevision < status.value.revision
-    return wasSentBefore ? undefined : { ...profileServiceFailure('invalid'), message: OLD_REASON }
+    if (request.expectedRevision > status.value.revision) return profileServiceFailure('conflict', { currentRevision: status.value.revision })
+    const mayBeRepeat = request.expectedRevision < status.value.revision
+    if (mayBeRepeat) return undefined
+    const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
+    if (!connections.ok) return connections
+    return connections.value.some(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
+      ? { ...profileServiceFailure('invalid'), message: OLD_REASON } : undefined
   }
 
   async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {

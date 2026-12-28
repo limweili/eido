@@ -1,12 +1,13 @@
 import { cardById, membersOf } from '../graph/graphHelpers'
 import type { Card, SavedBoard } from '../graph/types'
-import { groupDigestInput, groupMemberCompressionText, groupPromptForEditing, groupRelationshipText } from './groupDigestFreshness'
+import { contextText } from './compiler'
+import { groupContentMembers, groupDigestInput, groupPromptForEditing, groupRelationshipText } from './groupDigestFreshness'
 
 const fileIdsOf = (cards: readonly Card[]) => cards.map(({ assets }) => assets?.map(({ id }) => id) ?? [])
 
 function contentOf(board: SavedBoard, card: Card): string {
-  if (card.kind !== 'group') return JSON.stringify([groupMemberCompressionText(board, card), fileIdsOf([card])])
-  const members = membersOf(board, card.id)
+  if (card.kind !== 'group') return JSON.stringify([contextText(board, card), fileIdsOf([card])])
+  const members = groupContentMembers(membersOf(board, card.id))
   return JSON.stringify([
     card.title,
     groupPromptForEditing(card),
