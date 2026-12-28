@@ -4,7 +4,7 @@ import type { Card, Connection, Output, SavedBoard } from '../graph/types'
 import { createSeedMod } from '../mods/seeds'
 import {
   buildTurnPrompt,
-  conversationGroupsToCompact,
+  conversationGroupsWithSummary,
   planConversationTurns,
   resolveConversation,
 } from './conversationCompiler'
@@ -766,9 +766,9 @@ describe('summarized Groups in a Conversation', () => {
   ])('withholds the summary of a Group %s that was made before a Card was taken out', (_name, to, overrides) => {
     const saved = summarized({}, to, overrides)
     expect(sent(saved)).toContain('PRIVATE-FACT')
-    expect(conversationGroupsToCompact(saved, 'conv')).toEqual([])
+    expect(conversationGroupsWithSummary(saved, 'conv', 'stale')).toEqual([])
     expect(sent(takeOut(saved))).not.toContain('PRIVATE-FACT')
-    expect(conversationGroupsToCompact(takeOut(saved), 'conv')).toEqual(['group'])
+    expect(conversationGroupsWithSummary(takeOut(saved), 'conv', 'stale')).toEqual(['group'])
   })
 
   it('does not ask for a summary that only an AI linked with Avoid would use', () => {
@@ -776,13 +776,13 @@ describe('summarized Groups in a Conversation', () => {
     const toPro = (connection: Connection) => connection.from.cardId === 'pro' && connection.to.cardId === 'conv'
     expect(saved.connections.some(toPro)).toBe(true)
     const avoided = { ...saved, connections: saved.connections.map(item => toPro(item) ? { ...item, polarity: 'pushesAgainst' as const } : item) }
-    expect(conversationGroupsToCompact(avoided, 'conv')).toEqual([])
+    expect(conversationGroupsWithSummary(avoided, 'conv', 'stale')).toEqual([])
     expect(sent(avoided)).not.toContain('PRIVATE-FACT')
   })
 
   it('withholds a summary that is not finished', () => {
     expect(sent(summarized({ provisional: true }))).not.toContain('SUMMARY')
-    expect(conversationGroupsToCompact(summarized({ provisional: true }), 'conv')).toEqual(['group'])
+    expect(conversationGroupsWithSummary(summarized({ provisional: true }), 'conv', 'stale')).toEqual(['group'])
   })
 
   it('does not send an old summary when no Card with text is left in the Group', () => {

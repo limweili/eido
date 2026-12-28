@@ -116,7 +116,11 @@ export function conversationSettings(card: Card): ConversationSettings {
   }
 }
 
-export function conversationGroupsToCompact(board: SavedBoard, conversationCardId: string): string[] {
+export function conversationGroupsWithSummary(
+  board: SavedBoard,
+  conversationCardId: string,
+  freshness: 'current' | 'stale',
+): string[] {
   const linked = gatherContext(board, conversationCardId, deepThoughtPolicy(1)).entries
   const participants = linked.filter((entry) => {
     const source = cardById(board, entry.cardId)
@@ -131,7 +135,7 @@ export function conversationGroupsToCompact(board: SavedBoard, conversationCardI
   const groupIds = new Set(entries.filter((entry) => entry.groupMode === 'compress').map((entry) => entry.cardId))
   return [...groupIds].filter((groupId) => {
     const group = cardById(board, groupId)
-    return group && groupDigestFreshness(board, group) === 'stale'
+    return group && groupDigestFreshness(board, group) === freshness
   })
 }
 

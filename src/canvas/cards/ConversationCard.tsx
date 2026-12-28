@@ -40,7 +40,7 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
   const recordCardContentEdited = useGraph((s) => s.recordCardContentEdited)
   const setConversationStyle = useGraph((s) => s.setConversationStyle)
   const setConversationTurns = useGraph((s) => s.setConversationTurns)
-  const start = useConversationStart(id)
+  const start = useConversationStart(id, id)
   const running = useGraph((s) =>
     s.graph().runsForCard(id).some((r) => r.kind === 'conversation' && r.status === 'running'),
   ) || Boolean(start?.active)

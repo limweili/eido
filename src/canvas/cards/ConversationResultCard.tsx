@@ -3,7 +3,7 @@ import { ArrowUp, Check, Copy, Eye, FilePlus2, GitBranch, MoreHorizontal } from 
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useGraph } from '../../graph/store'
 import { cancelConversation } from '../../brain/conversationRunner'
-import { startConversation, startConversationVariations, takeBackConversationMessage } from '../../brain/conversationStarts'
+import { startConversation, startConversationVariations, takeReturnedConversationMessage } from '../../brain/conversationStarts'
 import { flattenTranscript, userMessage } from '../../brain/transcript'
 import { modelLabel } from '../../brain/models'
 import { chosenVersion, textHasContent } from '../../graph/graphHelpers'
@@ -30,7 +30,7 @@ import {
 import { BudgetMarker } from './BudgetMarker'
 import { CardShell } from './CardShell'
 import { SourceChangedBadge } from './SourceChangedBadge'
-import { useConversationStart } from './useConversationStart'
+import { useConversationStart, useReturnedConversationMessage } from './useConversationStart'
 import { useCardHighlights } from './useCardHighlights'
 import { VersionSwitcher } from './VersionSwitcher'
 import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
@@ -53,7 +53,9 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
   const activeTool = useGraph((s) => s.activeTool)
 
   const [draft, setDraft] = useState('')
-  const start = useConversationStart(conversationCardId)
+  const start = useConversationStart(conversationCardId, id)
+  const runningConversationId = start?.active ? start.conversationCardId : conversationCardId
+  const returnedMessage = useReturnedConversationMessage(id)
   const error = start?.startedFrom === id ? start.error : undefined
   const [copied, setCopied] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
@@ -112,11 +114,11 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
   const preparing = Boolean(start?.active) && !running
   const busy = running || preparing
   useUnsentText([draft])
-  const returned = start?.startedFrom === id && !start.active && start.message !== undefined
   useEffect(() => {
-    const text = returned && conversationCardId ? takeBackConversationMessage(conversationCardId) : undefined
+    if (returnedMessage === undefined) return
+    const text = takeReturnedConversationMessage(currentIdeaId, id)
     if (text !== undefined) setDraft((current) => current.trim() ? `${text} ${current}` : text)
-  }, [conversationCardId, returned])
+  }, [currentIdeaId, id, returnedMessage])
 
   useCardHighlights(id, scrollRef, renderedTranscript)
 
@@ -180,8 +182,8 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
       appendTranscriptMessage(chosen.id, userMessage(text, words.you))
       return
     }
-    setDraft('')
     if (!conversationCardId) return
+    setDraft('')
     await startConversation(conversationCardId, id, {
       continueInVersionId: chosen.id,
       leadingUserMessage: text,
@@ -304,11 +306,11 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             onClick={() => output && setVersionAccepted(output.id, chosen.id, !chosen.accepted)}
           />
         )}
-        {busy && conversationCardId && (
+        {busy && runningConversationId && (
           <Button
             variant="quiet"
             size="compact"
-            onClick={() => cancelConversation(conversationCardId)}
+            onClick={() => cancelConversation(runningConversationId)}
           >
             {words.conversationCancel}
           </Button>

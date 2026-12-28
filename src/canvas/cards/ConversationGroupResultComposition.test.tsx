@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as conversationRunner from '../../brain/conversationRunner'
-import { startConversation, takeBackConversationMessage } from '../../brain/conversationStarts'
+import { startConversation, takeReturnedConversationMessage } from '../../brain/conversationStarts'
 import * as runEngine from '../../brain/runEngine'
 import { planAiExecution } from '../../brain/executionPlan'
 import { useGraph } from '../../graph/store'
@@ -388,6 +388,88 @@ describe('Conversation Result and Group shared result chrome', () => {
       expect(run).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps a returned message when the Conversation is started again before the Result comes back', async () => {
+      const { finish } = holdRun()
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      await finish(groupFailure)
+      conversationCard()
+      fireEvent.click(screen.getByRole('button', { name: words.conversationRun }))
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+      resultCard()
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
+    it('gives both messages back when two could not be sent while the Result was off the screen', async () => {
+      const { finish } = holdRun()
+      for (const text of ['First', 'Second']) {
+        const sent = startConversation(conversation.id, conversationResult.id, { leadingUserMessage: text })
+        await finish(groupFailure)
+        await sent
+      }
+      expect(unsentTexts()).toEqual(['First Second'])
+      resultCard()
+      expect(messageBox()).toHaveValue('First Second')
+    })
+
+    it('gives each Result its own message back', async () => {
+      const second = { ...conversationResult, id: 'second-result' }
+      useGraph.setState((state) => ({
+        cards: [...state.cards, second],
+        connections: [...state.connections, { ...conversationConnection, id: 'second-link', to: { cardId: second.id } }],
+      }))
+      const { finish } = holdRun()
+      for (const [id, text] of [[conversationResult.id, 'From one'], [second.id, 'From two']] as const) {
+        const sent = startConversation(conversation.id, id, { leadingUserMessage: text })
+        await finish(groupFailure)
+        await sent
+      }
+      expect(unsentTexts()).toEqual(['From one', 'From two'])
+      resultCard()
+      expect(messageBox()).toHaveValue('From one')
+      expect(unsentTexts()).toContain('From two')
+    })
+
+    it('keeps Stop, the message and the reason on the Result when the Conversation Card is deleted', async () => {
+      const { finish } = holdRun()
+      const cancel = vi.spyOn(conversationRunner, 'cancelConversation')
+      resultCard()
+      send('What about Monday?')
+      act(() => useGraph.setState((state) => ({
+        cards: state.cards.filter(({ id }) => id !== conversation.id), connections: [],
+      })))
+      fireEvent.click(stopButtons()[0]!)
+      expect(cancel).toHaveBeenCalledWith(conversation.id)
+      await finish(groupFailure)
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(screen.getByText(namedReason)).toBeInTheDocument()
+      fireEvent.keyDown(messageBox(), { key: 'Enter' })
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
+    it('lets go of the message when its Board is deleted while another one is open', async () => {
+      const { finish } = holdRun()
+      const board = useGraph.getState().currentIdeaId!
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      useGraph.setState({ currentIdeaId: 'other-board', ideas: [{ id: board }, { id: 'other-board' }] as never })
+      await finish(groupFailure)
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      useGraph.setState({ ideas: [{ id: 'other-board' }] as never })
+      expect(unsentTexts()).toEqual([])
+    })
+
+    it('says that the Board changed, not that the key is wrong', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      await finish({ ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]) })
+      expect(screen.getByText(words.chainPlanChanged)).toBeInTheDocument()
+    })
+
     it('ignores a second start while the first one gets ready', async () => {
       const { run, finish } = holdRun()
       const first = startConversation(conversation.id, conversationResult.id, { leadingUserMessage: 'First' })
@@ -396,7 +478,7 @@ describe('Conversation Result and Group shared result chrome', () => {
       expect(unsentTexts()).toEqual(['First'])
       await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
       await first
-      expect(takeBackConversationMessage(conversation.id)).toBe('First')
+      expect(takeReturnedConversationMessage(useGraph.getState().currentIdeaId, conversationResult.id)).toBe('First')
     })
 
     it('shows Stop on the Conversation and its Result, and the reason only where it was started', async () => {
@@ -414,8 +496,8 @@ describe('Conversation Result and Group shared result chrome', () => {
       const { finish } = holdRun()
       resultCard()
       send('What about Monday?')
-      const board = useGraph.getState().currentIdeaId
-      act(() => useGraph.setState({ currentIdeaId: 'copied-board' }))
+      const board = useGraph.getState().currentIdeaId!
+      act(() => useGraph.setState({ currentIdeaId: 'copied-board', ideas: [{ id: board }] as never }))
       expect(stopButtons()).toHaveLength(0)
       await finish(groupFailure)
       expect(messageBox()).toHaveValue('')

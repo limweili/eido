@@ -10,29 +10,22 @@ import {
 } from './conversationRunner'
 
 export type ConversationStart = Readonly<{
+  conversationCardId: string
   startedFrom: string
   active: boolean
-  message?: string
   error?: string
 }>
 
-type StartedConversation = Readonly<{ ideaId: string | null; conversationCardId: string }>
+type CardOnBoard = Readonly<{ ideaId: string | null; cardId: string }>
 
 const starts = new Map<string, ConversationStart>()
-const messageHolds = new Map<string, () => void>()
+const returnedMessages = new Map<string, Readonly<{ text: string; release: () => void }>>()
 const listeners = new Set<() => void>()
 
-const startKey = ({ ideaId, conversationCardId }: StartedConversation) => JSON.stringify([ideaId, conversationCardId])
+const keyOf = ({ ideaId, cardId }: CardOnBoard) => JSON.stringify([ideaId, cardId])
 
-const onOpenBoard = (conversationCardId: string): StartedConversation => (
-  { ideaId: useGraph.getState().currentIdeaId, conversationCardId }
-)
-
-export function conversationStart(
-  ideaId: string | null,
-  conversationCardId: string | undefined,
-): ConversationStart | undefined {
-  return conversationCardId === undefined ? undefined : starts.get(startKey({ ideaId, conversationCardId }))
+function changed(): void {
+  for (const listener of listeners) listener()
 }
 
 export function subscribeToConversationStarts(listener: () => void): () => void {
@@ -40,32 +33,48 @@ export function subscribeToConversationStarts(listener: () => void): () => void 
   return () => { listeners.delete(listener) }
 }
 
-function setStart(conversation: StartedConversation, start: ConversationStart): void {
-  const key = startKey(conversation)
-  const { startedFrom, active, message, error } = start
-  if (active || message !== undefined || error !== undefined) starts.set(key, start)
-  else starts.delete(key)
-  messageHolds.get(key)?.()
-  messageHolds.delete(key)
-  if (message !== undefined) {
-    const deleted = () => {
-      const store = useGraph.getState()
-      return store.currentIdeaId === conversation.ideaId && !store.graph().cardById(startedFrom)
-    }
-    messageHolds.set(key, holdUnsentText(
-      () => deleted() ? [] : [message],
-      () => active || deleted() ? undefined : updateWords.unsentInConversation,
-    ))
-  }
-  for (const listener of listeners) listener()
+export function conversationStart(
+  ideaId: string | null,
+  conversationCardId: string | undefined,
+  shownOn: string,
+): ConversationStart | undefined {
+  const own = conversationCardId === undefined ? undefined : starts.get(keyOf({ ideaId, cardId: conversationCardId }))
+  if (own) return own
+  return [...starts].find(([key, { conversationCardId: cardId, startedFrom }]) => (
+    startedFrom === shownOn && key === keyOf({ ideaId, cardId })
+  ))?.[1]
 }
 
-export function takeBackConversationMessage(conversationCardId: string): string | undefined {
-  const conversation = onOpenBoard(conversationCardId)
-  const start = starts.get(startKey(conversation))
-  if (!start || start.active || start.message === undefined) return undefined
-  setStart(conversation, { ...start, message: undefined })
-  return start.message
+export function returnedConversationMessage(ideaId: string | null, cardId: string): string | undefined {
+  return returnedMessages.get(keyOf({ ideaId, cardId }))?.text
+}
+
+export function takeReturnedConversationMessage(ideaId: string | null, cardId: string): string | undefined {
+  const key = keyOf({ ideaId, cardId })
+  const returned = returnedMessages.get(key)
+  if (!returned) return undefined
+  returned.release()
+  returnedMessages.delete(key)
+  changed()
+  return returned.text
+}
+
+function isDeleted({ ideaId, cardId }: CardOnBoard): boolean {
+  const { currentIdeaId, ideas, graph } = useGraph.getState()
+  return currentIdeaId === ideaId ? !graph().cardById(cardId) : !ideas.some(({ id }) => id === ideaId)
+}
+
+function holdMessage(card: CardOnBoard, text: string, outOfView?: string): () => void {
+  return holdUnsentText(() => isDeleted(card) ? [] : [text], () => isDeleted(card) ? undefined : outOfView)
+}
+
+function giveBack(card: CardOnBoard, message: string): void {
+  const key = keyOf(card)
+  const earlier = returnedMessages.get(key)
+  earlier?.release()
+  const text = earlier ? `${earlier.text} ${message}` : message
+  returnedMessages.set(key, { text, release: holdMessage(card, text, updateWords.unsentInConversation) })
+  changed()
 }
 
 function failureText(outcome: Extract<ConversationOutcome, { ok: false }>): string {
@@ -79,13 +88,23 @@ async function start(
   message: string | undefined,
   run: (onMessageSaved: () => void) => Promise<ConversationOutcome>,
 ): Promise<void> {
-  const conversation = onOpenBoard(conversationCardId)
-  const key = startKey(conversation)
-  if (starts.get(key)?.active) return
-  setStart(conversation, { startedFrom, active: true, message })
+  const ideaId = useGraph.getState().currentIdeaId
+  const key = keyOf({ ideaId, cardId: conversationCardId })
+  const sender = { ideaId, cardId: startedFrom }
+  if (starts.get(key)?.active) {
+    if (message !== undefined) giveBack(sender, message)
+    return
+  }
+  let unsaved = message
+  const release = message === undefined ? () => {} : holdMessage(sender, message)
+  starts.set(key, { conversationCardId, startedFrom, active: true })
+  changed()
   let error: string | undefined
   try {
-    const outcome = await run(() => setStart(conversation, { startedFrom, active: true }))
+    const outcome = await run(() => {
+      unsaved = undefined
+      release()
+    })
     if (!outcome.ok) {
       if (outcome.reason === 'no-key') useGraph.getState().setKeyPromptOpen(true)
       else error = failureText(outcome)
@@ -93,7 +112,11 @@ async function start(
   } catch {
     error = words.errGeneric
   }
-  setStart(conversation, { startedFrom, active: false, message: starts.get(key)?.message, error })
+  if (error === undefined) starts.delete(key)
+  else starts.set(key, { conversationCardId, startedFrom, active: false, error })
+  if (unsaved !== undefined) giveBack(sender, unsaved)
+  release()
+  changed()
 }
 
 export function startConversation(

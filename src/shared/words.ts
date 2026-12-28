@@ -665,6 +665,8 @@ export const words = {
   errGroupNotCompacted: 'Could not compact a linked Group, so nothing was sent. Compact the Group, then try again.',
   groupChangedMeanwhile: 'It changed while Eido prepared the request. Try again.',
   groupCompactionStopped: 'It was canceled.',
+  groupNeedsCompacting: 'Compact the Group, then try again.',
+  chainPlanChanged: 'The Board or its settings changed before this could run. Try again.',
   conversationProviderChanged: 'The participants, their order, or their AI settings changed. Start a new version to continue.',
   errCouldNotReach: "Couldn't reach AI. Check your key or connection.",
   errHarnessBusy: 'This conversation is already running. Wait for it to finish, or stop it and try again.',
