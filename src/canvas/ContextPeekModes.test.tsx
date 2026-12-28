@@ -459,10 +459,10 @@ describe('Chat mode', () => {
     expect(goTo(history)).toBeNull()
 
     const order = [
+      section(words.peekModifiers),
       row('guidance:ask'),
       section(words.strong),
       history,
-      section(words.peekModifiers),
       section(words.peekAvoid),
     ]
     for (let index = 1; index < order.length; index += 1) {
@@ -869,10 +869,10 @@ describe('Debate mode', () => {
     )
     openAsk()
     const order = [
+      section(words.peekModifiers),
       section(words.peekSpeakers),
       row('guidance:ask'),
       section(words.ctxSharedContext),
-      section(words.peekModifiers),
       section(words.peekAvoid),
     ]
     for (let index = 1; index < order.length; index += 1) {

@@ -766,8 +766,8 @@ describe('owned context surfaces', () => {
     const mods = within(dialog).getByRole('region', { name: words.peekModifiers })
     const avoidRegion = within(dialog).getByRole('region', { name: words.peekAvoid })
     expect(strongSection.compareDocumentPosition(lightSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(lightSection.compareDocumentPosition(mods) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(mods.compareDocumentPosition(avoidRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(mods.compareDocumentPosition(strongSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(lightSection.compareDocumentPosition(avoidRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(avoidRegion).getByRole('heading', { name: 'Avoid' })).toBeVisible()
     const avoid = avoidRegion.querySelector<HTMLElement>('[data-card-id="avoid-note"]')!
     expect(avoid.querySelector('.context-item__avoid-stem')).toBeInTheDocument()

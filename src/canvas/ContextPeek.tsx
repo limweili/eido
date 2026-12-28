@@ -314,7 +314,8 @@ export function ContextPeek({
           renderSection(sectionById('strong')),
           renderSection(sectionById('light')),
         ]
-  rows.push(renderSection(sectionById('mods')), renderSection(sectionById('avoid')))
+  rows.unshift(renderSection(sectionById('mods')))
+  rows.push(renderSection(sectionById('avoid')))
 
   const overviewView = (
     <div ref={sectionsRef} className="context-surface__sections">

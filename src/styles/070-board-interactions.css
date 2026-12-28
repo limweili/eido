@@ -305,16 +305,8 @@
     inset 0 0 0 1px color-mix(in srgb, var(--e-avoid) 40%, transparent),
     var(--e-shadow-chosen);
 }
-.connection-popover[data-role="modifies"] .line-swatch.active {
-  background: color-mix(in srgb, var(--e-mod) 12%, var(--e-wash-base));
-  color: var(--e-mod-ink);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--e-mod) 40%, transparent),
-    var(--e-shadow-chosen);
-}
 .connection-popover .line-swatch:focus-visible,
-.connection-popover[data-polarity="pushesAgainst"] .line-swatch.active:focus-visible,
-.connection-popover[data-role="modifies"] .line-swatch.active:focus-visible {
+.connection-popover[data-polarity="pushesAgainst"] .line-swatch.active:focus-visible {
   outline: none;
   border-color: var(--e-go);
   box-shadow: inset 0 0 0 1px var(--e-go);
