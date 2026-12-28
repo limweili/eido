@@ -168,6 +168,53 @@ describe('resizing the side panel', () => {
 })
 
 describe('switching between previewed files', () => {
+  it('returns to the line that was read in long code, whatever the text above it measures', async () => {
+    let height = 100
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(9_000)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const pieces = [...document.querySelectorAll('.cli-preview__text > span')]
+      const top = pieces.includes(this) ? pieces.indexOf(this) * height - screen.getByLabelText('File contents').scrollTop : 0
+      return new DOMRect(0, top, 0, 0)
+    })
+    await openPreview('long.html', { kind: 'html', name: 'long.html', content: '<p>语</p>\n'.repeat(6_000) })
+    fireEvent.click(screen.getByRole('button', { name: 'View code' }))
+    const body = screen.getByLabelText('File contents')
+    body.scrollTop = 1_250
+    fireEvent.scroll(body)
+    fireEvent.click(screen.getByRole('button', { name: 'Back to preview' }))
+    fireEvent.scroll(body)
+    height = 70
+    fireEvent.click(screen.getByRole('button', { name: 'View code' }))
+    expect(body.scrollTop).toBe(12 * 70 + 50)
+    vi.restoreAllMocks()
+  })
+
+  it('goes straight to the end of long text on End, and leaves other keys and short text to the browser', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(9_000)
+    const text = ['语'.repeat(6_000), '语'].map(code => '```ts\n' + code + '\n```').join('\n\n')
+    render(<OverlayProvider><CliWork workKey="end" text={text} /></OverlayProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Code 1' }))
+    const body = await screen.findByLabelText('File contents')
+    fireEvent.keyDown(body, { key: 'End', shiftKey: true })
+    fireEvent.keyDown(body, { key: 'End', altKey: true })
+    fireEvent.keyDown(body, { key: 'ArrowDown' })
+    expect(body.scrollTop).toBe(0)
+    expect(fireEvent.keyDown(body, { key: 'End' })).toBe(false)
+    expect(body.scrollTop).toBe(9_000)
+    body.scrollTop = 0
+    fireEvent.keyDown(body, { key: 'ArrowDown', metaKey: true })
+    expect(body.scrollTop).toBe(9_000)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Code 2' }))
+    const short = screen.getByLabelText('File contents')
+    short.scrollTop = 0
+    expect(fireEvent.keyDown(short, { key: 'End' })).toBe(true)
+    expect(short.scrollTop).toBe(0)
+    vi.restoreAllMocks()
+  })
+
   it('keeps the code view with the page it was opened on', async () => {
     const text = '```html\n<h1>First</h1>\n```\n\n```html\n<h1>Second</h1>\n```'
     render(<OverlayProvider><CliWork workKey="pages" text={text} /></OverlayProvider>)
