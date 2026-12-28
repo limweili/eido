@@ -7,7 +7,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { harnessEnvironment } from './harnessEnvironment'
-import { CLI_SETUP_INSTALL_SOURCES, listCliModels, resolveDefaultCliCommand, runCliSetup } from './cliSetupProcess'
+import { antigravityVersion, CLI_SETUP_INSTALL_SOURCES, listCliModels, resolveDefaultCliCommand, runCliSetup } from './cliSetupProcess'
 
 vi.mock('cross-spawn', () => ({ default: vi.fn() }))
 vi.mock('./harnessEnvironment', () => ({ harnessEnvironment: vi.fn() }))
@@ -464,6 +464,39 @@ describe('setup cancellation and deadlines', () => {
     expect(fs.rm).toHaveBeenCalledOnce()
   })
 
+  it('says that a tool may still run when its POSIX group survives', async () => {
+    vi.useFakeTimers()
+    const child = fakeChild(44205)
+    vi.mocked(crossSpawn).mockReturnValueOnce(child)
+    const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 'SIGTERM') child.finish(null)
+      return true
+    })
+    const controller = new AbortController()
+    const running = runCliSetup('codex', 'status', controller.signal)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(running).resolves.toBe('still-running')
+    expect(kill).toHaveBeenCalledWith(-44205, 'SIGKILL')
+  })
+
+  it('reports a version check that could not be stopped', async () => {
+    vi.useFakeTimers()
+    const child = fakeChild(44206)
+    vi.mocked(crossSpawn).mockReturnValueOnce(child)
+    vi.mocked(fs.stat).mockRejectedValue(new Error('missing'))
+    vi.spyOn(process, 'kill').mockReturnValue(true)
+    const controller = new AbortController()
+    const stillRunning = vi.fn()
+    const version = antigravityVersion(path.resolve('synthetic-agy'), {}, controller.signal, stillRunning)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(version).resolves.toBeUndefined()
+    expect(stillRunning).toHaveBeenCalled()
+  })
+
   it('cancels while an installer response body is waiting for another chunk', async () => {
     const cancel = vi.fn()
     const response = new Response(new ReadableStream({
@@ -547,15 +580,15 @@ async function useNativeFixtures() {
   return actualFs
 }
 
-async function writeSyntheticStatusCli(directory: string, source: string) {
+async function writeSyntheticStatusCli(directory: string, source: string, name = 'claude') {
   const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   const program = path.join(directory, 'synthetic provider.cjs')
   await actualFs.writeFile(program, source)
   if (process.platform === 'win32') {
-    await actualFs.writeFile(path.join(directory, 'claude.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0synthetic provider.cjs" %*\r\n`)
+    await actualFs.writeFile(path.join(directory, `${name}.cmd`), `@echo off\r\n"${process.execPath}" "%~dp0synthetic provider.cjs" %*\r\n`)
   } else {
     const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`
-    await actualFs.writeFile(path.join(directory, 'claude'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(program)} "$@"\n`, { mode: 0o700 })
+    await actualFs.writeFile(path.join(directory, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(program)} "$@"\n`, { mode: 0o700 })
   }
 }
 
@@ -626,6 +659,37 @@ describe('synthetic native status processes', () => {
     }
   }, 40_000)
 })
+
+it.skipIf(process.platform !== 'win32')('cancels a sign-in behind a .cmd starter and leaves its browser open', async () => {
+  const actualFs = await useNativeFixtures()
+  const directory = await actualFs.mkdtemp(path.join(os.tmpdir(), 'eido setup login '))
+  const record = path.join(directory, 'processes.json')
+  await writeSyntheticStatusCli(directory, [
+    "const {spawn}=require('node:child_process')",
+    "const browser=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true,windowsHide:true})",
+    `require('node:fs').writeFileSync(${JSON.stringify(record)},JSON.stringify({pid:process.pid,browserPid:browser.pid}))`,
+    'setInterval(()=>{},1000)',
+  ].join(';'), 'codex')
+  vi.mocked(harnessEnvironment).mockReturnValue({ ...process.env, PATH: directory })
+  const controller = new AbortController()
+  const running = runCliSetup('codex', 'login', controller.signal)
+  let owned: { pid: number; browserPid: number } | undefined
+  try {
+    await vi.waitFor(async () => {
+      owned = JSON.parse(await actualFs.readFile(record, 'utf8'))
+      expect(owned?.browserPid).toBeGreaterThan(0)
+    }, { timeout: 15_000 })
+    controller.abort()
+    await expect(running).resolves.toBe('cancelled')
+    expect(() => process.kill(owned!.pid, 0)).toThrow()
+    expect(process.kill(owned!.browserPid, 0)).toBe(true)
+  } finally {
+    controller.abort()
+    await running
+    for (const pid of owned ? [owned.pid, owned.browserPid] : []) { try { process.kill(pid, 'SIGKILL') } catch { } }
+    await actualFs.rm(directory, { recursive: true, force: true })
+  }
+}, 40_000)
 
 describe('model lists from an installed AI tool', () => {
   const ask = (provider: Parameters<typeof listCliModels>[0], stdout: string, code = 0) => {

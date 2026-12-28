@@ -1,7 +1,7 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { Effect } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { stopWindowsTree } from './processTree'
+import { stopWindowsToolOnly, stopWindowsTree } from './processTree'
 
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: vi.fn() }))
 
@@ -76,10 +76,57 @@ describe('stopping a Windows tool and its helpers', () => {
     await expect(stop(child)).resolves.toBe(false)
   })
 
+  it.each([['ended', { error: { code: 128 }, ends: true }], ['was stopped', {}]])('remembers a refused helper when the tool %s in the second try', async (_how, second) => {
+    const child = running()
+    windowsAnswers(child, {
+      error: { code: 255 }, stderr: `ERROR: The process with PID ${process.ppid} (child process of PID ${GONE}) could not be terminated.`,
+    }, second)
+    await expect(stop(child)).resolves.toBe(false)
+    expect(execFile).toHaveBeenCalledTimes(2)
+  })
+
   it('leaves a process id alone when its tool has already ended', async () => {
     const child = running()
     child.exitCode = 0
     await expect(stop(child)).resolves.toBe(true)
     expect(execFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('stopping a Windows sign-in without its browser', () => {
+  const signIn = (spawnfile: string) => {
+    const child = Object.assign(running(), { spawnfile })
+    child.kill.mockImplementation(() => { child.exitCode = 1; return true })
+    return child
+  }
+  const powershellAnswers = (error: Error | null, stdout = '') => {
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (...result: unknown[]) => void) => done(error, stdout, '')) as never)
+  }
+  const stopToolOnly = (child: Child, powershell?: string) => Effect.runPromise(stopWindowsToolOnly(child, powershell))
+
+  it('stops a tool that Windows started directly by itself', async () => {
+    const child = signIn('C:\\tools\\codex.exe')
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(true)
+    expect(execFile).not.toHaveBeenCalled()
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it.each([
+    ['cannot be listed', new Error('blocked'), '', 'powershell.exe'],
+    ['goes on', null, String(process.ppid), 'powershell.exe'],
+    ['cannot be looked for', null, '', undefined],
+  ])('says so when the tool behind a .cmd starter %s', async (_reason, error, stdout, powershell) => {
+    const child = signIn('C:\\WINDOWS\\system32\\cmd.exe')
+    powershellAnswers(error, stdout)
+    await expect(stopToolOnly(child, powershell)).resolves.toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('leaves an ended sign-in alone', async () => {
+    const child = signIn('cmd.exe')
+    child.exitCode = 0
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(true)
+    expect(execFile).not.toHaveBeenCalled()
+    expect(child.kill).not.toHaveBeenCalled()
   })
 })

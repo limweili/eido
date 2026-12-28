@@ -1554,9 +1554,10 @@ describe('installed AI harness main session', () => {
   })
 
   it.each([
-    ['taskkill ran out of time twice', false, 2],
-    ['a helper keeps the output of an ended tool open', true, 0],
-  ])('says after Stop that a Windows tool may still run when %s', async (_reason, ended, attempts) => {
+    ['Stop', 'taskkill ran out of time twice', false, 2],
+    ['Stop', 'a helper keeps the output of an ended tool open', true, 0],
+    ['an error', 'a helper keeps the output of an ended tool open', true, 0],
+  ])('says after %s that a Windows tool may still run when %s', async (stop, _reason, ended, attempts) => {
     vi.useFakeTimers()
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
@@ -1579,7 +1580,9 @@ describe('installed AI harness main session', () => {
       void result.then(settled)
       await vi.advanceTimersByTimeAsync(10_000)
       expect(settled).not.toHaveBeenCalled()
-      await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+      expect(child.stdout.destroyed).toBe(false)
+      if (stop === 'Stop') await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+      else child.stdout.write('{"type":"result","subtype":"error"}\n')
       await vi.advanceTimersByTimeAsync(5_000)
       await expect(result).resolves.toEqual({ ok: false, error: 'still-running' })
       expect(execFile).toHaveBeenCalledTimes(attempts)

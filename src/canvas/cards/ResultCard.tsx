@@ -56,7 +56,7 @@ import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
 import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
 
-import { CliWork } from '../CliWork'
+import { CliWork, OnceToolEnded } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
 import { useBoardFolders } from '../useBoardFolders'
 import { ReplyInputs, ReplayReview, useReplyDraft, useReplyDrop, type ReplyDraft } from './ReplyInputs'
@@ -247,6 +247,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
       || key === 'errHarnessPaused'
       || key === 'errHarnessFailed'
       || key === 'errHarnessUnavailable'
+      || key === 'errHarnessStillRunning'
       || key === 'errResearchNotStarted'
       || key === 'errResearchInterrupted'
       || key === 'errResearchUncertain'
@@ -447,12 +448,14 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
               {failureNextStep}
             </Callout>
           ) : showProvisionalCallout ? (
-            <Callout
-              tone={renderedVersion?.provisionalReason === 'failed' ? 'avoid' : 'attention'}
-              className="result-provisional-callout"
-            >
-              {provisionalLabel}
-            </Callout>
+            <OnceToolEnded workKey={renderedVersion!.id}>
+              <Callout
+                tone={renderedVersion?.provisionalReason === 'failed' ? 'avoid' : 'attention'}
+                className="result-provisional-callout"
+              >
+                {provisionalLabel}
+              </Callout>
+            </OnceToolEnded>
           ) : null}
           {renderedVersion && followUpThread && (
             <FollowUpThread

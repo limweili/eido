@@ -54,7 +54,7 @@ import { MessageList, MentionText, ReplyLine, ThreadBody } from './AskReplies'
 import { markMentions, mentionTags } from './mentionTags'
 import { canReply, readingOrder, roomThreads, type RoomReply } from '../../brain/roomReplies'
 import type { RoomMessage } from '../../brain/askMode'
-import { CliWork, openReplyFile, StopTurn } from '../CliWork'
+import { CliWork, OnceToolEnded, openReplyFile, StopTurn } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
 import { changeBoardFolders, useBoardFolders } from '../useBoardFolders'
 import { continueDraftList, DraftFiles, useAskDraft } from './AskDraft'
@@ -974,8 +974,10 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
             style={isGroup || msg.role === 'speaker' ? { background: color } : undefined}
           />
         )}
-        {msg.provisional && !msg.streaming && !msg.error && <span className="t-hint">{words.followUpStopped}</span>}
-        {msg.error && <Callout tone="avoid" className="card-run-callout">{msg.error}</Callout>}
+        {!msg.streaming && (msg.error || msg.provisional) && <OnceToolEnded workKey={msg.id} panel={!inThread}>
+          {msg.error ? <Callout tone="avoid" className="card-run-callout">{msg.error}</Callout>
+            : <span className="t-hint">{words.followUpStopped}</span>}
+        </OnceToolEnded>}
         {resend && <Button variant="quiet" size="compact" className="ask-resend" onClick={() => { setDraft(shown(resend)); focusDraft() }}>Edit and resend</Button>}
         {count}
         {!msg.streaming && !msg.provisional && !msg.error && msg.text.trim() && (

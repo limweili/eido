@@ -8,7 +8,7 @@ import path from 'node:path'
 import { DEFAULT_LOCAL_HARNESS_SETTINGS, type LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs } from '../src/shared/promiseBoundary'
 import { harnessEnvironment } from './harnessEnvironment'
-import { hasNotExited, processExists, sendSignal, stopWindowsTree, waitUntilGone } from './processTree'
+import { hasNotExited, processExists, sendSignal, stopWindowsToolOnly, stopWindowsTree, waitUntilGone } from './processTree'
 
 import { cliModelList, type CliModel, type CliSetupAction, type CliSetupResult } from './cliSetupBridgeContract'
 export type { CliSetupAction, CliSetupResult } from './cliSetupBridgeContract'
@@ -161,7 +161,7 @@ export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, si
 
 const antigravityVersions = new Map<string, string>()
 
-export async function antigravityVersion(command: string, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | undefined> {
+export async function antigravityVersion(command: string, environment: NodeJS.ProcessEnv, signal: AbortSignal, onStillRunning: () => void = () => undefined): Promise<string | undefined> {
   if (!path.isAbsolute(command)) return undefined
   const installed = await stat(command).then(({ mtimeMs, size }) => `${command}|${mtimeMs}|${size}`, () => undefined)
   const known = installed && antigravityVersions.get(installed)
@@ -170,6 +170,7 @@ export async function antigravityVersion(command: string, environment: NodeJS.Pr
   const version = await Effect.runPromise(runProcess(command, ['--version'], os.tmpdir(), environment, 'status').pipe(
     Effect.map((result) => result.kind === 'exited' && result.code === 0 ? result.stdout.trim() : undefined),
     stopWhenAborted(limit, Effect.undefined),
+    Effect.provideService(ReportStillRunning, onStillRunning),
   ))
   if (installed && version) antigravityVersions.set(installed, version)
   return version
@@ -413,10 +414,13 @@ const terminate = Effect.fnUntraced(function* (child: ChildProcess, environment:
   const active = () => hasNotExited(child)
   if (process.platform === 'win32') {
     if (!active()) return true
+    if (scope === 'process') {
+      return yield* stopWindowsToolOnly(child, windowsSystemProgram(environment, 'WindowsPowerShell', 'v1.0', 'powershell.exe'))
+    }
     const program = windowsSystemProgram(environment, 'taskkill.exe')
-    if (scope === 'tree' && program) return yield* stopWindowsTree(child, program)
+    if (program) return yield* stopWindowsTree(child, program)
     child.kill('SIGKILL')
-    return scope === 'process' && (yield* waitUntilGone(active, TERMINATE_JOIN_MS))
+    return false
   }
   const target = scope === 'tree' ? -child.pid : child.pid
   const alive = () => (scope === 'tree' || active()) && processExists(target)

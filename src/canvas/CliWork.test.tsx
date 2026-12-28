@@ -7,7 +7,7 @@ import { OverlayProvider } from '../ui/overlays'
 import { BOARD_FILES_ID } from '../../electron/workspaceBridgeContract'
 import { beginRoomTurn } from '../brain/roomInput'
 import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
-import { CliWork, openReplyFile, StopTurn } from './CliWork'
+import { CliWork, OnceToolEnded, openReplyFile, StopTurn } from './CliWork'
 
 vi.mock('./cleanCliPage', async () => {
   const { cleanedCliPage } = await import('./cliWorkDocuments')
@@ -116,6 +116,20 @@ describe('native work and result preview', () => {
     expect(screen.getByRole('button', { name: 'Couldn’t stop' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('It may still be changing files. Restart your computer to stop it.')
     expect(screen.queryByText(/Stopped after/)).toBeNull()
+  })
+
+  it('says that an answer stopped only when its tool has ended', () => {
+    const run = startCliWork('ending-work', 'codex')
+    const { container } = render(<OnceToolEnded workKey="ending-work">Stopped early.</OnceToolEnded>)
+    expect(screen.queryByText('Stopped early.')).toBeNull()
+    act(() => run.finish('stopped'))
+    expect(screen.getByText('Stopped early.')).toBeInTheDocument()
+    act(() => startCliWork('ending-work', 'codex').finish('still-running'))
+    expect(container).toBeEmptyDOMElement()
+    cleanup()
+    render(<OnceToolEnded workKey="ending-work" panel={false}>Stopped early.</OnceToolEnded>)
+    expect(screen.getByRole('alert')).toHaveTextContent('It may still be changing files.')
+    expect(screen.queryByText('Stopped early.')).toBeNull()
   })
 
   it('takes the question away when the work ends', () => {

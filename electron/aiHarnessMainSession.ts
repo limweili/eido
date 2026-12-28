@@ -372,7 +372,7 @@ const runHarness = (
     if (!command) return failure('unavailable')
     const wantsAcp = request.harness === 'antigravity' && !request.skill && Boolean(request.interactive || request.ideaId)
       && !(yield* findFolders).granted.readOnly.length
-    const agyVersion = wantsAcp ? yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal)) : undefined
+    const agyVersion = wantsAcp ? yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal, () => { stillRunning = true })) : undefined
     const useAcp = wantsAcp && (agyVersion === undefined ? path.isAbsolute(command) : supportsInteractiveAgy(agyVersion))
     yield* stopIfCanceled
     if (request.conversation) conversation = yield* conversations.prepare(request, useAcp ? 'agy-acp' : undefined)

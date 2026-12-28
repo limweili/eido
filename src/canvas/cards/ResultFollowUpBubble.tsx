@@ -2,7 +2,7 @@ import { Copy, FilePlus2 } from 'lucide-react'
 import { memo } from 'react'
 import type { FollowUpInput, FollowUpMessage } from '../../graph/types'
 import { InputReceipts } from './ReplyInputs'
-import { CliWork } from '../CliWork'
+import { CliWork, OnceToolEnded } from '../CliWork'
 import { followCardTextLink } from '../cardLinks'
 import { words } from '../../shared/words'
 import { IconButton } from '../../ui/primitives'
@@ -60,7 +60,7 @@ export const FollowUpBubble = memo(function FollowUpBubble({
         />
       )}
       {message.status === 'stopped' && (
-        <div className="followup-status">{words.followUpStopped}</div>
+        <OnceToolEnded workKey={message.id}><div className="followup-status">{words.followUpStopped}</div></OnceToolEnded>
       )}
       {message.status === 'failed' && (
         <div className="followup-status warn">{words.followUpFailed}</div>
