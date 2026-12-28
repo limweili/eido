@@ -6,7 +6,18 @@ import { startCliWork } from '../brain/cliWork'
 import { OverlayProvider } from '../ui/overlays'
 import { BOARD_FILES_ID } from '../../electron/workspaceBridgeContract'
 import { beginRoomTurn } from '../brain/roomInput'
+import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
 import { CliWork, openReplyFile, StopTurn } from './CliWork'
+
+vi.mock('./cleanCliPage', async () => {
+  const { cleanedCliPage } = await import('./cliWorkDocuments')
+  return {
+    cleanCliPage: vi.fn((page: CliWorkDocument, done: (result: CleanedCliPage | null) => void) => {
+      done(cleanedCliPage(page))
+      return () => {}
+    }),
+  }
+})
 
 const folderId = '11111111-1111-4111-8111-111111111111'
 const fileRef = (path: string) => ({ folderId, path })

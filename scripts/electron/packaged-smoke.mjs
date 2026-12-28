@@ -103,6 +103,7 @@ async function collectPackagedProof() {
   const packagedFiles = new Set(normalizedListing.split(/\r?\n/).filter(Boolean))
   for (const expectedFile of [
     '/dist/index.html',
+    '/dist/assets/cli-page-cleaner.js',
     '/dist-electron/main.cjs',
     '/dist-electron/profile-utility.cjs',
     '/dist-electron/preload.cjs',

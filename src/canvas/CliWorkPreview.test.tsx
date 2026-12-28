@@ -1,9 +1,21 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OverlayProvider } from '../ui/overlays'
+import { cleanCliPage } from './cleanCliPage'
+import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
 import { CliWork } from './CliWork'
+
+vi.mock('./cleanCliPage', async () => {
+  const { cleanedCliPage } = await import('./cliWorkDocuments')
+  return {
+    cleanCliPage: vi.fn((page: CliWorkDocument, done: (result: CleanedCliPage | null) => void) => {
+      done(cleanedCliPage(page))
+      return () => {}
+    }),
+  }
+})
 
 const folderId = '11111111-1111-4111-8111-111111111111'
 
@@ -38,20 +50,44 @@ describe('opening a previewed file outside Eido', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('It may have moved')
   })
 
-  const frame = () => document.querySelector('iframe')!.getAttribute('srcdoc')!
+  const frame = () => waitFor(() => document.querySelector('iframe')!.getAttribute('srcdoc')!)
   const content = '<h1>Sales</h1><script>draw()</script>'
 
   it('shows the drawn page without its script', async () => {
     await openPreview('drawn.html', { kind: 'html', name: 'drawn.html', content, rendered: '<h1>Sales</h1><svg></svg><script>draw()</script>' })
-    expect(frame()).toContain('<svg')
-    expect(frame()).not.toContain('<script')
+    expect(await frame()).toContain('<svg')
+    expect(await frame()).not.toContain('<script')
     expect(screen.queryByText(/only show in a browser/)).toBeNull()
   })
 
   it('says when parts of a page need a browser', async () => {
     await openPreview('failed.html', { kind: 'html', name: 'failed.html', content })
-    expect(frame()).toContain('Sales')
+    expect(await frame()).toContain('Sales')
     expect(screen.getByText(/only show in a browser/)).toBeInTheDocument()
+  })
+
+  it('says so when a page takes too long to clean, and still offers its code and the browser', async () => {
+    let answer: ((result: CleanedCliPage | null) => void) | undefined
+    vi.mocked(cleanCliPage).mockImplementationOnce((_page, done) => { answer = done; return () => {} })
+    await openPreview('heavy.html', { kind: 'html', name: 'heavy.html', content })
+    expect(screen.getByText('Opening…')).toBeInTheDocument()
+    await waitFor(() => expect(answer).toBeDefined())
+    act(() => answer?.(null))
+    expect(screen.getByText('Eido can’t preview this page. Open it in a browser instead.')).toBeInTheDocument()
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'View code' }))
+    expect(screen.getByText(content)).toBeInTheDocument()
+  })
+
+  it('stops cleaning a page when its preview closes', async () => {
+    const stop = vi.fn()
+    const start = vi.fn(() => stop)
+    vi.mocked(cleanCliPage).mockImplementationOnce(start)
+    await openPreview('heavy.html', { kind: 'html', name: 'heavy.html', content })
+    await waitFor(() => expect(start).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }))
+    expect(stop).toHaveBeenCalledOnce()
   })
 
   it('never offers other files to the browser', async () => {

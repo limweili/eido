@@ -3,6 +3,7 @@ import type { Plugin } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { designTokensVitePlugin } from './scripts/vite/designTokensPlugin'
+import { cliPageCleanerPlugin } from './scripts/vite/cliPageCleanerPlugin'
 import { eidoStoragePlugin } from './scripts/vite/storagePlugin'
 import { eidoLinkPreviewPlugin } from './scripts/vite/linkPreviewPlugin'
 
@@ -23,7 +24,7 @@ export default defineConfig({
   server: {
     allowedHosts: true,
   },
-  plugins: [highlightSymbolsPlugin, designTokensVitePlugin(), react(), eidoLinkPreviewPlugin(), eidoStoragePlugin()],
+  plugins: [highlightSymbolsPlugin, designTokensVitePlugin(), react(), cliPageCleanerPlugin(), eidoLinkPreviewPlugin(), eidoStoragePlugin()],
   resolve: {
     alias: [{ find: 'uvu/assert', replacement: fileURLToPath(new URL('./src/shared/assertOk.ts', import.meta.url)) }],
   },
