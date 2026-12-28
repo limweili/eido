@@ -51,7 +51,7 @@
     "test": "vitest run --exclude 'scripts/ci/*.test.mjs' --exclude 'src/**/*.bench.test.ts' --exclude 'src/**/*.perf.test.ts' --exclude 'electron/**/*.perf.test.ts' --exclude 'src/**/*.browser.test.ts'",
     "test:browser": "playwright test --config playwright.interaction.config.ts",
     "test:browser:health": "playwright test --config playwright.interaction.config.ts src/canvas/browserHealth.browser.test.ts",
-    "test:browser:smoke": "playwright test --config playwright.interaction.config.ts src/canvas/connectionPopover.browser.test.ts src/canvas/contextPeek.browser.test.ts src/canvas/resultFollowUp.browser.test.ts src/canvas/unifiedRoom.browser.test.ts",
+    "test:browser:smoke": "playwright test --config playwright.interaction.config.ts src/canvas/connectionPopover.browser.test.ts src/canvas/contextPeek.browser.test.ts src/canvas/resultFollowUp.browser.test.ts src/canvas/unifiedRoom.browser.test.ts src/canvas/cliPagePreview.browser.test.ts",
     "test:browser:production": "npm run build && playwright test --config playwright.production.config.ts",
     "check:imports": "depcruise --config .dependency-cruiser.cjs src electron",
     "check:bundle": "node scripts/ci/bundle-budget.mjs",

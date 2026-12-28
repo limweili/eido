@@ -9,9 +9,8 @@ import { PaneResizeHandle } from '../ui/PaneResizeHandle'
 import { Button, IconButton, Tooltip } from '../ui/primitives'
 import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
+import { cleanCliPage, type CleanedCliPage } from './cleanCliPage'
 import {
-  cliPreviewHtml,
-  cliPreviewNeedsBrowser,
   cliPreviewState,
   cliWorkFileName,
   saveCliWorkDocument,
@@ -214,8 +213,13 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   const image = kind === 'image'
   const empty = !content.trim()
   const code = showSource || /^Code \d+$/.test(name) || /\.(?:[cm]?[jt]sx?|json|css|scss|py|rb|rs|go|sh|sql|ya?ml|toml|xml)$/i.test(name)
-  const needsBrowser = useMemo(() => cliPreviewNeedsBrowser(file), [file])
-  const html = useMemo(() => kind === 'html' && !empty ? cliPreviewHtml(rendered ?? content) : '', [kind, empty, content, rendered])
+  const page = useMemo(() => kind === 'html' && !empty ? { kind, name: '', content, rendered } : null, [kind, empty, content, rendered])
+  const [cleaned, setCleaned] = useState<{ page: CliWorkDocument; result: CleanedCliPage | null }>()
+  const opening = page !== null && cleaned?.page !== page
+  const result = opening ? undefined : cleaned?.result
+  const html = page && result?.html
+
+  useEffect(() => page ? cleanCliPage(page, result => setCleaned({ page, result })) : undefined, [page])
 
   useLayoutEffect(() => {
     const node = body.current
@@ -301,11 +305,15 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
             />
           </div>
         )
+        : opening ? <p className="cli-preview__empty t-hint" role="status">Opening…</p>
+        : page && result === null ? <p className="cli-preview__empty t-prose-s" role="status">
+          Eido can’t preview this page. {onOpenFile ? 'Open it in a browser instead.' : 'Save it, then open it in a browser.'}
+        </p>
         : kind === 'pdf' ? <p className="cli-preview__empty t-prose-s">Save this PDF to open it in your PDF reader.</p>
         : null}
       {html && <iframe className="cli-preview__frame" title={name} tabIndex={-1} hidden={showSource} sandbox="" referrerPolicy="no-referrer" srcDoc={html} />}
     </div>
-    {html && !showSource && !actionErrors[action] && needsBrowser && <p className="cli-preview__notice t-hint" role="status">
+    {html && !showSource && !actionErrors[action] && result.needsBrowser && <p className="cli-preview__notice t-hint" role="status">
       Parts of this page only show in a browser.{onOpenFile ? '' : ' Save it, then open it there.'}
     </p>}
     {actionErrors[action] && <p className="cli-preview__notice t-hint" role="alert">{actionErrors[action]}</p>}
