@@ -1260,6 +1260,86 @@ describe('runConversation with a changed Group', () => {
       },
     })
     expect(useGraph.getState().cards.filter(({ kind }) => kind === 'askAi').map(({ title }) => title)).toEqual(['My own title', 'Name 2'])
+    expect(useGraph.getState().runs.find(({ kind }) => kind === 'conversation')?.conversation?.participants.map(({ name }) => name)).toEqual(['My own title', 'Name 2'])
+  })
+
+  const chooseOtherModel = () => useGraph.setState((state) => ({ settings: { ...state.settings, model: 'other/model' } }))
+  const answering = (instructions: string[], meanwhile: () => void): ConversationStream => async (instruction, options) => {
+    instructions.push(instruction)
+    meanwhile()
+    options.onChunk('reply')
+    return 'reply'
+  }
+
+  it('sends the paid summary in every variation when the person chooses another default model meanwhile', async () => {
+    changedGroup()
+    const instructions: string[] = []
+    const compactionStream = compaction('NEW SUMMARY')
+    expect(await makeConversationVariations('conv', 3, { stream: answering(instructions, chooseOtherModel), compactionStream }))
+      .toMatchObject({ ok: true, status: 'done' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(instructions.map((instruction) => instruction.includes('NEW SUMMARY'))).toEqual([true, true, true])
+  })
+
+  it('pays for no summary that the next variation could not use', async () => {
+    changedGroup()
+    const instructions: string[] = []
+    const compactionStream = compaction('NEW SUMMARY')
+    const stream = answering(instructions, () => {
+      chooseOtherModel()
+      useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'kept' ? { ...item, blocks: [{ id: 'k', text: 'EDITED-FACT' }] } : item),
+      }))
+    })
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(instructions).toHaveLength(1)
+  })
+
+  it.each([
+    ['a file is removed from a Card', { cards: (item: Card) => item.id === 'kept' ? { ...item, assets: [] } : item }],
+    ['a Connection becomes Avoid', { connections: (item: Connection) => item.id === 'c-inside' ? { ...item, polarity: 'pushesAgainst' as const } : item }],
+    ['the prompt of the Group changes', { cards: (item: Card) => item.id === 'facts' ? { ...item, compressionPrompt: 'Only the dates.' } : item }],
+  ])('sends no old summary when, while a name is made, %s', async (_what, change: { cards?: (item: Card) => Card; connections?: (item: Connection) => Connection }) => {
+    changedGroup()
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item.id === 'kept'
+          ? { ...item, assets: [{ id: 'photo', kind: 'image' as const, name: 'photo.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA', size: 3, createdAt: '' }] }
+          : item),
+        card('second', 'note', { groupId: 'facts', blocks: [{ id: 's', text: 'SECOND-FACT' }] }),
+      ],
+      connections: [...state.connections, feed('c-inside', 'kept', 'second')],
+    }))
+    const fake = fakeStream()
+    expect(await runConversation('conv', {
+      stream: fake.stream, compactionStream: compaction('NEW SUMMARY'),
+      generateSpeakerName: async () => {
+        useGraph.setState((state) => ({
+          cards: change.cards ? state.cards.map(change.cards) : state.cards,
+          connections: change.connections ? state.connections.map(change.connections) : state.connections,
+        }))
+        return 'Critic'
+      },
+    })).toMatchObject({ ok: false, message: 'errGroupNotCompacted' })
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('goes on when an empty Group gets its first Card while a name is made', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({
+      cards: state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item.id === 'kept' ? { ...item, groupId: undefined } : item),
+    }))
+    const fake = fakeStream()
+    expect(await runConversation('conv', {
+      stream: fake.stream, compactionStream: compaction('NEW SUMMARY'),
+      generateSpeakerName: async () => {
+        useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'kept' ? { ...item, groupId: 'facts' } : item) }))
+        return 'Critic'
+      },
+    })).toMatchObject({ ok: true, status: 'done' })
+    expect(fake.instructions).toHaveLength(1)
+    expect(fake.instructions[0]).not.toContain('PRIVATE-FACT')
   })
 
   it('makes every variation when the person chooses another default model meanwhile', async () => {

@@ -533,6 +533,21 @@ describe('Conversation Result and Group shared result chrome', () => {
       expect(unsentTexts()).toEqual(['What about Monday?'])
     })
 
+    it('does not wait for the message of a deleted Result when another Board is opened before the run ends', async () => {
+      const { finish } = holdRun()
+      const board = useGraph.getState().currentIdeaId!
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      const { cards } = useGraph.getState()
+      useGraph.setState({ cards: cards.filter(({ id }) => id !== conversationResult.id) })
+      useGraph.setState({ cards: [], currentIdeaId: 'other-board', ideas: [{ id: board }, { id: 'other-board' }] as never })
+      await finish(groupFailure)
+      expect(unsentTexts()).toEqual([])
+      useGraph.setState({ cards, currentIdeaId: board })
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+    })
+
     it('does not show the reason of an earlier Conversation after the Result is linked to another one', async () => {
       const { finish } = holdRun()
       resultCard()

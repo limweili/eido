@@ -50,7 +50,7 @@ import { localProviderCompletions } from './aiProvider'
 import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
 import { conversationProviders } from './conversationProviderIdentity'
 import { resolveCardAiSettings } from './cardAiSettings'
-import { groupDigestInput } from './groupDigestFreshness'
+import { groupDigestCacheKey, groupDigestInput } from './groupDigestFreshness'
 import { words } from '../shared/words'
 
 export type ConversationStream = (
@@ -373,16 +373,19 @@ const PLAN_CHANGED: ConversationOutcome = Object.freeze({
   ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]),
 })
 
-function groupsToCompact(conversationCardId: string): string[] {
-  return conversationGroupsToCompact(useGraph.getState().snapshot(), conversationCardId)
+function groupsToCompact(conversationCardId: string, settings: BoardAiSettings): string[] {
+  return conversationGroupsToCompact({ ...useGraph.getState().snapshot(), aiSettings: settings }, conversationCardId)
 }
 
-function compactedGroupTexts(conversationCardId: string): ReadonlyMap<string, string> {
+function compactedGroupKeys(conversationCardId: string, settings: BoardAiSettings): ReadonlyMap<string, string> {
   const store = useGraph.getState()
-  const board = store.snapshot()
+  const board = { ...store.snapshot(), aiSettings: settings }
   return new Map(conversationCompactedGroups(board, conversationCardId).flatMap((groupId) => {
     const group = store.graph().cardById(groupId)
-    return group ? [[groupId, groupDigestInput(board, group, membersOf(board, groupId))] as const] : []
+    if (!group) return []
+    const members = membersOf(board, groupId)
+    const { model } = resolveCardAiSettings(group, settings)
+    return [[groupId, groupDigestInput(board, group, members) && groupDigestCacheKey(board, group, members, model)] as const]
   }))
 }
 
@@ -421,11 +424,17 @@ async function compactLinkedGroups(
   opts: ConversationRunOptions,
   signal: AbortSignal,
   ideaId: string | null,
+  admittedSettings?: BoardAiSettings,
 ): Promise<ConversationOutcome | undefined> {
   const attempted = new Set<string>()
   for (;;) {
-    const waiting = groupsToCompact(conversationCardId)
+    const liveSettings = useGraph.getState().settings
+    const settings = admittedSettings ?? liveSettings
+    const waiting = groupsToCompact(conversationCardId, settings)
     if (!waiting.length) return undefined
+    const liveKeys = compactedGroupKeys(conversationCardId, liveSettings)
+    const admittedKeys = compactedGroupKeys(conversationCardId, settings)
+    if (waiting.some((id) => liveKeys.get(id) !== admittedKeys.get(id))) return PLAN_CHANGED
     const groupId = waiting.find((id) => !attempted.has(id))
     if (opts.admittedPlan) return notCompacted(waiting[0]!, words.groupNeedsCompacting)
     if (!groupId) return notCompacted(waiting[0]!, words.groupChangedMeanwhile)
@@ -465,7 +474,7 @@ async function runAdmittedConversation(
   let admission = await admitConversationBatch(conversationCardId, opts, variations.length)
   if (signal.aborted) return CANCELED
   if (!admission.admitted) return admission.outcome
-  if (groupsToCompact(conversationCardId).length && !willContinueWithOtherAi(conversationCardId, opts)) {
+  if (groupsToCompact(conversationCardId, admission.settings).length && !willContinueWithOtherAi(conversationCardId, opts)) {
     await admission.executionBatch.finish()
     const stopped = await compactLinkedGroups(conversationCardId, opts, signal, ideaId)
     if (stopped) return stopped
@@ -484,7 +493,7 @@ async function runAdmittedConversation(
       if (isGone(conversationCardId, opts, ideaId)) return PLAN_CHANGED
       if (index) {
         if (plannedReplies(conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
-        const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId)
+        const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, admission.settings)
         if (stoppedVariation) return stoppedVariation
       }
       try {
@@ -615,7 +624,7 @@ async function runConversationVariation(
       throw new ConversationPlanChanged()
     }
     if (isGone(conversationCardId, opts, startedOn)) throw new ConversationGone()
-    const [changedGroup] = groupsToCompact(conversationCardId)
+    const [changedGroup] = groupsToCompact(conversationCardId, batch.settings)
     if (changedGroup) throw new LinkedGroupChanged(changedGroup)
   } catch (error) {
     const cancelled = controller.signal.aborted
@@ -792,7 +801,7 @@ async function runConversationVariation(
   }
 
   const newTitles = new Map<string, string>()
-  const groupTexts = opts.triggeredBy ? new Map<string, string>() : compactedGroupTexts(conversationCardId)
+  const groupKeys = opts.triggeredBy ? new Map<string, string>() : compactedGroupKeys(conversationCardId, batch.settings)
   const generateName = opts.generateSpeakerName
     ?? ((participant: ResolvedParticipant) => defaultGenerateSpeakerName(
       participant,
@@ -823,10 +832,10 @@ async function runConversationVariation(
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
-      const textsNow = compactedGroupTexts(conversationCardId)
-      const changedGroup = [...groupTexts].find(([groupId, text]) => text && text !== textsNow.get(groupId))?.[0]
+      const keysNow = compactedGroupKeys(conversationCardId, batch.settings)
+      const changedGroup = [...groupKeys].find(([groupId, key]) => key && key !== keysNow.get(groupId))?.[0]
       if (changedGroup) {
-        const stillLinked = textsNow.has(changedGroup)
+        const stillLinked = keysNow.has(changedGroup)
         useGraph.getState().failConversationRun(runId, stillLinked ? 'errGroupNotCompacted' : 'chainPlanChanged')
         await executionBatch.release('failed')
         return stillLinked
@@ -840,7 +849,9 @@ async function runConversationVariation(
   if (newTitles.size) {
     for (const [cardId, title] of newTitles) {
       const store = useGraph.getState()
-      if (!store.graph().cardById(cardId)?.title?.trim()) store.setCardTitle(cardId, title)
+      const ownTitle = store.graph().cardById(cardId)?.title?.trim()
+      if (ownTitle) nameByCard.set(cardId, ownTitle)
+      else store.setCardTitle(cardId, title)
     }
     useGraph.getState().updateConversationProvenance(runId, {
       participants: buildProvenance().participants,
@@ -1035,7 +1046,7 @@ export async function runAgentConversation(
 export async function makeConversationVariations(
   conversationCardId: string,
   n = 3,
-  opts: Pick<ConversationRunOptions, 'stream' | 'generateSpeakerName'> = {},
+  opts: Pick<ConversationRunOptions, 'stream' | 'compactionStream' | 'generateSpeakerName'> = {},
 ): Promise<ConversationOutcome> {
   const variations = Array.from({ length: n }, (_, index) => ({
     variationNote: CONVERSATION_VARIATION_NOTES[

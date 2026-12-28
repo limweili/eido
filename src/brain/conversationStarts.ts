@@ -16,10 +16,11 @@ export type ConversationStart = Readonly<{
   error?: string
 }>
 
+type MessageHold = Readonly<{ isCardDeleted: () => boolean; release: () => void }>
 type CardOnBoard = Readonly<{ ideaId: string | null; cardId: string }>
 
 const starts = new Map<string, ConversationStart>()
-const returnedMessages = new Map<string, Readonly<{ text: string; release: () => void }>>()
+const returnedMessages = new Map<string, Readonly<{ text: string; hold: MessageHold }>>()
 const listeners = new Set<() => void>()
 
 const keyOf = ({ ideaId, cardId }: CardOnBoard) => JSON.stringify([ideaId, cardId])
@@ -53,14 +54,19 @@ export function takeReturnedConversationMessage(ideaId: string | null, cardId: s
   const key = keyOf({ ideaId, cardId })
   const returned = returnedMessages.get(key)
   if (!returned) return undefined
-  returned.release()
+  returned.hold.release()
   returnedMessages.delete(key)
   changed()
   return returned.text
 }
 
-function holdMessage({ ideaId, cardId }: CardOnBoard, text: string, outOfView?: string): () => void {
-  let cardDeleted = false
+function holdMessage(
+  { ideaId, cardId }: CardOnBoard,
+  text: string,
+  outOfView?: string,
+  earlierHold?: MessageHold,
+): MessageHold {
+  let cardDeleted = earlierHold?.isCardDeleted() ?? false
   const lookAtCard = () => {
     const { currentIdeaId, cards } = useGraph.getState()
     if (currentIdeaId === ideaId) cardDeleted = !cards.some(({ id }) => id === cardId)
@@ -72,18 +78,21 @@ function holdMessage({ ideaId, cardId }: CardOnBoard, text: string, outOfView?: 
   lookAtCard()
   const stopLooking = useGraph.subscribe((state, before) => { if (state.cards !== before.cards) lookAtCard() })
   const release = holdUnsentText(() => isDeleted() ? [] : [text], () => isDeleted() ? undefined : outOfView)
-  return () => {
-    stopLooking()
-    release()
+  return {
+    isCardDeleted: () => cardDeleted,
+    release: () => {
+      stopLooking()
+      release()
+    },
   }
 }
 
-function giveBack(card: CardOnBoard, message: string): void {
+function giveBack(card: CardOnBoard, message: string, hold?: MessageHold): void {
   const key = keyOf(card)
   const earlier = returnedMessages.get(key)
-  earlier?.release()
   const text = earlier ? `${earlier.text} ${message}` : message
-  returnedMessages.set(key, { text, release: holdMessage(card, text, updateWords.unsentInConversation) })
+  returnedMessages.set(key, { text, hold: holdMessage(card, text, updateWords.unsentInConversation, hold ?? earlier?.hold) })
+  earlier?.hold.release()
   changed()
 }
 
@@ -106,14 +115,14 @@ async function start(
     return
   }
   let unsaved = message
-  const release = message === undefined ? () => {} : holdMessage(sender, message)
+  const hold = message === undefined ? undefined : holdMessage(sender, message)
   starts.set(key, { conversationCardId, startedFrom, active: true })
   changed()
   let error: string | undefined
   try {
     const outcome = await run(() => {
       unsaved = undefined
-      release()
+      hold?.release()
     })
     if (!outcome.ok) {
       if (outcome.reason === 'no-key') useGraph.getState().setKeyPromptOpen(true)
@@ -124,8 +133,8 @@ async function start(
   }
   if (error === undefined) starts.delete(key)
   else starts.set(key, { conversationCardId, startedFrom, active: false, error })
-  if (unsaved !== undefined) giveBack(sender, unsaved)
-  release()
+  if (unsaved !== undefined) giveBack(sender, unsaved, hold)
+  hold?.release()
   changed()
 }
 
