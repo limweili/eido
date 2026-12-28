@@ -55,16 +55,18 @@ describe('Board limit for one run', () => {
     expect(reached).not.toHaveBeenCalled()
   })
 
-  function deleting({ truncated = false, applied = vi.fn(async () => ({ ok: true })) } = {}) {
+  function deleting({ truncated = '', applied = vi.fn(async () => ({ ok: true })) } = {}) {
     const ask = vi.fn(async (_question: { detail?: string }) => true)
-    const query = async ({ recordKinds }: NormalizedProfileQuery) => ({ ok: true, value: {
-      items: recordKinds?.[0] === 'card' ? [{ recordId: 'one', payload: { title: 'A'.repeat(80) } }] : [], truncated,
+    const attached: Array<{ kind: string; recordId: string; parentId: string | null; payload: object }> = []
+    const asRequested = (payload: object, projection: readonly string[] = []) => Object.fromEntries(Object.entries(payload).filter(([name]) => projection.includes(name)))
+    const query = async ({ recordKinds, projection }: NormalizedProfileQuery) => ({ ok: true, value: {
+      items: recordKinds?.[0] === 'card' ? [{ recordId: 'one', payload: { title: 'A'.repeat(80) } }] : attached.filter(({ kind }) => recordKinds?.some(wanted => wanted === kind)).map(item => ({ ...item, payload: asRequested(item.payload, projection) })), truncated: recordKinds?.[0] === truncated,
     } })
     const service = createBoardRunService({ ...board().base, query, applyAgentCommandBatch: applied } as unknown as ProfileGatewaySessionService,
       { ideaId: 'own', memory: createBoardRunMemory(), ask })
     const remove = (expectedRevision = 1, cards = 1) => service.applyAgentCommandBatch!({ version: 1, schemaVersion: 1, expectedRevision, idempotencyKey: 'k', dryRun: false,
       commands: Array.from({ length: cards }, (_, index) => ({ version: 1, id: `c${index}`, name: 'card.delete', payload: { ideaId: 'own', cardId: `card-${index}` } })) } as unknown as ProfileAgentCommandRequest)
-    return { ask, applied, remove }
+    return { ask, applied, attached, remove }
   }
 
   it('refuses a delete that names a later version of the Board than the one it asks about', async () => {
@@ -75,9 +77,10 @@ describe('Board limit for one run', () => {
   })
 
   it.each([
-    ['keeps a yes when the delete did not happen', false, false, 1],
-    ['forgets a yes after the delete', true, false, 2],
-    ['asks every time about a Card that it cannot read in full', false, true, 2],
+    ['keeps a yes when the delete did not happen', false, '', 1],
+    ['forgets a yes after the delete', true, '', 2],
+    ['asks every time about a Card that it cannot read in full', false, 'block', 2],
+    ['asks every time when it cannot read all that goes with a Card', false, 'connection', 2],
   ])('%s', async (_name, ok, truncated, questions) => {
     const { ask, remove } = deleting({ truncated, applied: vi.fn(async () => ({ ok })) })
     await remove()
@@ -85,9 +88,24 @@ describe('Board limit for one run', () => {
     expect(ask).toHaveBeenCalledTimes(questions)
   })
 
+  it.each([
+    ['a Connection', { kind: 'connection', payload: { from: { cardId: 'card-0' }, to: { cardId: 'other' } } }, 2],
+    ['a highlight', { kind: 'highlight', payload: { cardId: 'card-0' } }, 2],
+    ['a result', { kind: 'output', payload: { resultCardId: 'card-0' } }, 2],
+    ['a new version of its result', { kind: 'output-version', parentId: 'result', payload: {} }, 2],
+    ['a Connection between other Cards', { kind: 'connection', payload: { from: { cardId: 'other' }, to: { cardId: 'another' } } }, 1],
+  ])('counts what would go with an approved Card: %s', async (_name, added, questions) => {
+    const { ask, attached, remove } = deleting({ applied: vi.fn(async () => ({ ok: false })) })
+    attached.push({ kind: 'output', recordId: 'result', parentId: 'board:own', payload: { resultCardId: 'card-0' } })
+    await remove()
+    attached.push({ recordId: 'added', parentId: 'board:own', ...added })
+    await remove()
+    expect(ask).toHaveBeenCalledTimes(questions)
+  })
+
   it('tells the agent to use smaller batches when the list is too long to show', async () => {
     const { ask, applied, remove } = deleting()
-    expect(await remove(1, 300)).toMatchObject({ ok: false, message: expect.stringContaining('smaller batches') })
+    expect(await remove(1, 300)).toMatchObject({ ok: false, retryable: true, message: expect.stringContaining('smaller batches') })
     expect(ask).not.toHaveBeenCalled()
     expect(applied).not.toHaveBeenCalled()
   })

@@ -49,7 +49,7 @@ export function createBoardRunService(
   ): Promise<Readonly<{ items: readonly ProfileQueryItem[]; complete: boolean }>> {
     const page = await base.query({
       recordKinds, ownerIds: [boardId], ...filter, limit: 200, byteLimit: 256 * 1024,
-      projection: ['from', 'kind', 'text', 'title', 'to'],
+      projection: ['cardId', 'from', 'kind', 'resultCardId', 'text', 'title', 'to'],
     })
     return page.ok ? { items: page.value.items, complete: !page.value.truncated } : { items: [], complete: false }
   }
@@ -68,7 +68,21 @@ export function createBoardRunService(
     return { name: name.length > 80 ? `${name.slice(0, 79)}…` : name, found: true, content }
   }
 
+  async function deletedWith(cardId: string): Promise<readonly string[] | undefined> {
+    const { items, complete } = await records(['connection', 'highlight', 'output', 'output-version'], {})
+    if (!complete) return undefined
+    const attached = new Set(items.filter(({ payload }) => (
+      [field(payload, 'cardId'), field(payload, 'resultCardId'), anchorCard(payload, 'from'), anchorCard(payload, 'to')].includes(cardId)
+    )).map(({ recordId }) => recordId))
+    return items.filter(({ recordId, parentId }) => attached.has(recordId) || (parentId !== null && attached.has(parentId))).map(({ recordId }) => recordId).sort()
+  }
+
   async function describeCard(cardId: string): Promise<Described> {
+    const [described, attached] = await Promise.all([describeCardText(cardId), deletedWith(cardId)])
+    return { ...described, content: described.content && attached && JSON.stringify([described.content, attached]) }
+  }
+
+  async function describeCardText(cardId: string): Promise<Described> {
     const { name, content } = await readCard(cardId)
     const first = memory.firstNames.get(cardId)
     return { key: `card:${cardId}`, line: first === undefined || first === name ? name : `${first} (now: ${name})`, content }
@@ -79,7 +93,7 @@ export function createBoardRunService(
     const [connection] = (await records(['connection'], { recordIds: [connectionId] })).items
     if (!connection) return { key, line: 'A Connection Eido could not read' }
     const ends = [anchorCard(connection.payload, 'from'), anchorCard(connection.payload, 'to')]
-    const line = (await Promise.all(ends.map(async id => id ? (await describeCard(id)).line : UNREADABLE_CARD))).join(' → ')
+    const line = (await Promise.all(ends.map(async id => id ? (await describeCardText(id)).line : UNREADABLE_CARD))).join(' → ')
     return { key, line, content: JSON.stringify([line, connection.payload]) }
   }
 
@@ -120,7 +134,7 @@ export function createBoardRunService(
         ...(askedCards.length ? ['', `This also deletes the Connections, results and highlights of ${askedCards.length === 1 ? 'this Card' : 'these Cards'}.`] : []),
       ].join('\n'),
     }
-    if (isTooLongToShow(question)) return refuse(DELETE_TOO_LONG)
+    if (isTooLongToShow(question)) return { ...refuse(DELETE_TOO_LONG), retryable: true }
     if (!await ask(question)) return refuse(DELETE_REFUSED)
     for (const { key, content } of asked) if (content !== undefined) memory.approvedDeletes.set(key, content)
     return undefined
