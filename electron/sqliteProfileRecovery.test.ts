@@ -25,6 +25,7 @@ import {
 } from '../src/persistence/profileServiceContract'
 import { SYNTHETIC_PNG_ASSET } from '../src/persistence/fixtures/profileFixtureCorpus'
 import { createCompleteProfileFixture } from '../src/persistence/fixtures/profileLogicalProjectionFixture'
+import { identifyReader } from './sqliteProfileRecovery'
 import { inspectSqliteProfileRevisionDatabase } from './sqliteProfileRevisionStore'
 import {
   acquireSqliteProfileOwner,
@@ -970,6 +971,34 @@ WHERE record_id = 'card-note'`)
     expect(second.openedCopies.splice(0).slice(1)).toEqual([refused])
   })
 
+  it('is recorded under the exact code and SQLite version that read it', async () => {
+    const { save, coordinator, databasePath } = datedCopies()
+    await save('2026-03-10T12:00:00.000Z')
+    await coordinator.close()
+    const owner = new DatabaseSync(`${databasePath}.owner.sqlite`)
+    const recorded = owner.prepare('SELECT reader_id FROM profile_recovery_read_copies').all()
+    owner.close()
+
+    expect(recorded.map((row) => row.reader_id)).toEqual([
+      createHash('sha256')
+        .update(readFileSync(path.join(import.meta.dirname, 'sqliteProfileRecovery.ts')))
+        .update(process.versions.sqlite!)
+        .digest('hex'),
+    ])
+  })
+
+  it('is tied to the bytes of the code that read it, and to nothing when they cannot be read', () => {
+    const folder = path.dirname(disposableDatabasePath())
+    const [first, second] = ['first.cjs', 'second.cjs'].map((name) => path.join(folder, name))
+    writeFileSync(first!, 'reads copies')
+    writeFileSync(second!, 'reads copies differently')
+
+    expect(identifyReader(first!)).toMatch(/^[0-9a-f]{64}$/)
+    expect(identifyReader(first!)).toBe(identifyReader(first!))
+    expect(identifyReader(second!)).not.toBe(identifyReader(first!))
+    expect(identifyReader(path.join(folder, 'missing.cjs'))).toBeUndefined()
+  })
+
   it('is recorded for the version that was running when the Profile opened', async () => {
     let installed = 'version-one'
     const first = countedCopies({ readerId: () => installed })
@@ -1027,13 +1056,18 @@ WHERE record_id = 'card-note'`)
     expect(await copyIds(coordinator)).toEqual(ids.slice(0, 3))
   })
 
-  it('is read again, with the same copies kept, when the record of readings cannot be used', async () => {
+  it.each<[string, (ownerPath: string) => void]>([
+    ['has another shape', (ownerPath) => {
+      const owner = new DatabaseSync(ownerPath)
+      owner.exec('DROP TABLE profile_recovery_read_copies; CREATE TABLE profile_recovery_read_copies (other TEXT)')
+      owner.close()
+    }],
+    ['is damaged on disk', damageReadRecord],
+  ])('is read again, with the same copies kept, when the record of readings %s', async (_problem, damage) => {
     const first = countedCopies()
     const ids = [await first.save('2026-03-10T12:00:00.000Z')]
     await first.coordinator.close()
-    const owner = new DatabaseSync(`${first.databasePath}.owner.sqlite`)
-    owner.exec('DROP TABLE profile_recovery_read_copies; CREATE TABLE profile_recovery_read_copies (other TEXT)')
-    owner.close()
+    damage(`${first.databasePath}.owner.sqlite`)
 
     const { save, coordinator, openedCopies } = countedCopies({ databasePath: first.databasePath })
     ids.unshift(await save('2026-03-10T12:01:00.000Z', undefined, true, 8))
@@ -1428,6 +1462,18 @@ function editCopy(location: string, sql: string): void {
   const database = new DatabaseSync(location)
   expect(Number(database.prepare(sql).run().changes)).toBeGreaterThan(0)
   database.close()
+}
+
+function damageReadRecord(ownerPath: string): void {
+  const owner = new DatabaseSync(ownerPath)
+  owner.exec('PRAGMA journal_mode=DELETE')
+  const page = Number(owner.prepare(`
+SELECT rootpage FROM sqlite_schema WHERE name = 'profile_recovery_read_copies'
+`).get()!.rootpage)
+  const size = Number(owner.prepare('PRAGMA page_size').get()!.page_size)
+  owner.close()
+  const bytes = readFileSync(ownerPath)
+  writeFileSync(ownerPath, bytes.fill(0xee, (page - 1) * size, page * size))
 }
 
 function breakHistory(location: string): void {

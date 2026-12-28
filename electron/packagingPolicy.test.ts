@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 
 const repositoryRoot = path.resolve(import.meta.dirname, '..')
@@ -58,6 +59,22 @@ describe('test package policy', () => {
       'desktop:package:dir',
       'desktop:smoke',
     ])
+  })
+
+  it('builds the Profile utility as one file that identifies itself by its own bytes', async () => {
+    const [bundle, ...others] = [await build({
+      root: repositoryRoot,
+      configFile: path.join(repositoryRoot, 'vite.electron.config.ts'),
+      mode: 'profile-utility',
+      logLevel: 'silent',
+      build: { write: false },
+    })].flat()
+    if (!bundle || !('output' in bundle)) throw new Error('Expected a finished build')
+
+    expect(others).toEqual([])
+    expect(bundle.output.map((file) => file.fileName)).toEqual(['profile-utility.cjs'])
+    expect(bundle.output[0].code.match(/\(__filename\)/g)).toEqual(['(__filename)'])
+    expect(bundle.output[0].code.includes('profile_recovery_read_copies')).toBe(true)
   })
 
   it('marks the test package and its installed Profile', async () => {

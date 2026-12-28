@@ -297,7 +297,7 @@ export function createSqliteProfileRecoveryManager(
   const createOperationId = options.createOperationId ?? (() => randomUUID())
   const hydrateAsset: ProfileAssetHydrator = (payload) => options.blobStore.hydrateAsset(payload)
   const openRuntime = options.openProfileRuntime
-  const readerId = (options.testHooks?.identifyReader ?? identifyRunningReader)()
+  const readerId = (options.testHooks?.identifyReader ?? (() => identifyReader(__filename)))()
 
   const manager: SqliteProfileRecoveryManager = {
     initialize(observed) {
@@ -1410,10 +1410,10 @@ WHERE operation_id = ? AND state IN ('quarantined', 'staged')
   }
 }
 
-function identifyRunningReader(): string | undefined {
+export function identifyReader(codePath: string): string | undefined {
   try {
     return sha256(Buffer.concat([
-      readFileSync(__filename),
+      readFileSync(codePath),
       Buffer.from(process.versions.sqlite!, 'utf8'),
     ]))
   } catch {
