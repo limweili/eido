@@ -42,7 +42,6 @@ type ReadingPosition = {
   previewTop: number
   sourceTop: number
   text?: TextPlace
-  content?: string
   left: number
 }
 
@@ -236,13 +235,13 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   }, [fileId, place, positions, showSource])
 
   useLayoutEffect(() => {
-    if (place.text && place.content !== content) place.text = { ...place.text, end: false }
-    place.content = content
+    if (place.text) place.text = { ...place.text, end: false }
     const node = body.current
     const text = node?.querySelector('.cli-preview__text--long')
     if (!node || !text) return
     const drawn = new ResizeObserver(() => {
       if (place.text?.end) node.scrollTop = node.scrollHeight
+      else if (place.text) showTextPlace(node, place.text)
       place.text = textPlace(node)
     })
     drawn.observe(text)

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CliPreviewText, textPieces, textPlace } from './CliPreviewText'
+import { CliPreviewText, drawSelectedText, isSlowToDraw, textPieces, textPlace } from './CliPreviewText'
 
 afterEach(cleanup)
 
@@ -53,7 +53,7 @@ describe('text in the side preview', () => {
   })
 
   it('is at the end only after scrolling there, not when everything fits', () => {
-    const body = render(<div><CliPreviewText text={'语'.repeat(6_000)} code /></div>).container.firstElementChild as HTMLElement
+    const body = render(<div><CliPreviewText text={'ब'.repeat(21_000)} code /></div>).container.firstElementChild as HTMLElement
     vi.spyOn(body, 'clientHeight', 'get').mockReturnValue(500)
     const height = vi.spyOn(body, 'scrollHeight', 'get').mockReturnValue(500)
     expect(textPlace(body)?.end).toBe(false)
@@ -64,11 +64,40 @@ describe('text in the side preview', () => {
     expect(textPlace(body)?.end).toBe(false)
   })
 
-  it('leaves pieces of long text undrawn until they are near the reader', () => {
-    const long = (text: string) => render(<CliPreviewText text={text} code={false} />).container.querySelector('pre')!.className.includes('--long')
-    expect(long('a'.repeat(200_000))).toBe(false)
-    expect(long('a'.repeat(200_001))).toBe(true)
-    expect(long('é'.repeat(5_000))).toBe(false)
-    expect(long('é'.repeat(5_001))).toBe(true)
+  it('draws the pieces at both ends of a selection, and lets them go afterwards', () => {
+    const body = render(<div><CliPreviewText text={'ब'.repeat(21_000)} code /></div>).container.firstElementChild as HTMLElement
+    const pieces = [...body.querySelectorAll<HTMLElement>('pre > span')]
+    const drawn = () => pieces.flatMap((piece, index) => piece.style.contentVisibility === 'visible' ? [index] : [])
+    getSelection()!.setBaseAndExtent(pieces[6].firstChild!, 5, pieces[2].firstChild!, 5)
+    drawSelectedText(body)
+    expect(drawn()).toEqual([2, 6])
+    getSelection()!.collapse(pieces[4].firstChild, 5)
+    drawSelectedText(body)
+    expect(drawn()).toEqual([4])
+    getSelection()!.removeAllRanges()
+    drawSelectedText(body)
+    expect(drawn()).toEqual([])
+  })
+
+  it.each([
+    ['code with accents', '  const café = 1 // é\n'.repeat(45_000)],
+    ['a book in Chinese', '这是一个段落。\n'.repeat(12_000)],
+    ['a readme with emoji', '## 🚀 Getting started ✅ now\n'.repeat(4_000)],
+    ['a long letter in Hindi', 'हमें फिर से बात करनी चाहिए। '.repeat(900)],
+    ['plain text', 'a'.repeat(1_000_000)],
+  ])('draws all of %s', (_, text) => {
+    expect(isSlowToDraw(text)).toBe(false)
+    expect(render(<CliPreviewText text={text} code />).container.querySelector('.cli-preview__text--long')).toBeNull()
+  })
+
+  it.each([
+    ['very much special text', 'é'.repeat(100_000), 'é'],
+    ['much text in a complex script', 'ब'.repeat(20_000), 'ब'],
+    ['very many different characters', Array.from({ length: 2_500 }, (_, i) => String.fromCharCode(0x4e00 + i)).join(''), 'é'],
+    ['very many lines and tabs', 'a\tb\n'.repeat(99_999) + '\t', '\n'],
+  ])('leaves %s undrawn until it is near the reader', (_, text, more) => {
+    expect(isSlowToDraw(text)).toBe(false)
+    expect(isSlowToDraw(text + more)).toBe(true)
+    expect(render(<CliPreviewText text={text + more} code />).container.querySelector('.cli-preview__text--long')).not.toBeNull()
   })
 })

@@ -177,7 +177,7 @@ describe('switching between previewed files', () => {
       const top = pieces.includes(this) ? pieces.indexOf(this) * height - screen.getByLabelText('File contents').scrollTop : 0
       return new DOMRect(0, top, 0, 0)
     })
-    await openPreview('long.html', { kind: 'html', name: 'long.html', content: '<p>语</p>\n'.repeat(6_000) })
+    await openPreview('long.html', { kind: 'html', name: 'long.html', content: '<p>बबबब</p>\n'.repeat(6_000) })
     fireEvent.click(screen.getByRole('button', { name: 'View code' }))
     const body = screen.getByLabelText('File contents')
     body.scrollTop = 1_250
@@ -193,7 +193,7 @@ describe('switching between previewed files', () => {
   it('goes straight to the end of long text on End, and leaves other keys and short text to the browser', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(9_000)
-    const text = ['语'.repeat(6_000), '语'].map(code => '```ts\n' + code + '\n```').join('\n\n')
+    const text = ['ब'.repeat(21_000), 'ब'].map(code => '```ts\n' + code + '\n```').join('\n\n')
     render(<OverlayProvider><CliWork workKey="end" text={text} /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'Code 1' }))
     const body = await screen.findByLabelText('File contents')
@@ -212,6 +212,19 @@ describe('switching between previewed files', () => {
     short.scrollTop = 0
     expect(fireEvent.keyDown(short, { key: 'End' })).toBe(true)
     expect(short.scrollTop).toBe(0)
+    vi.restoreAllMocks()
+  })
+
+  it('stops following the selection when the file closes', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    const follow = vi.spyOn(document, 'addEventListener')
+    const stop = vi.spyOn(document, 'removeEventListener')
+    const listeners = (spy: typeof follow) => spy.mock.calls.filter(([type]) => type === 'selectionchange').map(([, listener]) => listener)
+    await openPreview('long.txt', { kind: 'text', name: 'long.txt', content: 'ब'.repeat(21_000) })
+    const [listener] = listeners(follow).slice(-1)
+    expect(listener).toBeTypeOf('function')
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }))
+    expect(listeners(stop)).toContain(listener)
     vi.restoreAllMocks()
   })
 

@@ -1,14 +1,17 @@
 import { memo, type CSSProperties } from 'react'
 import '../styles/128-cli-preview.css'
 
-const LONG_PLAIN_TEXT = 200_000
-const LONG_TEXT = 5_000
-
 export type TextPlace = Readonly<{ piece: number; offset: number; end: boolean }>
 
 function isPlain(text: string): boolean {
   return /^[\t\n\r -~]*$/.test(text)
     && !text.split('\n').some(line => line.length > 1_000 && line.split(/[\t\r]/).length > 1_000)
+}
+
+export function isSlowToDraw(text: string): boolean {
+  const special = text.replace(/[\0-~]+/g, '')
+  const complex = special.replace(/[^\u0300-\u036f\u0590-\u1dff\u200b-\u200f\u202a-\u202e\u2066-\u2069\ua4d0-\uabff\ud800-\udbff\ufb00-\ufdff\ufe70-\ufefe]+/g, '')
+  return special.length > 100_000 || complex.length > 20_000 || new Set(special).size > 2_500 || text.split(/[\t\r\n]/).length > 200_000
 }
 
 export function textPieces(text: string): string[] {
@@ -23,7 +26,7 @@ function estimatedSize(piece: string): CSSProperties {
 }
 
 export const CliPreviewText = memo(function CliPreviewText({ text, code }: { text: string; code: boolean }) {
-  const long = text.length > (isPlain(text) ? LONG_PLAIN_TEXT : LONG_TEXT)
+  const long = isSlowToDraw(text)
   return <pre className={'cli-preview__text t-prose-s' + (code ? ' cli-preview__text--code' : '') + (long ? ' cli-preview__text--long' : '')}>
     {textPieces(text).map((piece, index) => <span key={index} style={long ? estimatedSize(piece) : undefined}>{piece}</span>)}
   </pre>
@@ -43,7 +46,12 @@ export function textPlace(body: HTMLElement): TextPlace | undefined {
 export function drawSelectedText(body: HTMLElement): void {
   const selection = document.getSelection()
   const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined
-  for (const piece of longPieces(body)) piece.style.contentVisibility = range?.intersectsNode(piece) ? 'visible' : ''
+  const selected: HTMLElement[] = []
+  for (const piece of longPieces(body)) {
+    if (range?.intersectsNode(piece)) selected.push(piece)
+    else piece.style.contentVisibility = ''
+  }
+  for (const piece of [selected[0], selected[selected.length - 1]]) piece?.style.setProperty('content-visibility', 'visible')
 }
 
 export function showTextPlace(body: HTMLElement, { piece, offset }: TextPlace): void {
