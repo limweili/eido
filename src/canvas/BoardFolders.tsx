@@ -17,8 +17,8 @@ const REFUSALS: Record<FolderRefusal, string> = {
   'other-drive': 'A read-only folder can’t have the same path as an editable folder on another drive.',
   'hidden-share': 'Eido can’t tell if a network folder overlaps a read-only folder. Remove any missing folder first, or choose the folder by its path on this computer.',
   network: 'AI tools can’t read a network folder as read-only. Copy it to this computer first.',
-  protected: 'Choose a project folder, not your home folder, a whole drive or Eido’s own data.',
-  unchecked: 'Eido couldn’t compare this folder with your home folder and its own data, so nothing changed. If your home folder is on a network computer, check that it is on. Then try again.',
+  protected: 'Choose a project folder, not your home folder, a whole drive or share, or Eido’s own data.',
+  unchecked: 'Eido couldn’t compare this folder with your home folder and its own data, so nothing changed. If your home folder is on a network computer, check that it is on. You can also choose the folder by its path on this computer.',
 }
 
 function folderStatus({ unchecked, silent, unavailable, readOnly }: BoardFolders['folders'][number]): string {

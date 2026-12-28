@@ -97,7 +97,8 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
 
   it('waits for a slow answer about a folder on this computer instead of refusing the share', async (context) => {
     await needsShare(context)
-    const instance = open(50)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const instance = open()
     await pick('slow', 'reference')
     await instance.addBoardFolder('board-a', true)
     await pick('work')
@@ -105,7 +106,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
     disk.slow = path.join(root, 'slow')
     const adding = instance.addBoardFolder('board-a')
     await reached
-    await new Promise(resolve => setTimeout(resolve, 200))
+    await vi.advanceTimersByTimeAsync(600_000)
     answer()
     const added = await adding
     expect(added.refused).toBeUndefined()
@@ -233,8 +234,11 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
       expect(folders.map(({ silent, unchecked }) => [silent, unchecked])).toEqual([[true, undefined]])
     })
 
-    it('says that it could not check a folder whose parent cannot be read', async () => {
+    it('says that it could not check a folder whose parent cannot be read, unless its path is enough to refuse it', async () => {
       const instance = guarded()
+      await pick('users', 'ada')
+      disk.failing = path.dirname(picked)
+      await expect(instance.addBoardFolder('board-a')).resolves.toEqual({ folders: [], refused: 'protected' })
       await pick('users', 'ada', 'project')
       disk.failing = path.dirname(picked)
       await expect(instance.addBoardFolder('board-a')).resolves.toEqual({ folders: [], refused: 'unchecked' })

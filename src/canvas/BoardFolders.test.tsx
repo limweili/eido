@@ -210,6 +210,18 @@ describe('Board folder access', () => {
       expect(screen.getByText('Can edit')).toBeVisible()
     })
 
+    it('drops the reason that a folder was not checked once every folder answers again', async () => {
+      await openMenu()
+      addBoardFolder.mockResolvedValueOnce({ ...silent, refused: 'unchecked' })
+      fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('so nothing changed'))
+      await later(3_000)
+      expect(screen.getByRole('status')).toHaveTextContent('so nothing changed')
+      boardFolders.mockResolvedValue(first)
+      await later(5_000)
+      expect(screen.getByRole('status')).toHaveTextContent('Agents can read and edit files here.')
+    })
+
     it('starts no check while a folder change runs', async () => {
       const button = await openMenu()
       let choose!: (set: BoardFolders) => void

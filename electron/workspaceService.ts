@@ -402,12 +402,11 @@ export function createWorkspaceService(options: Readonly<{
       [...(options.protectedDirectories ?? []), ...(options.root ? [options.root] : [])],
       locate, { concurrency: 'unbounded' },
     )
+    if (isProtectedWorkspacePath(folder.path, home, protectedPaths)) return yield* new WorkspaceFolderProtected()
     const parent = yield* files(() => stat(path.dirname(folder.path), { bigint: true })).pipe(
       Effect.mapError(failure => isSilent(failure) ? failure : new WorkspaceFolderUnchecked()),
     )
-    if (String(parent.dev) !== folder.device || isProtectedWorkspacePath(folder.path, home, protectedPaths)) {
-      return yield* new WorkspaceFolderProtected()
-    }
+    if (String(parent.dev) !== folder.device) return yield* new WorkspaceFolderProtected()
     yield* refuseProtectedOnDisk(folder, home, protectedPaths, diskLookupMs)
   })
 
