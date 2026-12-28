@@ -26,6 +26,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
   persistSession: boolean
   ignoreProjectInstructions?: boolean
   workspaceRoots?: readonly string[]
+  readableRoots?: readonly string[]
   skill?: Readonly<{ name: string; args: string }>
   write(message: JsonRecord): void
   onDelta(text: string): void
@@ -138,7 +139,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
       if (typeof item.text === 'string' && item.text) showWriting(id, item.text)
       return
     }
-    const activity = activityForCodexItem(item, options.workspaceRoots?.length ? options.workspaceRoots : [options.cwd])
+    const activity = activityForCodexItem(item, options.readableRoots?.length ? options.readableRoots : skillDirectories)
     if (activity) options.onActivity?.(activity, id)
   }
 

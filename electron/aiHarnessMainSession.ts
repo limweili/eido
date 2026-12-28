@@ -26,6 +26,7 @@ import type {
   AiHarnessSteerRequest,
   AiHarnessSteerResult,
 } from './aiHarnessBridgeContract'
+import type { WorkspaceRoots } from './workspaceBridgeContract'
 import {
   AI_HARNESS_EVENT_CHANNEL,
 } from './aiHarnessBridgeContract'
@@ -105,7 +106,7 @@ export function createInstalledAiHarnessMainSession({
   spawnProcess?: SpawnHarnessProcess
   prepareHarnessAssets?: PrepareHarnessAssets
   conversationRoot?: string
-  resolveWorkspaceRoots?: (id: string | undefined, ideaId: string) => Promise<readonly string[]>
+  resolveWorkspaceRoots?: (id: string | undefined, ideaId: string) => Promise<WorkspaceRoots>
   boardFilesDirectory?: (ideaId: string) => Promise<string | undefined>
 }>): InstalledAiHarnessMainSession {
   const active = new Map<string, ActiveRun>()
@@ -169,7 +170,7 @@ const runHarness = (
   spawnProcess: SpawnHarnessProcess | undefined,
   prepareHarnessAssets: PrepareHarnessAssets | undefined,
   conversations: Conversations,
-  resolveWorkspaceRoots?: (id: string | undefined, ideaId: string) => Promise<readonly string[]>,
+  resolveWorkspaceRoots?: (id: string | undefined, ideaId: string) => Promise<WorkspaceRoots>,
   boardFilesDirectory?: (ideaId: string) => Promise<string | undefined>,
 ): Effect.Effect<AiHarnessRunResult> => Effect.suspend(() => {
   let temporaryDirectory: string | undefined
@@ -181,6 +182,7 @@ const runHarness = (
   let escalation: Fiber.Fiber<void> | undefined
   let windowsTermination: Fiber.Fiber<void> | undefined
   let streamedText = ''
+  let codexWrote = false
   let bufferedAnswer = ''
   let selectedWorkspace: string | undefined
   const steps = new Map<string, { step: number; sent: string }>()
@@ -305,23 +307,24 @@ const runHarness = (
   const stopIfCanceled = Effect.suspend(() => canceled ? Effect.fail(new RunCanceled()) : Effect.void)
 
   const findFolders = Effect.gen(function* () {
-    if (!request.ideaId) return { grantedRoots: [], workspaceRoots: [] }
+    if (!request.ideaId) return { granted: { editable: [], readOnly: [] }, workspaceRoots: [] }
     const ideaId = request.ideaId
     if (!resolveWorkspaceRoots) return yield* new WorkspaceUnavailable()
-    const grantedRoots = yield* Effect.tryPromise({
-      try: async () => [...await resolveWorkspaceRoots(request.workspaceId, ideaId)],
+    const granted = yield* Effect.tryPromise({
+      try: () => resolveWorkspaceRoots(request.workspaceId, ideaId),
       catch: () => new WorkspaceUnavailable(),
     })
     const paths = process.platform === 'win32' ? path.win32 : path.posix
-    if (Boolean(request.workspaceId) !== Boolean(grantedRoots.length) || grantedRoots.some((root) => !paths.isAbsolute(root))) {
+    const roots = [...granted.editable, ...granted.readOnly]
+    if (Boolean(request.workspaceId) !== Boolean(roots.length) || roots.some((root) => !paths.isAbsolute(root))) {
       return yield* new WorkspaceUnavailable()
     }
-    if (grantedRoots.length || !boardFilesDirectory) return { grantedRoots, workspaceRoots: grantedRoots }
+    if (granted.editable.length || !boardFilesDirectory) return { granted, workspaceRoots: granted.editable }
     const files = yield* Effect.tryPromise({
       try: () => boardFilesDirectory(ideaId),
       catch: () => new WorkspaceUnavailable(),
     }).pipe(Effect.orElseSucceed(() => undefined))
-    return { grantedRoots, workspaceRoots: files ? [files] : grantedRoots }
+    return { granted, workspaceRoots: files ? [files] : [] }
   })
 
   const perform = Effect.gen(function* () {
@@ -331,6 +334,7 @@ const runHarness = (
     yield* stopIfCanceled
     if (!command) return failure('unavailable')
     const useAcp = Boolean(request.interactive && request.harness === 'antigravity'
+      && !(yield* findFolders).granted.readOnly.length
       && supportsInteractiveAgy(yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal))))
     yield* stopIfCanceled
     if (request.conversation) conversation = yield* conversations.prepare(request, useAcp ? 'agy-acp' : undefined)
@@ -341,13 +345,24 @@ const runHarness = (
     if (!conversation) temporaryDirectory = prepared.directory
     yield* stopIfCanceled
     const input = conversation?.threadId && !request.skill ? request.conversation!.message : request.prompt
-    const prompt = promptWithAssets(!request.skill && input.trimStart().startsWith('/') ? `## Question\n\n${input}` : input, prepared)
-    const { grantedRoots, workspaceRoots } = yield* findFolders
+    const { granted, workspaceRoots } = yield* findFolders
+    const readableRoots = [...workspaceRoots, ...granted.readOnly]
+    const prompt = promptWithReadOnlyFolders(
+      promptWithAssets(!request.skill && input.trimStart().startsWith('/') ? `## Question\n\n${input}` : input, prepared),
+      granted.readOnly,
+    )
     selectedWorkspace = workspaceRoots[0]
     yield* stopIfCanceled
     const cwd = selectedWorkspace ?? conversation?.directory ?? prepared.directory ?? os.tmpdir()
     const launch = () => {
-      const started = (spawnProcess ?? crossSpawn as SpawnHarnessProcess)(command, argsFor(request, conversation?.threadId, selectedWorkspace && prepared.allPaths.length > 0 ? prepared.directory : undefined, workspaceRoots, useAcp), {
+      const started = (spawnProcess ?? crossSpawn as SpawnHarnessProcess)(command, argsFor(request, {
+        threadId: conversation?.threadId,
+        attachmentDirectory: selectedWorkspace && prepared.allPaths.length > 0 ? prepared.directory : undefined,
+        roots: workspaceRoots,
+        readOnlyRoots: granted.readOnly,
+        commands: granted.editable.length > 0,
+        useAcp,
+      }), {
         cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -364,6 +379,7 @@ const runHarness = (
         cwd,
         prompt,
         workspaceRoots,
+        readableRoots,
         threadId: conversation?.threadId,
         onActivity: reportActivity,
         onProgress: reportProgress,
@@ -392,15 +408,18 @@ const runHarness = (
         ...shared,
         imagePaths: prepared.imagePaths,
         persistSession: Boolean(conversation),
-        ignoreProjectInstructions: !request.workspaceId,
+        ignoreProjectInstructions: !granted.editable.length,
         skill: request.skill,
-        onWriting: watchWriting,
+        onWriting: (text) => {
+          codexWrote = true
+          watchWriting(text)
+        },
         onDelta: append,
       }) : undefined
       const sameWorkspace = async () => {
         if (!resolveWorkspaceRoots || !request.ideaId) return false
         const roots = await resolveWorkspaceRoots(request.workspaceId, request.ideaId)
-        return roots.length === grantedRoots.length && roots.every((root, index) => root === grantedRoots[index])
+        return sameRoots(roots.editable, granted.editable) && sameRoots(roots.readOnly, granted.readOnly)
       }
       const receiver = acp ?? codex
       protocol = receiver
@@ -414,7 +433,7 @@ const runHarness = (
           try { receiver.receive(JSON.parse(line)) } catch { fail() }
           return
         }
-        const parsed = parseOutputLine(request.harness, line, workspaceRoots, claude)
+        const parsed = parseOutputLine(request.harness, line, readableRoots, claude)
         if (!parsed) return
         if (parsed.error) { fail(); return }
         if (parsed.activity) reportActivity(parsed.activity, parsed.activityId)
@@ -473,7 +492,9 @@ const runHarness = (
     yield* stopIfCanceled
     if (exit.unavailable) return failure('unavailable')
     if (repeating) return failure('repeating')
-    if (failed || (exit.code !== 0 && !(protocolCompleted && (protocol || windowsTermination)))) return failure('failed')
+    if (failed || (exit.code !== 0 && !(protocolCompleted && (protocol || windowsTermination)))) {
+      return failure(!codexWrote && usesReadOnlySandbox(request.harness, granted.readOnly) ? 'read-only-unsupported' : 'failed')
+    }
     if (!protocolCompleted || (conversation?.threadId && threadId !== conversation.threadId)) return failure('incompatible-output')
     if (fallbackText !== undefined) {
       if (priorAntigravityResponses) {
@@ -511,16 +532,25 @@ const runHarness = (
   )
 })
 
+function usesReadOnlySandbox(harness: AiHarnessRunRequest['harness'], readOnlyRoots: readonly string[]): boolean {
+  return harness === 'codex' && process.platform === 'win32' && readOnlyRoots.length > 0
+}
+
 function argsFor(
   request: AiHarnessRunRequest,
-  threadId?: string,
-  attachmentDirectory?: string,
-  roots: readonly string[] = [],
-  useAcp = false,
+  { threadId, attachmentDirectory, roots, readOnlyRoots, commands, useAcp }: Readonly<{
+    threadId?: string
+    attachmentDirectory?: string
+    roots: readonly string[]
+    readOnlyRoots: readonly string[]
+    commands: boolean
+    useAcp: boolean
+  }>,
 ): string[] {
   const model = request.model.trim()
   const additionalDirectories = roots.slice(1)
-  const access = { files: roots.length > 0, commands: Boolean(request.workspaceId) }
+  const access = { files: roots.length > 0, commands }
+  const readOnlyPaths = [...(attachmentDirectory ? [attachmentDirectory] : []), ...readOnlyRoots]
   switch (request.harness) {
     case 'claude-code':
       return [
@@ -536,13 +566,16 @@ function argsFor(
         ...(threadId ? ['--resume', threadId] : []),
         '--permission-mode', access.files ? 'acceptEdits' : 'dontAsk',
         '--permission-prompts', 'none',
-        '--settings', JSON.stringify(claudePermissions(access, attachmentDirectory)),
+        '--settings', JSON.stringify(claudePermissions(access, readOnlyPaths)),
         ...(additionalDirectories.length ? ['--add-dir', ...additionalDirectories] : []),
         ...(model && model !== 'default' ? ['--model', model] : []),
         ...claudeEffortArgs(request.reasoningEffort),
       ]
     case 'codex':
-      return ['app-server', '--listen', 'stdio://']
+      return [
+        ...(usesReadOnlySandbox(request.harness, readOnlyRoots) ? ['-c', 'windows.sandbox=mxc'] : []),
+        'app-server', '--listen', 'stdio://',
+      ]
     case 'antigravity':
       {
         const antigravityModel = antigravityModelFor(model)
@@ -550,9 +583,9 @@ function argsFor(
           toolPermission: 'proceed-in-sandbox',
           allowNonWorkspaceAccess: false,
           permissions: {
-            allow: ['read_url(*)', ...(attachmentDirectory ? [`read_file(${attachmentDirectory})`] : [])],
+            allow: ['read_url(*)', ...readOnlyPaths.map((directory) => `read_file(${directory})`)],
             ask: [],
-            deny: [...(access.files ? [] : ['write_file(*)']), ...(access.commands ? [] : ['command(*)'])],
+            deny: [...(access.files ? readOnlyRoots.map((directory) => `write_file(${directory})`) : ['write_file(*)']), ...(access.commands ? [] : ['command(*)'])],
           },
         })
         const directories = additionalDirectories.flatMap((directory) => ['--add-dir', directory])
@@ -573,13 +606,13 @@ function argsFor(
   }
 }
 
-function claudePermissions(access: Readonly<{ files: boolean; commands: boolean }>, attachmentDirectory?: string) {
+function claudePermissions(access: Readonly<{ files: boolean; commands: boolean }>, readOnlyPaths: readonly string[]) {
   const sandboxedCommands = access.commands && process.platform !== 'win32'
   return {
     permissions: {
-      allow: ['WebSearch', 'WebFetch', ...(attachmentDirectory ? [`Read(${claudeDirectoryPattern(attachmentDirectory)})`] : [])],
+      allow: ['WebSearch', 'WebFetch', ...readOnlyPaths.map((directory) => `Read(${claudeDirectoryPattern(directory)})`)],
       deny: [
-        ...(attachmentDirectory ? [`Edit(${claudeDirectoryPattern(attachmentDirectory)})`] : []),
+        ...readOnlyPaths.map((directory) => `Edit(${claudeDirectoryPattern(directory)})`),
         ...(!access.files ? ['Edit', 'Write', 'NotebookEdit'] : []),
         ...(!sandboxedCommands ? ['Bash', 'PowerShell', 'Monitor'] : []),
       ],
@@ -591,7 +624,7 @@ function claudePermissions(access: Readonly<{ files: boolean; commands: boolean 
         failIfUnavailable: true,
         autoAllowBashIfSandboxed: true,
         allowUnsandboxedCommands: false,
-        ...(attachmentDirectory ? { filesystem: { denyWrite: [attachmentDirectory] } } : {}),
+        ...(readOnlyPaths.length ? { filesystem: { denyWrite: readOnlyPaths } } : {}),
       },
     } : {}),
   }
@@ -654,6 +687,20 @@ function promptWithAssets(prompt: string, assets: PreparedAssets): string {
     'The following local files are part of the user context. Use the harness file tools to inspect them when relevant:',
     ...assets.allPaths.map((filePath, index) => `${index + 1}. ${filePath}`),
   ].join('\n\n')
+}
+
+function promptWithReadOnlyFolders(prompt: string, folders: readonly string[]): string {
+  if (folders.length === 0) return prompt
+  return [
+    prompt,
+    '## READ-ONLY FOLDERS',
+    'You can read and search the files in these folders, but you cannot change them. Save any new or edited file in the current folder instead:',
+    ...folders.map((folder, index) => `${index + 1}. ${folder}`),
+  ].join('\n\n')
+}
+
+function sameRoots(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((root, index) => root === right[index])
 }
 
 function promptForHarness(harness: AiHarnessRunRequest['harness'], prompt: string, skill?: AiHarnessRunRequest['skill']): string {

@@ -7,13 +7,15 @@ import os from 'node:os'
 import { Data, Effect, Semaphore } from 'effect'
 import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs, runRejectingUntagged } from '../src/shared/promiseBoundary'
-import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceSkill } from './workspaceBridgeContract'
+import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type FolderRefusal, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceRoots, type WorkspaceSkill } from './workspaceBridgeContract'
 import { discoverWorkspaceSkills } from './workspaceSkillCatalog'
 import { resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
 
 const MAX_TEXT_BYTES = 1024 * 1024
 const MAX_BINARY_BYTES = 8 * 1024 * 1024
 type Binding = WorkspaceDescription & Readonly<{ path: string; device: string; inode: string; birthtime: string }>
+type FolderAccess = Pick<Binding, 'path' | 'device' | 'inode' | 'readOnly'>
+type FolderChange = (folders: readonly Binding[]) => readonly Binding[] | WorkspaceFolderRefused
 type BoardBinding = Readonly<{ ideaId: string; workspaceId: string; folders: readonly Binding[] }>
 
 class WorkspaceFolderRevoked extends Data.TaggedError('WorkspaceFolderRevoked') {
@@ -32,6 +34,8 @@ class WorkspaceFolderProtected extends Data.TaggedError('WorkspaceFolderProtecte
   override readonly message = 'Choose a project folder outside Eido app data, rather than your home folder or an entire drive.'
 }
 
+class WorkspaceFolderRefused extends Data.TaggedError('WorkspaceFolderRefused')<{ reason: FolderRefusal }> {}
+
 class WorkspaceFilesFailed extends Data.TaggedError('WorkspaceFilesFailed')<{ cause: unknown }> {}
 
 class WorkspaceHostFailed extends Data.TaggedError('WorkspaceHostFailed')<{ cause: unknown }> {}
@@ -41,6 +45,7 @@ type WorkspaceFailure =
   | WorkspaceBoardUnavailable
   | WorkspaceFolderUnavailable
   | WorkspaceFolderProtected
+  | WorkspaceFolderRefused
   | WorkspaceFilesFailed
   | WorkspaceHostFailed
 
@@ -53,11 +58,12 @@ const host = <A>(work: () => A | Promise<A>) => Effect.tryPromise({
 
 export type WorkspaceService = Readonly<{
   describe(id: string): Promise<WorkspaceDescription | null>
-  resolveWorkspaceRoots(id: string | undefined, ideaId: string): Promise<readonly string[]>
+  resolveWorkspaceRoots(id: string | undefined, ideaId: string): Promise<WorkspaceRoots>
   boardFolders(ideaId: string): Promise<BoardFolders>
   forgetBoardFolders(ideaId: string): Promise<BoardFolders>
-  addBoardFolder(ideaId: string): Promise<BoardFolders>
+  addBoardFolder(ideaId: string, readOnly?: boolean): Promise<BoardFolders>
   removeBoardFolder(ideaId: string, folderId: string): Promise<BoardFolders>
+  setBoardFolderAccess(ideaId: string, folderId: string, readOnly: boolean): Promise<BoardFolders>
   preview(id: string, file: string, folderId: string): Promise<WorkspacePreview | null>
   boardFilesDirectory(ideaId: string): Promise<string | undefined>
   previewBoardFile(ideaId: string, file: string): Promise<WorkspacePreview | null>
@@ -70,7 +76,8 @@ export type WorkspaceService = Readonly<{
 export function createWorkspaceService(options: Readonly<{
   root?: string
   filesRoot?: string
-  chooseDirectory(): Promise<string | null>
+  chooseDirectory(readOnly: boolean): Promise<string | null>
+  confirmEditing?(folder: string): Promise<boolean>
   beforeFolderChange?(ideaId: string, deleting: boolean): void | Promise<unknown>
   openFile?(file: string, mode: WorkspaceOpenMode): void | Promise<void>
   renderPage?(html: string): Promise<string | undefined>
@@ -126,7 +133,10 @@ export function createWorkspaceService(options: Readonly<{
     yield* load
     const selected = sets.get(id)
     if (!selected || (ideaId !== undefined && selected.ideaId !== ideaId)) return yield* new WorkspaceFolderRevoked()
-    const roots = yield* Effect.forEach(selected.folders, resolveBinding, { concurrency: 'unbounded' })
+    const roots = yield* Effect.all({
+      editable: Effect.forEach(selected.folders.filter((folder) => !folder.readOnly), resolveBinding, { concurrency: 'unbounded' }),
+      readOnly: Effect.forEach(selected.folders.filter((folder) => folder.readOnly), resolveBinding, { concurrency: 'unbounded' }),
+    }, { concurrency: 'unbounded' })
     if (closed || sets.get(id) !== selected) return yield* new WorkspaceFolderRevoked()
     return roots
   })
@@ -137,7 +147,7 @@ export function createWorkspaceService(options: Readonly<{
     if (id !== undefined) return yield* resolveSetRoots(id, ideaId)
     yield* load
     if (closed || boards.has(ideaId)) return yield* new WorkspaceFolderRevoked()
-    return []
+    return { editable: [], readOnly: [] }
   })
 
   function boardFilesPath(ideaId: string): string | undefined {
@@ -165,8 +175,8 @@ export function createWorkspaceService(options: Readonly<{
     const selected = boards.get(ideaId)
     if (!selected) return { folders: [] }
     const folders = yield* Effect.forEach(selected.folders, (binding) => Effect.match(resolveBinding(binding), {
-      onSuccess: () => ({ id: binding.id, name: binding.name }),
-      onFailure: () => ({ id: binding.id, name: binding.name, unavailable: true as const }),
+      onSuccess: () => describeFolder(binding),
+      onFailure: () => ({ ...describeFolder(binding), unavailable: true as const }),
     }), { concurrency: 'unbounded' })
     if (boards.get(ideaId) !== selected) return yield* boardFolders(ideaId)
     return { workspaceId: selected.workspaceId, folders }
@@ -174,7 +184,7 @@ export function createWorkspaceService(options: Readonly<{
 
   const changeBoard = Effect.fnUntraced(function* (
     ideaId: string,
-    change: (folders: readonly Binding[]) => readonly Binding[],
+    change: FolderChange,
     deleting = false,
   ) {
     if (closed || !validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
@@ -184,6 +194,7 @@ export function createWorkspaceService(options: Readonly<{
       const previous = boards.get(ideaId)
       const before = previous?.folders ?? []
       const folders = change(before)
+      if (folders instanceof WorkspaceFolderRefused) return yield* folders
       if (folders === before && !deleting) return { stopped: undefined }
       const stopping = yield* Effect.try({
         try: () => ({ stopped: options.beforeFolderChange?.(ideaId, deleting) }),
@@ -212,33 +223,52 @@ export function createWorkspaceService(options: Readonly<{
     return current
   })
 
-  const pickFolder = Effect.gen(function* () {
-    const selected = yield* host(() => options.chooseDirectory())
+  const pickFolder = Effect.fnUntraced(function* (readOnly: boolean): Effect.fn.Return<Binding | null, WorkspaceFailure> {
+    const selected = yield* host(() => options.chooseDirectory(readOnly))
     if (closed || !selected) return null
     const folder = yield* inspectFolder(selected)
     if (closed || !folder) return null
     yield* assertAllowedFolder(folder)
     const name = path.basename(folder.path)
     if (!name || name.length > 255 || /[\\/\0\r\n]/.test(name)) return null
-    return { ...folder, id: randomUUID(), name }
+    return { ...folder, id: randomUUID(), name, ...(readOnly ? { readOnly: true as const } : {}) }
   })
 
-  const addBoardFolder = Effect.fnUntraced(function* (ideaId: string) {
+  const changeAfterAsking = Effect.fnUntraced(function* (
+    ideaId: string, ask: Effect.Effect<FolderChange | undefined, WorkspaceFailure>,
+  ) {
     if (closed || !validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
     if (chooser) return yield* boardFolders(ideaId)
     const choosing = { ideaId, canceled: false }
     chooser = choosing
     const added = yield* Effect.gen(function* () {
-      const folder = yield* pickFolder
-      if (!folder || choosing.canceled) return undefined
-      return yield* changeBoard(ideaId, (folders) => {
-        if (folders.some(existing => sameBinding(existing, folder))) return folders
-        const old = folders.findIndex(existing => sameWorkspacePath(existing.path, folder.path))
-        return old < 0 ? [...folders, folder] : folders.map((existing, index) => index === old ? folder : existing)
-      })
-    }).pipe(Effect.ensuring(Effect.sync(() => { chooser = undefined })))
+      const change = yield* ask
+      if (!change || choosing.canceled) return undefined
+      return yield* changeBoard(ideaId, change)
+    }).pipe(
+      Effect.catchTag('WorkspaceFolderRefused', ({ reason }) => Effect.succeed(reason)),
+      Effect.ensuring(Effect.sync(() => { chooser = undefined })),
+    )
+    if (typeof added === 'string') return { ...(yield* boardFolders(ideaId)), refused: added }
     return added ? added.current : yield* boardFolders(ideaId)
   })
+
+  const addBoardFolder = (ideaId: string, readOnly: boolean) => changeAfterAsking(ideaId, Effect.map(
+    pickFolder(readOnly), (folder) => folder ? (folders) => withFolder(folders, folder) : undefined,
+  ))
+
+  const setBoardFolderAccess = (ideaId: string, folderId: string, readOnly: boolean) => changeAfterAsking(ideaId, Effect.gen(function* () {
+    yield* load
+    const before = boards.get(ideaId)?.folders ?? []
+    const folder = before.find(existing => existing.id === folderId)
+    if (!folder || Boolean(folder.readOnly) === readOnly) return undefined
+    const { readOnly: _access, ...editable } = folder
+    const change: FolderChange = (folders) => folders.includes(folder)
+      ? withFolder(folders, readOnly ? { ...editable, readOnly } : editable) : folders
+    if (readOnly || change(before) instanceof WorkspaceFolderRefused) return change
+    const directory = yield* resolveBinding(folder)
+    return (yield* host(() => options.confirmEditing?.(directory) ?? false)) ? change : undefined
+  }))
 
   const removeBoardFolder = Effect.fnUntraced(function* (ideaId: string, folderId: string) {
     if (!WORKSPACE_ID.test(folderId)) return yield* new WorkspaceFolderUnavailable()
@@ -250,7 +280,7 @@ export function createWorkspaceService(options: Readonly<{
   const describe = Effect.fnUntraced(function* (id: string) {
     yield* resolveSetRoots(id)
     const binding = sets.get(id)?.folders[0]
-    return binding ? { id, name: binding.name } : null
+    return binding ? { ...describeFolder(binding), id } : null
   })
 
   const preview = Effect.fnUntraced(function* (id: string, file: string, folderId: string) {
@@ -313,7 +343,8 @@ export function createWorkspaceService(options: Readonly<{
 
   const listSkills = Effect.fnUntraced(function* (provider: LocalHarnessId, id?: string) {
     yield* load
-    const roots = id ? yield* resolveSetRoots(id) : [undefined]
+    const { editable } = id ? yield* resolveSetRoots(id) : { editable: [] }
+    const roots = editable.length ? editable : [undefined]
     const selected = id ? sets.get(id) : undefined
     const skills = new Map<string, WorkspaceSkill>()
     for (const root of roots) {
@@ -340,8 +371,9 @@ export function createWorkspaceService(options: Readonly<{
   return Object.freeze({
     boardFolders: (ideaId) => runRejectingUntagged(boardFolders(ideaId)),
     forgetBoardFolders: (ideaId) => runRejectingUntagged(forgetBoardFolders(ideaId)),
-    addBoardFolder: (ideaId) => runRejectingUntagged(addBoardFolder(ideaId)),
+    addBoardFolder: (ideaId, readOnly = false) => runRejectingUntagged(addBoardFolder(ideaId, readOnly)),
     removeBoardFolder: (ideaId, folderId) => runRejectingUntagged(removeBoardFolder(ideaId, folderId)),
+    setBoardFolderAccess: (ideaId, folderId, readOnly) => runRejectingUntagged(setBoardFolderAccess(ideaId, folderId, readOnly)),
     describe: (id) => runRejectingUntagged(Effect.orElseSucceed(describe(id), () => null)),
     resolveWorkspaceRoots: (id, ideaId) => runRejectingUntagged(resolveWorkspaceRoots(id, ideaId)),
     preview: (id, file, folderId) => runRejectingUntagged(Effect.orElseSucceed(preview(id, file, folderId), () => null)),
@@ -370,6 +402,19 @@ const readManifest = Effect.fnUntraced(function* (file: string | undefined) {
   return yield* files(async (): Promise<unknown> => JSON.parse(await readFile(file, 'utf8')))
 }, Effect.orElseSucceed(() => undefined))
 
+function describeFolder({ id, name, readOnly }: Binding): BoardFolders['folders'][number] {
+  return { id, name, ...(readOnly ? { readOnly } : {}) }
+}
+
+function withFolder(folders: readonly Binding[], folder: Binding): readonly Binding[] | WorkspaceFolderRefused {
+  if (folders.some(existing => sameBinding(existing, folder) && existing.readOnly === folder.readOnly)) return folders
+  const reason = folderRefusal(folder, folders.filter(existing => !sameWorkspacePath(existing.path, folder.path)))
+  if (reason) return new WorkspaceFolderRefused({ reason })
+  const old = folders.findIndex(existing => sameWorkspacePath(existing.path, folder.path))
+  const next = old < 0 ? [...folders, folder] : folders.map((existing, index) => index === old ? folder : existing)
+  return [...next.filter(existing => !existing.readOnly), ...next.filter(existing => existing.readOnly)]
+}
+
 function sameBinding(left: Binding, right: Binding): boolean {
   return sameWorkspacePath(left.path, right.path) && left.device === right.device
     && left.inode === right.inode && left.birthtime === right.birthtime
@@ -383,17 +428,34 @@ function validBoardBinding(value: unknown): value is BoardBinding {
     && validWorkspaceBoardId(record.ideaId) && typeof record.workspaceId === 'string' && WORKSPACE_ID.test(record.workspaceId)
     && Array.isArray(folders) && folders.length > 0 && folders.every(validBinding)
     && new Set(folders.map(folder => folder.id)).size === folders.length
-    && folders.every((folder, index) => !folders.slice(0, index).some(other => sameWorkspacePath(folder.path, other.path)))
+    && folders.every((folder, index) => !folders.slice(0, index).some(other => sameWorkspacePath(folder.path, other.path))
+      && !folderRefusal(folder, folders.slice(0, index)))
+}
+
+function containsPath(directory: string, candidate: string, platform: NodeJS.Platform = process.platform): boolean {
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  const relative = paths.relative(directory, candidate)
+  return !relative || (relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative))
+}
+
+export function folderRefusal(
+  folder: FolderAccess, others: readonly FolderAccess[], platform: NodeJS.Platform = process.platform,
+): FolderRefusal | undefined {
+  if (folder.readOnly && platform === 'win32' && folder.path.startsWith('\\\\')) return 'network'
+  const opposite = others.filter(other => other.readOnly !== folder.readOnly)
+  const overlaps = (left: string, right: string) => containsPath(left, right, platform) || containsPath(right, left, platform)
+  if (opposite.some(other => overlaps(other.path, folder.path)
+    || (other.device === folder.device && other.inode === folder.inode))) return 'overlap'
+  const withoutDrive = (directory: string) => directory.replace(/^[a-z]:/i, '')
+  if (platform === 'win32' && opposite.some(other => overlaps(withoutDrive(other.path), withoutDrive(folder.path)))) return 'other-drive'
+  return undefined
 }
 
 export function isProtectedWorkspacePath(
   folder: string, home: string, protectedDirectories: readonly string[], platform: NodeJS.Platform = process.platform,
 ): boolean {
   const paths = platform === 'win32' ? path.win32 : path.posix
-  const contains = (directory: string, candidate: string): boolean => {
-    const relative = paths.relative(directory, candidate)
-    return !relative || (relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative))
-  }
+  const contains = (directory: string, candidate: string) => containsPath(directory, candidate, platform)
   return sameWorkspacePath(folder, paths.parse(folder).root, platform) || contains(folder, home)
     || protectedDirectories.some(directory => contains(folder, directory) || contains(directory, folder))
 }
@@ -418,7 +480,8 @@ const inspectFolder = Effect.fnUntraced(function* (candidate: string) {
 function validBinding(value: unknown): value is Binding {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
-  return Object.keys(record).sort().join(',') === 'birthtime,device,id,inode,name,path'
+  return Object.keys(record).sort().join(',') === ['birthtime', 'device', 'id', 'inode', 'name', 'path', ...(record.readOnly === undefined ? [] : ['readOnly'])].join(',')
+    && (record.readOnly === undefined || record.readOnly === true)
     && typeof record.id === 'string' && WORKSPACE_ID.test(record.id)
     && typeof record.path === 'string' && path.isAbsolute(record.path) && !record.path.includes('\0')
     && typeof record.name === 'string' && record.name.length > 0 && record.name.length <= 255

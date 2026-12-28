@@ -27,7 +27,7 @@ async function createBoard(page: Page, count = 1) {
     host.cancelled = []
     const pending = new Map<string, () => void>()
     host.complete = () => pending.forEach(finish => finish())
-    const folder = { id: folderId, name: 'Studio' }
+    const folder: { id: string; name: string; readOnly?: true } = { id: folderId, name: 'Studio' }
     const other = { id: otherId, name: 'Art collection' }
     const folders = (ideaId: string): (typeof folder)[] => JSON.parse(sessionStorage.getItem('roots-' + ideaId) ?? '[]')
     const grant = (roots: (typeof folder)[]) => ({
@@ -46,7 +46,13 @@ async function createBoard(page: Page, count = 1) {
         const next = [folder, other].find(candidate => !roots.some(root => root.id === candidate.id))
         return !next || host.cancelChooser ? grant(roots) : save(id, [...roots, next])
       },
+      addReadOnlyBoardFolder: async id => grant(folders(id)),
       removeBoardFolder: async (id, removed) => save(id, folders(id).filter(root => root.id !== removed)),
+      setBoardFolderAccess: async (id, changed, readOnly) => {
+        const roots = folders(id).map(({ readOnly: before, ...root }) => (root.id === changed ? readOnly : before)
+          ? { ...root, readOnly: true as const } : root)
+        return save(id, [...roots.filter(root => !('readOnly' in root)), ...roots.filter(root => 'readOnly' in root)])
+      },
       describe: async id => id === grant([folder, other]).workspaceId
         ? { ...folder, id } : [folder, other].find(root => root.id === id) ?? null,
       skills: async () => [{ name: 'review', description: 'Review an outline' }],
@@ -140,8 +146,10 @@ function folderButton(page: Page) {
 }
 
 async function bindStudio(page: Page) {
+  await folderButton(page).click()
   await page.getByRole('button', { name: 'Add folder', exact: true }).click()
   await expect(folderButton(page)).toContainText('Studio')
+  await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: 'Project folder' })).toHaveCount(0)
 }
 
@@ -216,17 +224,42 @@ test('keyboard focus follows adding and removing Board folders', async ({ page }
   await createBoard(page)
   const add = page.getByRole('button', { name: 'Add folder', exact: true })
   const folders = folderButton(page)
-  await add.press('Enter')
-  await expect(folders).toBeFocused()
   await folders.press('Enter')
+  await add.press('Enter')
+  await expect(folders).toContainText('Studio')
+  await expect(add).toBeFocused()
   await add.press('Enter')
   await expect(folders).toContainText('+1')
   await expect(add).toBeFocused()
   await page.getByRole('button', { name: 'Remove Studio' }).press('Enter')
   await expect(add).toBeFocused()
   await page.getByRole('button', { name: 'Remove Art collection' }).press('Enter')
-  await expect(folders).toHaveCount(0)
+  await expect(folders).toContainText('Folders')
   await expect(add).toBeFocused()
+})
+
+test('a folder switches between edit and read-only access and keeps keyboard focus when it moves', async ({ page }) => {
+  await createBoard(page)
+  const add = page.getByRole('button', { name: 'Add folder', exact: true })
+  const folders = folderButton(page)
+  await folders.press('Enter')
+  await add.press('Enter')
+  await expect(folders).toContainText('Studio')
+  await add.press('Enter')
+  await expect(folders).toContainText('+1')
+  const access = page.getByRole('switch', { name: 'Let agents edit Studio' })
+  await expect(access).toBeChecked()
+  await access.press('Space')
+  await expect(access).not.toBeChecked()
+  await expect(access).toBeFocused()
+  await expect(folders).toContainText('Art collection')
+  await access.press('Space')
+  await expect(access).toBeChecked()
+  await expect(access).toBeFocused()
+  await page.setViewportSize({ width: 320, height: 740 })
+  const row = page.locator('.board-folders-row').first()
+  await expect(row).toBeInViewport({ ratio: 1 })
+  expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
 })
 
 test('the Board remembers its folders, promotes the next one on removal and gives copies no grants', async ({ page }) => {
@@ -234,16 +267,17 @@ test('the Board remembers its folders, promotes the next one on removal and give
   const add = page.getByRole('button', { name: 'Add folder', exact: true })
   const folders = folderButton(page)
   await page.evaluate(() => { (window as unknown as RoomWindow).cancelChooser = true })
+  await folders.click()
   await add.click()
   await expect(add).toBeEnabled()
-  await expect(folders).toHaveCount(0)
+  await expect(folders).toContainText('Folders')
+  await page.keyboard.press('Escape')
   await page.evaluate(() => { (window as unknown as RoomWindow).cancelChooser = false })
   await bindStudio(page)
   const id = await page.evaluate(() => (window as unknown as RoomWindow).__eido.getState().currentIdeaId!)
   await page.evaluate(() => (window as unknown as RoomWindow).__eido.getState().duplicateCurrentIdea('Copy'))
   await expect.poll(() => page.evaluate(() => (window as unknown as RoomWindow).__eido.getState().currentIdeaId)).not.toBe(id)
-  await expect(add).toBeEnabled()
-  await expect(folders).toHaveCount(0)
+  await expect(folders).toContainText('Folders')
   await page.evaluate(id => (window as unknown as RoomWindow).__eido.getState().loadIdea(id), id)
   await expect(folders).toContainText('Studio')
   await folders.click()
@@ -258,7 +292,7 @@ test('the Board remembers its folders, promotes the next one on removal and give
   await folders.click()
   await page.getByRole('button', { name: 'Remove Art collection' }).click()
   await expect(add).toBeVisible()
-  await expect(folders).toHaveCount(0)
+  await expect(folders).toContainText('Folders')
   expect(await requests(page)).toHaveLength(0)
 })
 
@@ -303,7 +337,8 @@ test('an old Ask folder cannot grant access, and the destination follows the Boa
   expect(after[after.length - 1].conversation.checkpoint).toBeUndefined()
   await folderButton(page).click()
   await page.getByRole('button', { name: 'Remove Studio' }).click()
-  await expect(page.getByRole('button', { name: 'Add folder', exact: true })).toBeVisible()
+  await expect(folderButton(page)).toContainText('Folders')
+  await page.keyboard.press('Escape')
   await send(card, 'Just explain the plan.')
   await expect(answers).toHaveCount(3)
   const final = await requests(page)

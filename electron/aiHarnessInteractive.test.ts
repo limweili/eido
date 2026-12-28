@@ -9,6 +9,7 @@ import {
   assertAiHarnessRequest, createAiHarnessRunRequest, createInstalledAiHarnessBridge, type AiHarnessRunRequest,
 } from './aiHarnessBridgeContract'
 import { createTurnSteering } from './aiHarnessSteering'
+import type { WorkspaceRoots } from './workspaceBridgeContract'
 import { supportsInteractiveAgy } from './aiHarnessAntigravityProtocol'
 
 vi.mock('./cliSetupProcess', () => ({ antigravityVersion: vi.fn(async () => '1.6.1') }))
@@ -56,7 +57,7 @@ function childProcess() {
 function fixture() {
   const target = { mainFrame: { url: 'eido://app/' }, send: vi.fn() }
   const event = { sender: target, senderFrame: target.mainFrame }
-  const resolveWorkspaceRoots = vi.fn(async (id?: string) => id ? boardFolders : [])
+  const resolveWorkspaceRoots = vi.fn(async (id?: string): Promise<WorkspaceRoots> => ({ editable: id ? boardFolders : [], readOnly: [] }))
   const children: ReturnType<typeof childProcess>[] = []
   const spawnProcess = vi.fn((_command: string, _args: string[]) => {
     const next = childProcess()
@@ -77,6 +78,37 @@ function fixture() {
 }
 
 describe('interactive CLI transport', () => {
+  it('runs Antigravity outside live mode, which ignores folder rules, when a Board has a read-only folder', async () => {
+    const f = fixture()
+    const reference = path.resolve('reference')
+    f.resolveWorkspaceRoots.mockResolvedValue({ editable: boardFolders, readOnly: [reference] })
+    const running = f.run({ ...request('antigravity'), workspaceId })
+    const { args, reply, child } = await f.launched()
+    expect(args).not.toContain('acp')
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.deny).toEqual([`write_file(${reference})`])
+    await expect(f.steer()).resolves.toBe('next-turn')
+    reply({ event: 'result', result: { status: 'SUCCESS', response: 'done', conversation_id: 's' } })
+    child.emit('close', 0)
+    await expect(running).resolves.toMatchObject({ text: 'done' })
+  })
+
+  it('blames Windows for a Codex failure with a read-only folder only if Codex wrote nothing', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    onTestFinished(() => { Object.defineProperty(process, 'platform', platform) })
+    for (const wrote of [false, true]) {
+      const f = fixture()
+      f.resolveWorkspaceRoots.mockResolvedValue({ editable: [], readOnly: ['C:\\reference'] })
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const running = f.run({ ...request('codex'), workspaceId })
+      const { startCodex, reply, child } = await f.launched()
+      startCodex()
+      if (wrote) reply({ method: 'item/completed', params: { threadId: 's', turnId: 'turn', item: { id: 'one', type: 'agentMessage', phase: 'final_answer', text: 'Answer' } } })
+      reply({ method: 'error', params: { threadId: 's', turnId: 'turn', willRetry: false, error: { message: 'Usage limit' } } })
+      child.emit('close', 1)
+      await expect(running).resolves.toEqual({ ok: false, error: wrote ? 'failed' : 'read-only-unsupported' })
+    }
+  })
+
   it('only permits scoped text follow-ups, with no change of harness, folder or skill', () => {
     const steer = { version: 1, operation: 'steer', requestId: 'run', messageId: 'id', text: 'Second' }
     expect(assertAiHarnessRequest(steer)).toEqual(steer)
@@ -144,8 +176,10 @@ describe('interactive CLI transport', () => {
     const run = f.run({ ...request('codex'), workspaceId })
     const { startCodex, frames, reply } = await f.launched()
     startCodex()
-    f.resolveWorkspaceRoots.mockResolvedValueOnce(boardFolders.slice(0, 1))
+    f.resolveWorkspaceRoots.mockResolvedValueOnce({ editable: boardFolders.slice(0, 1), readOnly: [] })
     expect(await f.steer('folder-change')).toBe('next-turn')
+    f.resolveWorkspaceRoots.mockResolvedValueOnce({ editable: boardFolders, readOnly: [path.resolve('added')] })
+    expect(await f.steer('read-only-change')).toBe('next-turn')
     expect(frames.at(-1)?.method).toBe('turn/start')
     const pending = f.steer()
     await vi.waitFor(() => expect(frames.at(-1)?.method).toBe('turn/steer'))

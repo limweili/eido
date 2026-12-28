@@ -671,6 +671,7 @@ export const words = {
   errHarnessUnavailable: "Eido couldn't find this AI on your computer. Connect it in Settings.",
   errHarnessPaused: 'This AI is disconnected. Reconnect it in Settings → Ask AI.',
   errHarnessFailed: "This AI couldn't finish. Check your sign-in and the model you chose.",
+  errHarnessReadOnly: "Codex couldn't finish. Check your sign-in and the model you chose. For read-only folders, Codex also needs Windows 11 24H2 or later with the latest updates.",
   errHarnessRepeating: 'This AI got stuck repeating itself, so Eido stopped it. Try asking again.',
   errHarnessIncompatible: "This AI tool's output isn't compatible. Update Eido or use a supported CLI version.",
   errTooLong: 'Too long, reduce and try again.',

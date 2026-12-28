@@ -168,6 +168,27 @@ describe('native result continuation', () => {
       editDuringAdmission.mockRestore()
     }
   })
+
+  it.each([[undefined, 'Notes'], [true, undefined]] as const)('names a folder as editable before sharing again only if it is (read-only: %s)', async (readOnly, folder) => {
+    const id = '46f1b189-6fd8-4da2-bc29-f27767517481'
+    const described = { id, name: 'Notes', ...(readOnly ? { readOnly } : {}) }
+    const bridgeRun = vi.fn(async () => ({ ok: false as const, error: 'needs-history' as const }))
+    vi.stubGlobal('window', { eidoAiHarness: { run: bridgeRun, cancel: vi.fn() },
+      eidoWorkspaces: { boardFolders: async () => ({ workspaceId: id, folders: [described] }), describe: async () => described } })
+    useGraph.setState({
+      currentIdeaId: 'idea-native',
+      cards: [{ ...card('ask', 'Task'), model: 'default', meta: { aiProvider: 'codex' } }],
+      outputs: [{
+        id: 'out', resultCardId: 'result', chosenVersionId: 'v1',
+        versions: [{ id: 'v1', number: 1, text: 'Answer', createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run' }],
+      }],
+      runs: [{ ...run('run', 'Task', 'codex'), model: 'default' }],
+    })
+    const confirmReplay = vi.fn(async (_preview: { folder?: string }) => false)
+    await runFollowUp('v1', 'Continue', { confirmReplay })
+    expect(confirmReplay).toHaveBeenCalledOnce()
+    expect(confirmReplay.mock.calls[0]![0].folder).toBe(folder)
+  })
 })
 
 describe('runFollowUp', () => {

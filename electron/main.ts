@@ -131,6 +131,7 @@ import { createLocalHtmlPreviewSourceStore } from './localHtmlPreviewSourceStore
 import { startInstalledUpdater, type InstalledUpdater } from './installedUpdater'
 import { isOfficialInstalledApp } from './officialInstalledApp'
 import { UPDATE_BRIDGE_CHANNEL } from './updateBridgeContract'
+import { confirmFolderEditing } from './folderDialogs'
 import { showNativeUpdateUncertain, showUpdateNotInstalled } from './updateDialogs'
 const PROFILE_PROOF_ROOT_ARGUMENT = '--eido-profile-proof-root='
 const PROFILE_PROOF_OUTPUT_PREFIX = 'EIDO_PROFILE_PROOF:'
@@ -380,15 +381,17 @@ const startApplication = Effect.fnUntraced(function* (
     renderPage: createReportPageRenderer(),
     protectedDirectories: [installation.userDataRoot, credentialInstallation.userDataRoot],
     beforeFolderChange: (ideaId, deleting) => installedAiHarnessSession?.beforeFolderChange(ideaId, deleting),
-    chooseDirectory: async () => {
+    chooseDirectory: async (readOnly) => {
       const result = await dialog.showOpenDialog(window, {
-        title: 'Allow agents on this Board to read and edit files',
-        message: 'All agents on this Board can read and edit files in this folder.',
-        buttonLabel: 'Allow file edits',
+        title: readOnly ? 'Allow agents on this Board to read files' : 'Allow agents on this Board to read and edit files',
+        message: readOnly ? 'All agents on this Board can read files in this folder, but not change them.'
+          : 'All agents on this Board can read and edit files in this folder.',
+        buttonLabel: readOnly ? 'Allow reading' : 'Allow file edits',
         properties: ['openDirectory'],
       })
       return result.canceled ? null : result.filePaths[0] ?? null
     },
+    confirmEditing: (folder) => confirmFolderEditing(window, folder),
     async openFile(file, mode) {
       if (mode === 'folder') return shell.showItemInFolder(file)
       const browser = process.platform === 'darwin'

@@ -451,10 +451,13 @@ export async function runFollowUp(
   }
   const assistantMessage = assistantFollowUp()
   const controller = new AbortController()
+  const editableFolder = async () => {
+    const folder = currentProvider !== 'openrouter' && workspaceId ? await window.eidoWorkspaces?.describe(workspaceId) : undefined
+    return folder?.readOnly ? undefined : folder?.name
+  }
   const confirmReplay = async (instruction: string) => !opts.confirmReplay || opts.confirmReplay({
     instruction, provider: currentProvider, model, files: replayAssets().map(asset => asset.name), signal: controller.signal,
-    folder: currentProvider !== 'openrouter' && workspaceId
-      ? (await window.eidoWorkspaces?.describe(workspaceId))?.name : undefined,
+    folder: await editableFolder(),
   })
   const sourceIdeaId = state.currentIdeaId
   const sourceRunId = version.fromRunId
