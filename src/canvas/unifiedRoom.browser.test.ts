@@ -12,6 +12,7 @@ type RoomWindow = Window & {
   cancelled: string[]
   complete: () => void
   loseSession?: boolean
+  answer?: string
   cancelChooser?: boolean
 }
 
@@ -88,7 +89,7 @@ async function createBoard(page: Page, count = 1) {
           pending.delete(request.requestId)
           if (host.cancelled.includes(request.requestId)) return { ok: false, error: 'canceled' }
         }
-        const text = '## Proposal ' + number + '\n\nArrange a workshop.'
+        const text = host.answer ?? '## Proposal ' + number + '\n\nArrange a workshop.'
         chunk(text)
         return { ok: true, text }
       },
@@ -1178,6 +1179,41 @@ test('a quote routes only its new mention and a side thread uses the same flat h
   await box.press('Escape')
   await expect(pane).toHaveCount(0)
   await expect(input).toHaveValue('@Codex unrelated draft')
+})
+
+test('a quote can cross a link and start or end inside a formatted word', async ({ page }) => {
+  const card = await createBoard(page)
+  await page.evaluate(() => {
+    (window as unknown as RoomWindow).answer = 'Read [the guide](https://guide.test/start) and `inline code` here.'
+  })
+  await card.getByRole('textbox', { name: 'Ask AI' }).click()
+  await send(card, 'Where do I start?')
+  const answer = card.locator('.ask-answer-prose')
+  await expect(card.getByRole('button', { name: 'Copy', exact: true })).toBeVisible()
+  const inside = async (name: string) => {
+    const box = (await answer.locator(name).boundingBox())!
+    return [box.x + box.width * 0.3, box.y + box.height / 2] as const
+  }
+  const line = (await answer.locator('p').boundingBox())!
+  const link = await inside('a')
+  const code = await inside('code')
+  const right = line.x + line.width - 2
+  for (const [from, to, shown] of [
+    [[line.x + 1, code[1]], code, /^Read the guide and \w+$/],
+    [[right, link[1]], link, /^\S* ?guide and inline code here\.$/],
+    [[right, code[1]], code, /^\w+ code here\.$/],
+  ] as const) {
+    await page.evaluate(() => window.getSelection()!.removeAllRanges())
+    await page.mouse.move(from[0], from[1])
+    await page.mouse.down()
+    await page.mouse.move(to[0], to[1], { steps: 8 })
+    await page.mouse.up()
+    const selected = await page.evaluate(() => window.getSelection()!.toString().trim())
+    expect(selected).toMatch(shown)
+    await card.getByRole('button', { name: 'Quote', exact: true }).click()
+    await expect(card.locator('.ask-reply-line.is-draft')).toHaveText('Codex · ' + selected)
+    await card.getByRole('button', { name: 'Cancel reply' }).click()
+  }
 })
 
 test('removing an AI while it works stops it and leaves the other working', async ({ page }) => {

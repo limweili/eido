@@ -21,16 +21,45 @@ export function firstMatch(source: ArrayLike<string>, wanted: ArrayLike<string>)
   return -1
 }
 
+const unshown = /(?<=\n)(?:[ \t:|-]+(?=\n|$)|[ \t]*(?:```.*|(?:(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+)+(?:\[[ xX]\][ \t]+)?))|\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|[\\*_~`=[\]]/g
+
+function shownCharacters(text: string) {
+  const characters: string[] = []
+  const starts: number[] = []
+  const shown = text.replace(unshown, mark => '\0'.repeat(mark.length))
+  for (const { 0: found, index } of shown.matchAll(/[\s|]+|[^\0]/gu)) {
+    const character = /^[\s|]/.test(found) ? ' ' : found
+    if (character === ' ' && (!characters.length || characters[characters.length - 1] === ' ')) continue
+    characters.push(character)
+    starts.push(index)
+  }
+  return { characters, starts }
+}
+
+function shownRange(text: string, selected: string): readonly [number, number] | undefined {
+  const wanted = shownCharacters(selected).characters
+  if (wanted[wanted.length - 1] === ' ') wanted.pop()
+  if (!wanted.length) return
+  const source = shownCharacters(text)
+  const first = firstMatch(source.characters, wanted)
+  if (first < 0) return
+  const last = first + wanted.length - 1
+  return [source.starts[first], source.starts[last] + source.characters[last].length]
+}
+
 export function replySelection(message: RoomMessage, selected: string): RoomReply | undefined {
   const value = selected.trim()
   if (!value || !canReply(message)) return
   const start = firstMatch(message.text, value)
   if (start >= 0) return { id: message.id, range: [start, start + value.length] }
   const words = value.match(/[\p{L}\p{N}]+/gu)
-  if (!words?.length) return
+  if (!words) return
   const source = [...message.text.matchAll(/[\p{L}\p{N}]+/gu)]
   const first = firstMatch(source.map(m => m[0]), words)
-  if (first < 0) return
+  if (first < 0) {
+    const range = shownRange(message.text, value)
+    return range && { id: message.id, range }
+  }
   const last = source[first + words.length - 1]
   return { id: message.id, range: [source[first].index!, last.index! + last[0].length] }
 }
@@ -51,6 +80,14 @@ export function replyExcerpt(parent: RoomMessage, link?: RoomReply) {
   }
   const text = plainWords(parent.text).trim().replace(/\s+/g, ' ')
   return text.length > 120 ? text.slice(0, 119) + '…' : text
+}
+
+export function shownExcerpt(parent: RoomMessage, link: RoomReply) {
+  const excerpt = replyExcerpt(parent, link)
+  const cutLink = link.range && /^[^[\]\n]*\]\(/.test(parent.text.slice(link.range[1]))
+  return plainWords(excerpt
+    .replace(/^([^[\]\n]*)\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)/, '$1')
+    .replace(cutLink ? /\[(?=[^[\]\n]*$)/ : '', ''))
 }
 
 export function roomThreads(messages: readonly RoomMessage[]) {
