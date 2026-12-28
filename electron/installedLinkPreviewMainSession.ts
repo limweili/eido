@@ -55,7 +55,7 @@ export function createInstalledLinkPreviewMainSession({
       case 'load':
         return answerWith(
           () => service.load(request.payload.url),
-          (preview) => ({ ok: true, preview }),
+          (preview) => (preview ? { ok: true, preview } : { ok: false, code: 'busy' }),
         )
     }
   })

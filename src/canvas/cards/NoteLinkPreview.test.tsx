@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Card, LinkPreview } from '../../graph/types'
 import {
@@ -175,6 +175,45 @@ describe('NoteLinkPreview inside a Note', () => {
     expect(status).toBeInTheDocument()
     expect(status).toHaveTextContent('Preview ready: Example Studios')
     expect(useGraph.getState().undoStack).toHaveLength(0)
+  })
+
+  it.each(['loading', 'ready'] as const)('loads every %s preview of a Board with many links, and drops the wait when the Board closes', async (status) => {
+    const urls = Array.from({ length: 30 }, (_, index) => `https://many-${status}-${index}.example/`)
+    const cards: Card[] = urls.map((url, index) => ({
+      id: `many-${index}`,
+      kind: 'note',
+      blocks: [{ id: `many-block-${index}`, text: url }],
+      position: { x: 0, y: 0 },
+      linkPreview: { url, status },
+    }))
+    useGraph.setState({ cards, undoStack: [], redoStack: [] })
+    const answers: Array<() => void> = []
+    const asked: string[] = []
+    const load = (url: string) => new Promise<LoadedLinkPreview>((resolve) => {
+      asked.push(url)
+      answers.push(() => resolve({ ...richPreview, url }))
+    })
+    Object.defineProperty(window, 'eidoLinkPreviews', { configurable: true, value: { load } })
+    const board = () => render(<>{cards.map(({ id }) => <StoredNoteLinkPreview key={id} cardId={id} />)}</>)
+    const answerAll = async () => {
+      while (answers.length) {
+        answers.splice(0).forEach((answer) => answer())
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+      }
+    }
+
+    const closed = board()
+    expect(asked).toEqual(urls.slice(0, 8))
+    closed.unmount()
+    await answerAll()
+    expect(asked).toEqual(urls.slice(0, 8))
+
+    board()
+    await answerAll()
+    expect(asked).toEqual(urls)
+    expect(useGraph.getState().cards.map((card) => card.linkPreview?.status)).toEqual(
+      urls.map(() => 'ready'),
+    )
   })
 
   it('keeps durable rich metadata when media refresh is unavailable', async () => {

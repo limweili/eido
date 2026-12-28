@@ -2,9 +2,10 @@ import { resolve4, resolve6 } from 'node:dns/promises'
 import { request as requestHttp, type IncomingMessage, type RequestOptions } from 'node:http'
 import { request as requestHttps } from 'node:https'
 import { isIP } from 'node:net'
-import { Data, Effect } from 'effect'
+import { Clock, Data, Effect } from 'effect'
 import {
   LINK_PREVIEW_LIMITS,
+  LINK_PREVIEW_MAX_CONCURRENT,
   linkPreviewFallback,
   type LoadedLinkPreview,
 } from '../src/shared/linkPreview'
@@ -16,7 +17,6 @@ const IMAGE_BYTE_LIMIT = 512_000
 const FAVICON_BYTE_LIMIT = 96_000
 const REQUEST_TIMEOUT_MS = 8_000
 const MAX_REDIRECTS = 4
-const MAX_CONCURRENT_PREVIEWS = 8
 const MAX_QUEUED_PREVIEWS = 16
 const MAX_IMAGE_WIDTH = 2_400
 const MAX_IMAGE_HEIGHT = 1_600
@@ -49,7 +49,7 @@ export type LinkPreviewResourceReader = (
 ) => Promise<LinkPreviewResource>
 
 export type LinkPreviewService = Readonly<{
-  load(url: string): Promise<LoadedLinkPreview>
+  load(url: string): Promise<LoadedLinkPreview | null>
 }>
 
 export type ParsedLinkPreviewDocument = Readonly<{
@@ -127,20 +127,17 @@ export function createLinkPreviewService({
 }> = {}): LinkPreviewService {
   const read = readResource ? resourceReadBy(readResource) : readPublicResource
   const gate = createTaskGate(
-    MAX_CONCURRENT_PREVIEWS,
+    LINK_PREVIEW_MAX_CONCURRENT,
     MAX_QUEUED_PREVIEWS,
     () => new LinkPreviewQueueFull(),
   )
-  const loadWithinDeadline = (url: string) => loadPreview(url, read).pipe(
-    Effect.timeoutOrElse({
-      duration: requestDeadlineMs,
-      orElse: () => Effect.fail(new LinkPreviewTimedOut()),
-    }),
-  )
   return Object.freeze({
-    load: (url: string): Promise<LoadedLinkPreview> => Effect.runPromise(Effect.suspend(() => (
+    load: (url: string): Promise<LoadedLinkPreview | null> => Effect.runPromise(Effect.suspend(() => (
       webUrlFromClipboardText(url) === url
-        ? Effect.orElseSucceed(gate.run(loadWithinDeadline(url)), () => linkPreviewFallback(url))
+        ? gate.run(loadPreview(url, read, requestDeadlineMs)).pipe(
+            Effect.catchTag('LinkPreviewQueueFull', () => Effect.succeed(null)),
+            Effect.orElseSucceed(() => linkPreviewFallback(url)),
+          )
         : Effect.succeed(linkPreviewFallback(url))
     ))),
   })
@@ -158,21 +155,36 @@ const fromPage = <A>(evaluate: () => A) => Effect.try({
   catch: (cause) => new LinkPreviewPageUnreadable({ cause }),
 })
 
-const loadPreview = Effect.fnUntraced(function* (url: string, read: ReadResource) {
-  const page = yield* read({ url, maxBytes: HTML_BYTE_LIMIT, accept: 'html' })
+const loadPreview = Effect.fnUntraced(function* (
+  url: string,
+  read: ReadResource,
+  deadlineMs: number,
+) {
+  const startedAt = yield* Clock.currentTimeMillis
+  const page = yield* read({ url, maxBytes: HTML_BYTE_LIMIT, accept: 'html' }).pipe(
+    Effect.timeoutOrElse({
+      duration: deadlineMs,
+      orElse: () => Effect.fail(new LinkPreviewTimedOut()),
+    }),
+  )
   if (mimeTypeOnly(page.mimeType) !== 'text/html') return linkPreviewFallback(url)
   const document = yield* fromPage(() => (
     parseLinkPreviewDocument(new TextDecoder().decode(page.bytes), page.finalUrl)
   ))
-  const faviconAttempts = dedupeUrls([
+  const faviconAttempts = [...dedupeUrls([
     ...document.faviconCandidates,
     wellKnownFaviconUrl(page.finalUrl),
-  ])
+  ])].sort((left, right) => Number(isSvgUrl(left)) - Number(isSvgUrl(right)))
+  const remainingMs = Math.max(0, startedAt + deadlineMs - (yield* Clock.currentTimeMillis))
+  const orNothingAtDeadline = Effect.timeoutOrElse({
+    duration: remainingMs,
+    orElse: () => Effect.succeed(undefined),
+  })
   const [imageDataUrl, faviconDataUrl] = yield* Effect.all([
     document.imageUrl
-      ? readImageDataUrl(read, document.imageUrl, IMAGE_BYTE_LIMIT)
+      ? readImageDataUrl(read, document.imageUrl, IMAGE_BYTE_LIMIT).pipe(orNothingAtDeadline)
       : Effect.succeed(undefined),
-    firstUsableImageDataUrl(read, faviconAttempts, FAVICON_BYTE_LIMIT),
+    firstUsableImageDataUrl(read, faviconAttempts, FAVICON_BYTE_LIMIT).pipe(orNothingAtDeadline),
   ], { concurrency: 'unbounded' })
   return yield* fromPage(() => (
     previewOf(url, page.finalUrl, document, imageDataUrl, faviconDataUrl)
@@ -270,6 +282,10 @@ function wellKnownFaviconUrl(pageUrl: string): string | undefined {
   } catch {
     return undefined
   }
+}
+
+function isSvgUrl(url: string): boolean {
+  return /\.svg$/i.test(new URL(url).pathname)
 }
 
 function dedupeUrls(urls: readonly (string | undefined)[]): readonly string[] {

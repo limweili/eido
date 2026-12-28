@@ -108,6 +108,7 @@ export function explicitWebUrlFromClipboardText(value: string): string | null {
 }
 
 export const LINK_PREVIEW_MAX_PER_NOTE = 4
+export const LINK_PREVIEW_MAX_CONCURRENT = 8
 
 const WEB_URL_IN_PROSE = new RegExp([
   /\[[^\]\n]*\]\(\s*(?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))/,

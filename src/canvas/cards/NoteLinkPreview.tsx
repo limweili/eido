@@ -61,27 +61,23 @@ export function NoteLinkPreview({
       setLinkPreview(cardId, durableLinkPreview(loadedPreview))
       return
     }
-    let current = true
-    void loadLinkPreview(preview.url).then((resolved) => {
-      if (!current) return
+    const leaving = new AbortController()
+    void loadLinkPreview(preview.url, leaving.signal).then((resolved) => {
+      if (leaving.signal.aborted) return
       setLoadedPreview(resolved)
       setLinkPreview(cardId, durableLinkPreview(resolved))
     })
-    return () => {
-      current = false
-    }
+    return () => leaving.abort()
   }, [cardId, loadedPreview.status, preview.status, preview.url, setLinkPreview])
 
   useEffect(() => {
     if (preview.status !== 'ready' || hasPreviewMedia(visiblePreview)) return
     if (cachedLinkPreview(preview.url)) return
-    let current = true
-    void loadLinkPreview(preview.url).then((resolved) => {
-      if (current && resolved.status === 'ready') setLoadedPreview(resolved)
+    const leaving = new AbortController()
+    void loadLinkPreview(preview.url, leaving.signal).then((resolved) => {
+      if (!leaving.signal.aborted && resolved.status === 'ready') setLoadedPreview(resolved)
     })
-    return () => {
-      current = false
-    }
+    return () => leaving.abort()
   }, [preview.status, preview.url, visiblePreview])
 
   const retryPreview = () => {

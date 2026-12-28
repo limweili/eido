@@ -175,4 +175,12 @@ describe('link preview bridge contract', () => {
       payload: { url: 'https://example.studio/' },
     })
   })
+
+  it('tells a busy queue apart from a preview that is unavailable', async () => {
+    const answering = (code: string) => createInstalledLinkPreviewBridge(async () => ({ ok: false, code }))
+
+    await expect(answering('busy').load('https://example.studio/')).resolves.toBeNull()
+    await expect(answering('unavailable').load('https://example.studio/')).rejects.toThrow(/unavailable/)
+    await expect(answering('invented').load('https://example.studio/')).rejects.toThrow(/denied/)
+  })
 })

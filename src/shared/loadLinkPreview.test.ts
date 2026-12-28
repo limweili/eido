@@ -122,6 +122,23 @@ describe('renderer link preview loader', () => {
     ])
   })
 
+  it('asks the browser-development endpoint again after a busy answer', async () => {
+    vi.useFakeTimers()
+    const url = 'https://busy.example/'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        preview: { url, status: 'ready', title: 'Busy no more' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const loading = loadLinkPreview(url)
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    await expect(loading).resolves.toMatchObject({ title: 'Busy no more' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('returns the website fallback when the trusted boundary is missing or malformed', async () => {
     Object.defineProperty(window, 'eidoDesktop', { configurable: true, value: true })
     vi.stubGlobal('fetch', vi.fn())
