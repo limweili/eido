@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom/vitest'
 import { ReactFlowProvider, type NodeProps } from '@xyflow/react'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useGraph } from '../../graph/store'
 import type { Card } from '../../graph/types'
@@ -99,6 +99,27 @@ describe('Note preview composition', () => {
       'card-attachment-panel--images',
       'card-attachment-panel--previews',
     ])
+  })
+
+  it('tells an image that was there at the start from an image that arrives later', () => {
+    const grow = vi.fn()
+    const original = useGraph.getState().growCardForAttachmentPanels
+    useGraph.setState({ growCardForAttachmentPanels: grow })
+    const image = {
+      id: 'picture', kind: 'image' as const, name: 'picture.png', mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,AAAA', size: 3, createdAt: '2026-08-14T10:00:00.000Z',
+    }
+    const card: Card = { id: 'picture-note', kind: 'note', blocks: [], position: { x: 0, y: 0 } }
+
+    renderNote({ ...card, assets: [image] })
+    expect(grow.mock.calls).toEqual([[card.id, ['images'], 'already-there']])
+
+    cleanup()
+    grow.mockClear()
+    renderNote(card)
+    act(() => useGraph.setState({ cards: [{ ...card, assets: [image] }] }))
+    expect(grow.mock.calls).toEqual([[card.id, ['images'], 'arrived']])
+    useGraph.setState({ growCardForAttachmentPanels: original })
   })
 
   it('shows no panel when the Note carries no attachment of that kind', () => {

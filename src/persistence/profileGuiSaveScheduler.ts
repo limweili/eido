@@ -567,6 +567,8 @@ type ProfileGuiJsonLeave = Readonly<{
 }>
 
 const capturedInertJsonBytes = new WeakMap<object, number>()
+const LONG_JSON_STRING_LENGTH = 1_024
+const JSON_ESCAPED_OR_NON_ASCII = /[^ !#-[\]-\x7f]/
 
 export function captureProfileGuiInertJson<Value>(
   value: Value,
@@ -720,8 +722,7 @@ export function captureProfileGuiInertJson<Value>(
     }
   }
 
-  const captured = JSON.parse(JSON.stringify(value)) as Value
-  const frozen = freezeJsonIteratively(captured)
+  const frozen = frozenJsonCopy(value)
   if (typeof frozen === 'object' && frozen !== null) {
     capturedInertJsonBytes.set(frozen, bytes)
   }
@@ -735,6 +736,9 @@ function appendProfileGuiCapturePath(path: string, key: string): string {
 
 function jsonStringUtf8Bytes(value: string): number {
   let bytes = 2
+  if (value.length >= LONG_JSON_STRING_LENGTH && !JSON_ESCAPED_OR_NON_ASCII.test(value)) {
+    return bytes + value.length
+  }
   for (let index = 0; index < value.length; index += 1) {
     const codeUnit = value.charCodeAt(index)
     if (codeUnit === 0x22 || codeUnit === 0x5c) {
@@ -768,17 +772,18 @@ function jsonStringUtf8Bytes(value: string): number {
   return bytes
 }
 
-function freezeJsonIteratively<Value>(value: Value): Value {
+function frozenJsonCopy<Value>(value: Value): Value {
   if (typeof value !== 'object' || value === null) return value
-  const stack: object[] = [value]
-  while (stack.length > 0) {
-    const candidate = stack.pop()!
-    for (const child of Object.values(candidate)) {
-      if (typeof child === 'object' && child !== null && !Object.isFrozen(child)) stack.push(child)
+  if (Array.isArray(value)) return Object.freeze(value.map((child) => frozenJsonCopy(child))) as Value
+  const copy: Record<string, unknown> = {}
+  for (const [key, child] of Object.entries(value)) {
+    if (key === '__proto__') {
+      Object.defineProperty(copy, key, { value: frozenJsonCopy(child), enumerable: true })
+    } else {
+      copy[key] = frozenJsonCopy(child)
     }
-    Object.freeze(candidate)
   }
-  return value
+  return Object.freeze(copy) as Value
 }
 
 function normalizeProfileServiceFailure(value: unknown): ProfileServiceFailure | undefined {
