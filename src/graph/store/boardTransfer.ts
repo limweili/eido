@@ -1,6 +1,6 @@
 import { withoutBoardDeviceState } from '../../persistence/cardDeviceState'
 import { newId } from '../../shared/ids'
-import { duringFileOperation } from '../../shared/unsentWork'
+import { duringFileOperation, restartHold } from '../../shared/unsentWork'
 import {
   createIdea as createSavedIdea,
   currentStorageStatus,
@@ -73,22 +73,15 @@ export function createBoardTransferActions(
     return true
   }
 
-  const replaceAllBoards = (
-    restore: (persistence: ProfileRendererPersistence) => Promise<
-      Readonly<{ cancelled: true }> | Readonly<{ hydration: ProfileRendererHydration }>
-    >,
-  ): Promise<boolean> => duringFileOperation(async () => {
-    const profilePersistence = packagedProfilePersistence()
-    if (!profilePersistence) return false
-    if (get().nativeTransferError !== null) set({ nativeTransferError: null })
-    if (packagedTransferFreezeTokens.size > 0 || shared.activeNativeTransferCount > 0) return false
-    const repairing = get().profileStartupState === 'recovery-required'
-    if (repairing) {
-      if (get().startingFreshProfile || get().restoringRecoveryCandidateId !== null) return false
-      set({ profileStartupError: null, profileStartupErrorKind: null })
-    }
-    stopCurrentBoardFollowUps()
-    shared.activeNativeTransferCount += 1
+  type RestoreAllBoards = (persistence: ProfileRendererPersistence) => Promise<
+    Readonly<{ cancelled: true }> | Readonly<{ hydration: ProfileRendererHydration }>
+  >
+
+  const replaceAllBoardsNow = async (
+    profilePersistence: ProfileRendererPersistence,
+    restore: RestoreAllBoards,
+    repairing: boolean,
+  ): Promise<boolean> => {
     const resetToken = Symbol('packaged-restore-origin-reset')
     const hydrationSeqBefore = shared.packagedHydrationApplySeq
     pendingPackagedRestoreResetTokens.add(resetToken)
@@ -111,6 +104,8 @@ export function createBoardTransferActions(
                 else restorePackagedSaveStateAfterPicker()
                 return false
               }
+              shared.allBoardsReplacedCount += 1
+              get().undoStagedIdeaDelete()
               if (shared.packagedHydrationApplySeq === hydrationSeqBefore) {
                 cancelDeferredPackagedProfileCapture()
                 clearReconciledPackagedCatalogState()
@@ -147,6 +142,26 @@ export function createBoardTransferActions(
       })
     } finally {
       pendingPackagedRestoreResetTokens.delete(resetToken)
+    }
+  }
+
+  const replaceAllBoards = (restore: RestoreAllBoards): Promise<boolean> => duringFileOperation(async () => {
+    const profilePersistence = packagedProfilePersistence()
+    if (!profilePersistence) return false
+    if (get().nativeTransferError !== null) set({ nativeTransferError: null })
+    const otherFileOperationIsRunning = restartHold() === 'file'
+    if (otherFileOperationIsRunning) return false
+    if (packagedTransferFreezeTokens.size > 0 || shared.activeNativeTransferCount > 0) return false
+    const repairing = get().profileStartupState === 'recovery-required'
+    if (repairing) {
+      if (get().startingFreshProfile || get().restoringRecoveryCandidateId !== null) return false
+      set({ profileStartupError: null, profileStartupErrorKind: null })
+    }
+    stopCurrentBoardFollowUps()
+    shared.activeNativeTransferCount += 1
+    try {
+      return await enqueueStoreCatalogOp(() => replaceAllBoardsNow(profilePersistence, restore, repairing))
+    } finally {
       shared.activeNativeTransferCount = Math.max(0, shared.activeNativeTransferCount - 1)
     }
   })

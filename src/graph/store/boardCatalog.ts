@@ -396,12 +396,12 @@ export function createBoardCatalogActions(
         if (isBoardDeletingForCatalogOp(id, opSeq)) return
         await enqueueStoreCatalogOp(async () => {
           if (isBoardDeletingForCatalogOp(id, opSeq)) return
-          set({ saveState: 'saving' })
           await trackActiveProfileTransition(async () => {
             try {
               if (!(await ensurePackagedCatalogReconciled(profilePersistence))) return
               if (isBoardDeletingForCatalogOp(id, opSeq)) return
               if (!get().ideas.some((idea) => idea.id === id)) return
+              set({ saveState: 'saving' })
               flushDeferredPackagedProfileState(profilePersistence)
               const hydration = typeof profilePersistence.renameIdea === 'function'
                 ? await profilePersistence.renameIdea(id, name)
@@ -486,6 +486,7 @@ export function createBoardCatalogActions(
               if (!(await ensurePackagedCatalogReconciled(profilePersistence))) return
               if (isBoardDeletingForCatalogOp(id, opSeq)) return
               if (!get().ideas.some((idea) => idea.id === id)) return
+              if (!admitNewContent(boardRoomUsed(id))) return
               await withIdeaLock(id, async () => {
                 const isCurrent = id === get().currentIdeaId
                 await trackActiveProfileTransition(async () => {
@@ -575,11 +576,16 @@ export function createBoardCatalogActions(
         const opSeq = ++shared.catalogAdmissionSeq
         const wasAlreadyDeleting = packagedDeletingIds.has(id)
         const wasActiveAtCall = id === get().currentIdeaId
+        const replacedCountAtCall = shared.allBoardsReplacedCount
         if (wasActiveAtCall) stopCurrentBoardFollowUps()
         flushLiveText()
         markPackagedBoardDeleting(id, opSeq)
         packagedInFlightDeleteIds.add(id)
         const executePackagedDelete = async (handoffToTransition?: () => void) => {
+          if (replacedCountAtCall !== shared.allBoardsReplacedCount) {
+            unmarkPackagedBoardDeleting(id)
+            return
+          }
           await withIdeaLock(id, async () => {
             set({ saveState: 'saving' })
             let deleteSubmitted = false

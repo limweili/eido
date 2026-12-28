@@ -439,6 +439,7 @@ export function resetGraphPersistenceForTests(): void {
   pendingPackagedRestoreResetTokens.clear()
   forgetRestoredRunCut()
   shared.packagedHydrationApplySeq = 0
+  shared.allBoardsReplacedCount = 0
   shared.lastPersistenceSaveStatus = 'saved'
   shared.storeCatalogOpDepth = 0
   shared.storeCatalogOpChain = Promise.resolve()
