@@ -142,6 +142,10 @@ describe('plainError', () => {
     }
   })
 
+  it('gives advice for too many requests that also holds for a daily limit', () => {
+    expect(words.errRateLimited).toMatch(/try again later, or choose another model/)
+  })
+
   it('explains when a configured local harness cannot be found', () => {
     expect(plainError(new AiError('harness-unavailable'))).toBe('errHarnessUnavailable')
   })

@@ -671,7 +671,7 @@ export const words = {
   errKeyRefused: 'OpenRouter refused your key. Check it in Settings.',
   errRequestBlocked: "OpenRouter blocked this request. Check your key's limits, or try another model.",
   errOutOfCredit: 'Your OpenRouter account or key does not have enough credit for this request. Add credit, then try again.',
-  errRateLimited: 'Too many requests right now. Wait a moment, then try again.',
+  errRateLimited: 'Too many requests. Wait and try again later, or choose another model.',
   errProviderTrouble: 'The AI service had a problem. Try again later, or choose another model.',
   errAnswerCutOff: 'The AI service stopped before it finished. Try again.',
   errConnectionLost: 'The connection was lost before the AI finished. Try again.',
