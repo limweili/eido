@@ -71,15 +71,13 @@ export function createCardLayoutActions(
       if (card?.kind === 'group') {
         const dx = position.x - card.position.x
         const dy = position.y - card.position.y
-        const targets = new Set([id])
         nextCards = reconcileGroupMembership(
           beforeCards.map((c) => {
             if (c.id === id) return { ...c, position }
             if (c.groupId !== id) return c
-            targets.add(c.id)
             return { ...c, position: { x: c.position.x + dx, y: c.position.y + dy } }
           }),
-          { before: beforeCards, targets },
+          { before: beforeCards, targets: new Set([id]) },
         )
       } else {
         nextCards = reconcileGroupMembership(
@@ -116,14 +114,16 @@ export function createCardLayoutActions(
         const position = movesById.get(card.id)
         if (position) groupDeltas.set(card.id, { dx: position.x - card.position.x, dy: position.y - card.position.y })
       }
-      const targets = new Set(movesById.keys())
+      const targets = new Set(beforeCards.flatMap((card) => {
+        const position = movesById.get(card.id)
+        return position && (position.x !== card.position.x || position.y !== card.position.y) ? [card.id] : []
+      }))
       const nextCards = reconcileGroupMembership(
         beforeCards.map((c) => {
           const explicit = movesById.get(c.id)
           if (explicit) return { ...c, position: explicit }
           const delta = c.groupId ? groupDeltas.get(c.groupId) : undefined
           if (!delta) return c
-          targets.add(c.id)
           return { ...c, position: { x: c.position.x + delta.dx, y: c.position.y + delta.dy } }
         }),
         { before: beforeCards, targets },

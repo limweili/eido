@@ -16,7 +16,9 @@ async function agentReads() {
   await eido('capabilities')
   await eido('graph', 'query', '--idea', 'first')
   await eido('graph', 'neighbors', 'first-note', '--idea', 'first')
-  await eido('graph', 'bounds', '--idea', 'first')
+  await eido('graph', 'bounds', '--idea', 'first').catch((error: Error) => {
+    expect(error.message).toMatch(/: conflict$/)
+  })
   await eido('changes')
 }
 

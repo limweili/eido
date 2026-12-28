@@ -63,23 +63,55 @@ export function canJoinGroup(card: Card): boolean {
   return card.kind !== 'group' && card.kind !== 'title'
 }
 
-export type GroupReconciliation = 'affected' | 'all'
+export type GroupReconciliation = 'affected' | 'legacy-affected' | 'all'
+
+type GroupReconciliationScope = Readonly<{
+  before: readonly Card[]
+  targets: ReadonlySet<string>
+  legacy?: boolean
+}>
+
+export function groupReconciliationScope(
+  reconciliation: GroupReconciliation,
+  before: readonly Card[],
+  targets: ReadonlySet<string>,
+): GroupReconciliationScope | undefined {
+  if (reconciliation === 'all') return undefined
+  return { before, targets, legacy: reconciliation === 'legacy-affected' }
+}
 
 export function reconcileGroupMembership(
   cards: readonly Card[],
-  scope?: Readonly<{ before: readonly Card[]; targets: ReadonlySet<string> }>,
+  scope?: GroupReconciliationScope,
 ): Card[] {
   const groupAtCenter = groupLookup(cards)
   const previousGroupAtCenter = scope && cards.some(card => card.kind === 'group' && scope.targets.has(card.id))
     ? groupLookup(scope.before)
     : undefined
+  const targetGroups = scope && !scope.legacy
+    ? new Map(cards.flatMap((card) => (
+        card.kind === 'group' && scope.targets.has(card.id) ? [[card.id, card] as const] : []
+      )))
+    : undefined
+  const beforeById = previousGroupAtCenter && new Map(scope!.before.map((card) => [card.id, card] as const))
+  const staysInItsGroup = (card: Card, nextGroupId: string | undefined) => {
+    const { position } = beforeById?.get(card.id) ?? card
+    const carriedByItsGroup = card.position.x !== position.x || card.position.y !== position.y
+    if (carriedByItsGroup) return true
+    const itsTargetGroup = targetGroups?.get(card.groupId ?? '')
+    const itsGroupBefore = itsTargetGroup && beforeById?.get(itsTargetGroup.id)
+    if (itsTargetGroup && itsGroupBefore
+      && groupCoversCenter(itsGroupBefore, card)
+      && !groupCoversCenter(itsTargetGroup, card)) return false
+    return previousGroupAtCenter?.(card) === nextGroupId
+      || (targetGroups !== undefined && !itsTargetGroup && !targetGroups.has(nextGroupId ?? ''))
+  }
   return cards.map((card) => {
     const stationary = scope && !scope.targets.has(card.id)
     if (stationary && !previousGroupAtCenter) return card
     const nextGroupId = canJoinGroup(card) ? groupAtCenter(card) : undefined
     if (card.groupId === nextGroupId) return card
-    if (stationary && previousGroupAtCenter && canJoinGroup(card)
-      && previousGroupAtCenter(card) === nextGroupId) return card
+    if (stationary && canJoinGroup(card) && staysInItsGroup(card, nextGroupId)) return card
     if (nextGroupId !== undefined) return { ...card, groupId: nextGroupId }
     const { groupId: _groupId, ...ungrouped } = card
     return ungrouped
@@ -116,9 +148,7 @@ export function planCardFrameArrangement(
     }
   })
 
-  const scope = reconciliation === 'affected'
-    ? { before: cards, targets: new Set(framesById.keys()) }
-    : undefined
+  const scope = groupReconciliationScope(reconciliation, cards, new Set(framesById.keys()))
   return { ok: true, cards: reconcileGroupMembership(framedCards, scope) }
 }
 
@@ -207,10 +237,29 @@ export function planGroupMembership(
     }
     return candidate
   })
-  const scope = reconciliation === 'affected'
-    ? { before: cards, targets: new Set([cardId, groupId]) }
-    : undefined
-  return { ok: true, cards: reconcileGroupMembership(framedCards, scope) }
+  const scope = groupReconciliationScope(reconciliation, cards, new Set([cardId, groupId]))
+  const reconciled = reconcileGroupMembership(framedCards, scope)
+  return {
+    ok: true,
+    cards: reconciliation === 'affected'
+      ? keepInGroup(reconciled, [...existingMembers, card], groupId)
+      : reconciled,
+  }
+}
+
+export function keepInGroup(
+  cards: readonly Card[],
+  members: readonly Card[],
+  groupId: string,
+): Card[] {
+  const memberIds = new Set(members.map((member) => member.id))
+  return cards.map((card) => (
+    memberIds.has(card.id) && card.groupId !== groupId ? { ...card, groupId } : card
+  ))
+}
+
+function groupCoversCenter(group: Card, card: Card): boolean {
+  return groupLookup([group])(card) === group.id
 }
 
 function groupLookup(cards: readonly Card[]) {

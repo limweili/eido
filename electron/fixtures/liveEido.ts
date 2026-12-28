@@ -172,13 +172,13 @@ function openAgentService() {
   return service
 }
 
-export async function eido(...argv: string[]) {
+async function runEido(argv: readonly string[], input = '') {
   const output: string[] = []
   await runEidoCli({
     argv,
     createRequestId: randomUUID,
     describeGateway: () => { throw new Error('This journey asked for discovery') },
-    stdin: (async function* () {})(),
+    stdin: (async function* () { yield input })(),
     stdout: { write: (value) => { output.push(value) } },
     stderr: { write: () => undefined },
     runRaw: (io) => runProfileJsonCli({ ...io, openService: async () => openAgentService() }),
@@ -186,6 +186,25 @@ export async function eido(...argv: string[]) {
   const response = JSON.parse(output.join('')) as ProfileGatewayResponse
   if (!response.ok) throw new Error(`${argv.join(' ')}: ${response.error.code}`)
   return response.result as { revision: number }
+}
+
+export const eido = (...argv: string[]) => runEido(argv)
+
+export async function agentRunsBatch(commands: readonly object[]) {
+  const { revision } = await eido('status')
+  await runEido(['batch'], JSON.stringify({
+    version: 1,
+    requestId: randomUUID(),
+    operation: 'command.batch',
+    params: {
+      version: 1,
+      schemaVersion: 1,
+      expectedRevision: revision,
+      idempotencyKey: randomUUID(),
+      dryRun: false,
+      commands,
+    },
+  }))
 }
 
 export async function agentEdits(...argv: string[]) {
