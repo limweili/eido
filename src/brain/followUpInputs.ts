@@ -132,6 +132,19 @@ function inputContext(board: SavedBoard, versionId: string, pending: readonly Fo
   return { board, graph, version: located.version, run, resultId: located.output.resultCardId, connections, previous }
 }
 
+const isAvoid = (connection: Connection | undefined) => connection?.polarity === 'pushesAgainst'
+
+function isAvoidedMod(context: InputContext, card: Card): boolean {
+  if (card.kind !== 'mod') return false
+  const connections = context.graph.outgoingConnections(card.id)
+  const direct = connections.filter(({ to }) => to.cardId === context.run.askAiCardId || to.cardId === context.resultId)
+  if (direct.length) return direct.every(isAvoid)
+  const groupConnection = card.groupId ? context.connections.get(card.groupId) : undefined
+  if (groupConnection) return isAvoid(groupConnection)
+  const used = connections.filter(({ to }) => context.run.usedCardIds.includes(to.cardId))
+  return used.length > 0 && used.every(isAvoid)
+}
+
 function selfReference(context: InputContext, card: Card): boolean {
   return card.id === context.resultId || (card.kind === 'group'
     && context.graph.membersOf(card.id).some((member) => member.id === context.resultId))
@@ -139,10 +152,11 @@ function selfReference(context: InputContext, card: Card): boolean {
 
 function inspect(context: InputContext, card: Card): Inspection | undefined {
   if (selfReference(context, card) || contractFor(card.kind).contributes === 'nothing') return undefined
-  const connection = context.connections.get(card.id)
-  const role = card.kind === 'mod' ? 'mod' : connection?.polarity === 'pushesAgainst' ? 'avoid'
+  const groupConnection = card.groupId ? context.connections.get(card.groupId) : undefined
+  const connection = context.connections.get(card.id) ?? (isAvoid(groupConnection) ? groupConnection : undefined)
+  const role = card.kind === 'mod' ? 'mod' : isAvoid(connection) ? 'avoid'
     : connection?.strength === 'weak' ? 'light' : 'direct'
-  const avoidedMod = role === 'mod' && connection?.polarity === 'pushesAgainst'
+  const sentInGroup = role !== 'mod' && groupConnection !== undefined
   const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
   const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
   const { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge } =
@@ -168,7 +182,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   return {
     candidate: {
       sourceId: card.id, title, kind: card.kind, preview: [body, ...links, groupMods].filter(Boolean).join('\n\n').slice(0, 220),
-      state, suggested: Boolean(prior) || (!avoidedMod && (context.connections.has(card.id) || sawOriginal)),
+      state, suggested: Boolean(prior) || (!isAvoidedMod(context, card) && (context.connections.has(card.id) || (sawOriginal && !sentInGroup))),
       role, ...(sourceVersion ? { versionNumber: sourceVersion.number } : {}), assetCount: assets.length,
     },
     input: { sourceId: card.id, title, text, fingerprint,
@@ -216,7 +230,7 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
   const groupLabel = groupMode === 'compress' ? ' · saved digest' : groupMode === 'full' ? ' · current members' : ''
   const framing = role === 'avoid' ? ALREADY_EXPLORED_FRAMING : role === 'light' ? INFLUENCES_FRAMING
     : role === 'mod' ? 'Apply these explicitly added Mod settings to this follow-up.' : BUILD_ON_FRAMING
-  const groupMods = card.kind === 'group' && role !== 'avoid' ? groupModsText(context.board, card, title) : ''
+  const groupMods = card.kind === 'group' && role !== 'avoid' ? groupModsText(context, card, title) : ''
   const text = [
     `${title} (${card.kind}${versionLabel}${groupLabel})`, framing, body, ...links, groupMods,
     connection?.reason && role === 'avoid' ? `Reason this path died: ${connection.reason}` : '',
@@ -235,8 +249,8 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
   return { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge }
 }
 
-function groupModsText(board: SavedBoard, group: Card, title: string): string {
-  const mods = membersOf(board, group.id).flatMap((member) => isV2ModCard(member)
+function groupModsText(context: InputContext, group: Card, title: string): string {
+  const mods = membersOf(context.board, group.id).flatMap((member) => isV2ModCard(member) && !isAvoidedMod(context, member)
     ? [{ ...readModContext(member.modV2), ...(quotedNames([title]) ? { scope: quotedNames([title]) } : {}) }] : [])
   return renderModsBlock(mods) ?? ''
 }
