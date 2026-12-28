@@ -43,11 +43,13 @@ export function MessageList({ className, style, messages, children, onReply, sto
   stored?: (text: string) => string
 }) {
   const list = useRef<HTMLDivElement>(null)
+  const pressed = useRef(false)
   const [quote, setQuote] = useState<{ source: RoomMessage; link: RoomReply; x: number; y: number }>()
   const select = () => {
     const root = list.current
     const selection = window.getSelection()
     if (!onReply || !root || !selection?.rangeCount || selection.isCollapsed) return
+    setQuote(undefined)
     const range = selection.getRangeAt(0)
     const node = range.commonAncestorContainer
     const body = (node instanceof Element ? node : node.parentElement)?.closest('.ask-answer-prose,.ask-answer-prompt__text,.ask-user-bubble')
@@ -66,6 +68,14 @@ export function MessageList({ className, style, messages, children, onReply, sto
     setQuote({ source, link, x, y })
   }
   useEffect(() => {
+    const release = (event: MouseEvent) => {
+      if (pressed.current || (event.target instanceof Node && list.current?.contains(event.target))) select()
+      pressed.current = false
+    }
+    document.addEventListener('mouseup', release)
+    return () => document.removeEventListener('mouseup', release)
+  })
+  useEffect(() => {
     if (!quote) return
     const clear = () => {
       const selection = window.getSelection()
@@ -75,7 +85,7 @@ export function MessageList({ className, style, messages, children, onReply, sto
     return () => document.removeEventListener('selectionchange', clear)
   }, [quote])
   return <div className={'ask-thread ' + className} role="list" aria-label="Messages" ref={list} style={style}
-    onMouseUp={select} onKeyUp={event => { if (event.shiftKey) select() }}>
+    onMouseDown={() => { pressed.current = true }} onKeyUp={event => { if (event.shiftKey || event.key === 'Shift') select() }}>
     {children}
     {quote && onReply && <Button variant="quiet" size="compact" className="ask-quote-action"
       style={{ left: quote.x, top: quote.y }} onMouseDown={event => event.preventDefault()}
