@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessPermissionQuestion } from './aiHarnessPermissions'
 import { createBoardToolsServer, type BoardTools } from './boardToolsServer'
+import type { SavedBoard } from '../src/graph/types'
 import { openSyntheticTwoBoardProfile } from './fixtures/twoBoardProfile'
 
 type Answer = Readonly<{ ok: boolean; result?: any; error?: { code: string; message: string } }>
@@ -11,8 +12,8 @@ type Answer = Readonly<{ ok: boolean; result?: any; error?: { code: string; mess
 const cleanups: Array<() => unknown> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 
-async function openBoard(answer: boolean | ((signal: AbortSignal) => Promise<boolean>) = true) {
-  const profile = openSyntheticTwoBoardProfile()
+async function openBoard(answer: boolean | ((signal: AbortSignal) => Promise<boolean>) = true, change?: (main: SavedBoard) => SavedBoard) {
+  const profile = openSyntheticTwoBoardProfile(change)
   cleanups.push(profile.close)
   const server = createBoardToolsServer({ openService: () => ({ ok: true, value: profile.service }), keepAliveMs: 20 })
   cleanups.push(server.close)
@@ -58,7 +59,93 @@ function statusFor(tools: BoardTools, headers: Record<string, string>, method = 
   })
 }
 
+const AT = '2026-07-22T00:00:00.000Z'
+const withPast = (main: SavedBoard): SavedBoard => {
+  const sourceContext = { version: 1 as const, sources: [{ cardId: 'gone', kind: 'note' as const, label: 'GONE', hash: 'h' }] }
+  const place = { position: { x: 0, y: 800 }, blocks: [] }
+  return {
+    ...main,
+    cards: [
+      ...main.cards,
+      { ...place, id: 'result', kind: 'result' },
+      { ...place, id: 'group', kind: 'group', title: 'Research' },
+      { ...place, id: 'ask', kind: 'askAi', meta: { aiProvider: 'codex', askV3: {
+        names: [{ name: 'GONE', owner: 'gone', card: true }],
+        standaloneParticipants: [{ id: 'seat', model: 'seat-model' }],
+        answerVersions: [{ id: 'a1', number: 1, text: 'Card answer', prompt: 'My question', model: 'm', createdAt: AT, sourceContext }],
+        versions: [{ id: 'r1', number: 1, messages: [
+          { id: 'm1', role: 'user', text: 'Chat question', createdAt: AT, attachmentNames: ['plan.pdf'], replyTo: { id: 'm0', range: [0, 4] } },
+          { id: 'm2', role: 'speaker', noteId: 'gone', noteTitle: 'GONE', text: 'Chat reply', createdAt: AT, delivery: { checkpoint: 'GONE' } },
+        ] }],
+      } } },
+      { ...place, id: 'linked', kind: 'note', meta: { linkPreviewAttemptedUrls: ['https://GONE.example'], linkPreviewDismissedUrls: ['https://GONE.example'], later: 'GONE', linkPreviewExtras: [{ url: 'https://second.example/', status: 'fallback' }] },
+        linkPreview: { url: 'https://first.example/', status: 'fallback' } },
+      ...Array.from({ length: 40 }, (_, index) => ({ ...place, id: `more-${index}`, kind: 'result' as const })),
+    ],
+    connections: [
+      { id: 'was-avoid', from: { cardId: 'main-1' }, to: { cardId: 'ask' }, strength: 'strong', polarity: 'helps', role: 'feeds', reason: 'GONE' },
+      { id: 'avoid', from: { cardId: 'main-2' }, to: { cardId: 'ask' }, strength: 'strong', polarity: 'pushesAgainst', role: 'feeds', reason: 'Too costly' },
+    ],
+    outputs: [
+      ...Array.from({ length: 40 }, (_, index) => ({ id: `out-${index}`, resultCardId: `more-${index}`, versions: [{ id: `ver-${index}`, number: 1, text: `Answer ${index}.`, createdAt: AT, fromRunId: 'old' }] })),
+      { id: 'answers', resultCardId: 'result', chosenVersionId: 'v1', versions: [{
+        id: 'v1', number: 1, text: 'Current answer', createdAt: AT, fromRunId: 'run', sourceContext,
+        followUpThread: { messages: [{ id: 'f1', role: 'user', text: 'What does it cost?', createdAt: AT, status: 'complete',
+          inputs: [{ sourceId: 'gone', title: 'GONE', text: 'GONE', fingerprint: 'h' }] }] },
+      }] },
+      { id: 'summaries', resultCardId: 'group', chosenVersionId: 's1', versions: [{ id: 's1', number: 1, text: 'Summary with GONE', createdAt: AT, fromRunId: 'old' }] },
+    ],
+    runs: [{ id: 'run', startedAt: AT, askAiCardId: 'ask', model: 'm', usedCardIds: [], usedConnectionIds: [], modIds: [], appliedMods: [], compiledInstruction: 'Sent GONE', producedVersionId: 'v1', status: 'done' }],
+    compactionSummaries: [{ cardId: 'main-1', fingerprint: 'h', summary: 'GONE', model: 'm', createdAt: AT }],
+    highlightTags: [{ id: 'tag', name: 'Key', color: 'yellow', createdAt: AT }],
+    highlights: [{ id: 'mark', cardId: 'main-1', tagId: 'tag', text: 'GONE', occurrence: 0, createdAt: AT }],
+  }
+}
+
 describe('Board tools server', () => {
+  it('reads what is on the Board now, and nothing that was deleted or sent to an AI', async () => {
+    const { tools } = await openBoard(true, withPast)
+    const { call } = await connect(tools)
+    const read = async (args: Record<string, unknown>) => call('graph_query', { limit: 200, byteLimit: 262_144, ...args })
+    const board = await read({ ownerIds: ['board:idea-main'] })
+    const answers = await read({ recordKinds: ['output-version', 'follow-up-message'] })
+    const result = await call('result_inspect', { ideaId: 'idea-main', resultCardId: 'result', limit: 50, byteLimit: 65_536 })
+    for (const page of [board, answers, result]) {
+      expect(page.ok).toBe(true)
+      expect(JSON.stringify(page)).toContain('Current answer')
+      expect(JSON.stringify(page)).toContain('What does it cost?')
+      expect(JSON.stringify(page)).not.toContain('GONE')
+    }
+    expect(JSON.stringify(board)).toContain('Plan the launch')
+    for (const shown of ['Card answer', 'My question', 'Chat question', 'Chat reply', 'plan.pdf', 'seat-model', '"range":[0,4]', 'https://second.example/', 'Too costly', '"aiProvider":"codex"']) {
+      expect(JSON.stringify(board)).toContain(shown)
+    }
+    expect(answers.result.items.filter(({ payload }: { payload: { text?: string } }) => payload.text?.startsWith('Answer '))).toHaveLength(40)
+    for (const recordId of ['run', 's1', 'mark', 'f1', 'v1', 'ask', 'linked']) {
+      expect(JSON.stringify(await call('record_get', { recordId }))).not.toContain('GONE')
+    }
+    for (const reasons of [
+      await read({ recordKinds: ['connection'], projection: ['reason'] }),
+      await call('graph_neighbors', { ideaId: 'idea-main', card: 'ask' }),
+    ]) {
+      expect(JSON.stringify(reasons)).toContain('Too costly')
+      expect(JSON.stringify(reasons)).not.toContain('GONE')
+    }
+    expect(await call('record_get', { recordId: 'run' })).toMatchObject({ ok: false, error: { code: 'not-found' } })
+    for (const kind of ['run', 'intent-event', 'compaction-summary', 'highlight', 'profile-agent-event']) {
+      expect(await read({ recordKinds: ['card', kind] })).toMatchObject({ ok: false, error: { message: expect.stringContaining('on the Board now') } })
+    }
+  })
+
+  it('does not show a Card after it was deleted', async () => {
+    const { tools } = await openBoard()
+    const { call, change } = await connect(tools)
+    expect(await change('delete', deleteCard('idea-main', 'main-1'))).toMatchObject({ ok: true })
+    const left = JSON.stringify(await call('graph_query', { ownerIds: ['board:idea-main'], limit: 200, byteLimit: 262_144 }))
+    expect(left).toContain('Write the budget')
+    expect(left).not.toContain('Plan the launch')
+  })
+
   it('lets an agent add a Card to its own Board without asking', async () => {
     const { profile, tools, asked } = await openBoard()
     const { change } = await connect(tools)

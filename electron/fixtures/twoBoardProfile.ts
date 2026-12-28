@@ -6,11 +6,12 @@ import type { ProfileGatewaySessionService } from '../../src/persistence/profile
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../../src/persistence/profileServiceContract'
 import { issueSqliteProfileOwnershipCapability } from '../sqliteProfileOwnerCapability'
 import { createSqliteProfileRevisionStore } from '../sqliteProfileRevisionStore'
+import type { SavedBoard } from '../../src/graph/types'
 import { createSqliteRuntimeOpener, openSqliteExclusiveRuntime, type SqliteDatabase } from '../sqliteRuntime'
 
 const AT = '2026-07-22T00:00:00.000Z'
 
-export function openSyntheticTwoBoardProfile() {
+export function openSyntheticTwoBoardProfile(change: (main: SavedBoard) => SavedBoard = main => main) {
   const root = mkdtempSync(path.join(tmpdir(), 'eido-board-tools-'))
   const databasePath = path.join(root, 'profile.sqlite')
   const sidecarPath = `${databasePath}.owner.sqlite`
@@ -31,7 +32,7 @@ INSERT INTO profile_owner_generation VALUES (
   const store = createSqliteProfileRevisionStore({
     databasePath,
     ownershipCapability: issueSqliteProfileOwnershipCapability({ profileDatabasePath: databasePath, sidecarPath, sidecarRuntime: sidecar }),
-    seed: twoBoards(),
+    seed: twoBoards(change),
     openRuntime: createSqliteRuntimeOpener({
       openDatabase: location => new DatabaseSync(location) as unknown as SqliteDatabase,
     }),
@@ -45,6 +46,8 @@ INSERT INTO profile_owner_generation VALUES (
     status: () => store.status(),
     capabilities: () => store.capabilities(),
     query: request => store.query(request),
+    inspectResult: request => store.inspectResult(request),
+    agentCardNeighbors: request => store.agentCardNeighbors(request),
     applyAgentCommandBatch: request => store.applyAgentCommandBatch(request, 'mcp'),
     close: async () => undefined,
   }
@@ -63,7 +66,7 @@ INSERT INTO profile_owner_generation VALUES (
   }
 }
 
-function twoBoards(): ProfileSnapshot {
+function twoBoards(change: (main: SavedBoard) => SavedBoard): ProfileSnapshot {
   const board = (prefix: string, texts: readonly string[]) => ({
     version: 1 as const,
     cards: texts.map((text, index) => ({
@@ -85,7 +88,7 @@ function twoBoards(): ProfileSnapshot {
     ideas: ['main', 'other'].map(name => ({
       id: `idea-${name}`, name: `Synthetic ${name}`, createdAt: AT, updatedAt: AT, lastOpenedAt: AT,
     })),
-    boards: { 'idea-main': board('main', ['Plan the launch', 'Write the budget']), 'idea-other': board('other', ['Secret plan']) },
+    boards: { 'idea-main': change(board('main', ['Plan the launch', 'Write the budget'])), 'idea-other': board('other', ['Secret plan']) },
     modTemplates: [],
     modInstances: [],
     profileSettings: [],
