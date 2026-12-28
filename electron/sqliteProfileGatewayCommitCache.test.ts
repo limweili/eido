@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCompleteProfileFixture } from '../src/persistence/fixtures/profileLogicalProjectionFixture'
 import * as assetKernel from '../src/persistence/profileAssetKernel'
+import { profileServiceFailure } from '../src/persistence/profileServiceContract'
 import * as planner from '../src/persistence/profileAgentCommandPlan'
 import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgentCommandPlan'
 import type { ProfileAgentCommandSurfaceVersion } from '../src/persistence/profileAgentCommandManifest'
@@ -123,10 +124,16 @@ describe('Gateway edits on one open Profile', () => {
       .toEqual({ current_revision: 8 })
   })
 
-  it.each([
-    ['damaged', '"', 'corrupt-or-recovery-required'],
-    ['good', undefined, 'invalid'],
-  ])('reads a %s file again before it blames a command whose plan fails', async (_name, damage, code) => {
+  const planFaults = {
+    fails: () => { throw new Error('Synthetic plan failure') },
+    'reports a fault': () => profileServiceFailure('internal'),
+    'reports damage': () => profileServiceFailure('corrupt-or-recovery-required'),
+  }
+
+  it.each(Object.entries(planFaults).flatMap(([how, planFault]) => [
+    ['damaged', how, planFault, '"', 'corrupt-or-recovery-required'] as const,
+    ['good', how, planFault, undefined, 'invalid'] as const,
+  ]))('reads a %s file again before it blames a command whose plan %s', async (_name, _how, planFault, damage, code) => {
     const { open, databasePath } = profile()
     const { store, database } = open()
     expect(await store.applyAgentCommandBatch(create(7, 'first'), 'cli')).toMatchObject({ ok: true })
@@ -134,7 +141,7 @@ describe('Gateway edits on one open Profile', () => {
     const plan = planner.planProfileAgentCommandBatch
     const second = create(8, 'second')
     vi.spyOn(planner, 'planProfileAgentCommandBatch').mockImplementation((document, request, ...rest) => {
-      if ((request as ProfileAgentCommandRequest).idempotencyKey === second.idempotencyKey) throw new Error('Synthetic plan failure')
+      if ((request as ProfileAgentCommandRequest).idempotencyKey === second.idempotencyKey) return planFault()
       return plan(document, request, ...rest)
     })
 
