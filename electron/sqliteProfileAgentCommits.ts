@@ -27,6 +27,7 @@ import {
   type ProfileAgentEventPayload,
 } from '../src/persistence/profileAgentEvent'
 import {
+  enumerateProfileLogicalAssetIds,
   validateProfileLogicalDocument,
   type ProfileLogicalDocument,
   type ProfileLogicalRecordSpec,
@@ -100,24 +101,29 @@ export function createAgentCommandCommit(
   const createAgentClientTxnId = options.createAgentClientTxnId ?? randomId('agent-txn')
   const agentCommandSurfaceVersion = options.agentCommandSurfaceVersion ?? 1
 
-  return async (candidate, transport, trustedActor) => {
-    const supersetValidation = validateProfileAgentCommandRequestForSurface(
-      candidate,
-      PROFILE_AGENT_COMMAND_BATCH_CAPABILITY_VERSION,
-    )
-    if (!supersetValidation.ok) return supersetValidation
-    if (transport !== 'cli' && transport !== 'mcp') return profileServiceFailure('capability-denied')
-    if (trustedActor !== undefined
-      && !isCardAuthorship({ kind: 'agent', ...trustedActor })) {
-      return profileServiceFailure('invalid')
-    }
-    const candidateRequest = supersetValidation.value
+  const attempt = (
+    candidate: ProfileAgentCommandRequest,
+    candidateRequest: ProfileAgentCommandRequest,
+    transport: ProfileAgentInstalledTransport,
+    trustedActor: Readonly<Pick<CardAuthorship, 'client' | 'sessionId'>> | undefined,
+    mayStartFromKept: boolean,
+  ): AgentCommitAttempt => {
     let currentRevision: number | undefined
+    let startedFromKept = false
+    let committed: ReturnType<typeof session.stampDocument> | undefined
     try {
-      return session.transaction(candidateRequest.dryRun ? 'read' : 'write', (connection) => {
-        const current = readDocument(connection)
-        hydrateRevisionDocument(current, options.hydrateAsset)
-        validateRevisionHistory(connection, current)
+      const result = session.transaction<
+        ProfileServiceResult<ProfileAgentCommandBatchReceipt>
+      >(candidateRequest.dryRun ? 'read' : 'write', (connection) => {
+        if (!mayStartFromKept) session.forgetDocument()
+        const kept = session.keptDocument()
+        const current = session.currentDocument(connection)
+        startedFromKept = current === kept
+        const currentLogical = logicalDocumentInStoredOrder(current)
+        if (enumerateProfileLogicalAssetIds(currentLogical.records).length > 0) {
+          hydrateRevisionDocument(current, options.hydrateAsset)
+        }
+        session.checkHistory(connection, current)
         currentRevision = current.head.revision
 
         if (readIdempotentRevision(connection, candidateRequest.idempotencyKey)
@@ -179,7 +185,7 @@ export function createAgentCommandCommit(
           sessionId: trustedActor?.sessionId ?? options.agentActor?.sessionId ?? fallbackAgentSessionId,
         }
         const planned = planProfileAgentCommandBatch(
-          toLogicalDocument(current),
+          currentLogical,
           request,
           {
             profileId: current.head.profileId,
@@ -245,7 +251,7 @@ export function createAgentCommandCommit(
             committedAt: committedAt!,
             transport,
             actor: agentActor,
-            baseDocument: toLogicalDocument(current),
+            baseDocument: currentLogical,
           },
           {
             deriveId: deriveProfileAgentRecordId,
@@ -306,14 +312,50 @@ export function createAgentCommandCommit(
           !== canonicalProfileJson(agentLogicalDocumentEvidence(revisionPlan.candidate))) {
           throw new ProfileRevisionCorruptionError('Agent mutation readback differs from its plan')
         }
-        session.forgetDocument()
-        return { ok: true as const, value: receipt }
+        committed = session.stampDocument(connection, persisted)
+        return { ok: true, value: receipt }
       })
+      if (committed) session.adoptCommitted(committed)
+      return { result, needsDisk: startedFromKept && !committed }
     } catch (error) {
       session.stopIfRollbackUncertain(error)
-      return agentCommitFailure(error, currentRevision)
+      return {
+        result: agentCommitFailure(error, currentRevision),
+        needsDisk: startedFromKept && !committed && !(error instanceof AggregateError),
+      }
     }
   }
+
+  return async (candidate, transport, trustedActor) => {
+    const supersetValidation = validateProfileAgentCommandRequestForSurface(
+      candidate,
+      PROFILE_AGENT_COMMAND_BATCH_CAPABILITY_VERSION,
+    )
+    if (!supersetValidation.ok) return supersetValidation
+    if (transport !== 'cli' && transport !== 'mcp') return profileServiceFailure('capability-denied')
+    if (trustedActor !== undefined
+      && !isCardAuthorship({ kind: 'agent', ...trustedActor })) {
+      return profileServiceFailure('invalid')
+    }
+    const candidateRequest = supersetValidation.value
+    const attemptFrom = (mayStartFromKept: boolean) => (
+      attempt(candidate, candidateRequest, transport, trustedActor, mayStartFromKept)
+    )
+    const first = attemptFrom(!candidateRequest.dryRun)
+    return first.needsDisk ? attemptFrom(false).result : first.result
+  }
+}
+
+type AgentCommitAttempt = Readonly<{
+  result: ProfileServiceResult<ProfileAgentCommandBatchReceipt>
+  needsDisk: boolean
+}>
+
+function logicalDocumentInStoredOrder(document: ProfileRevisionDocument): ProfileLogicalDocument {
+  const logical = validatedLogicalDocument(document)
+  return logical.records.every((record, index) => (
+    record.recordId === document.records[index]?.recordId
+  )) ? logical : validateProfileLogicalDocument(toLogicalDocument(document))
 }
 
 function agentCommitFailure(

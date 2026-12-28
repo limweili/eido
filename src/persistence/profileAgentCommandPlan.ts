@@ -35,7 +35,7 @@ import {
   hydrateProfileLogicalDocument,
   projectProfileSnapshot,
   stampProfileCardAuthorship,
-  validateProfileLogicalDocument,
+  validateProfileLogicalRoundTrip,
   ProfileLogicalDocument,
   ProfileLogicalRecordSpec,
 } from './profileLogicalProjection'
@@ -856,7 +856,7 @@ function planProfileAgentCommandBatchAuthorized(
 ): ProfileServiceResult<ProfileAgentBoardCommandPlan> {
   let validatedDocument: ProfileLogicalDocument
   try {
-    validatedDocument = validateProfileLogicalDocument(document)
+    validatedDocument = validateProfileLogicalRoundTrip(document)
   } catch {
     return profileServiceFailure('corrupt-or-recovery-required')
   }
@@ -877,7 +877,7 @@ function planProfileAgentCommandBatchAuthorized(
     snapshot = cloneJson(hydrateProfileLogicalDocument(validatedDocument, (payload) => {
       assetMetadata.set(payload.id, payload)
       return hydrateProfileLogicalAsset(payload, `data:${payload.mimeType};base64,`)
-    }, { validateLocalAssetBytes: false }))
+    }, { validateLocalAssetBytes: false, roundTrip: false }))
   } catch {
     return profileServiceFailure('corrupt-or-recovery-required')
   }
