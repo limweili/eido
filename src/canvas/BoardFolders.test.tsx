@@ -210,9 +210,11 @@ describe('Board folder access', () => {
       expect(screen.getByText('Can edit')).toBeVisible()
     })
 
-    it('drops the reason that a folder was not checked once every folder answers again', async () => {
+    it('drops the reason that a folder was not checked once Eido can check again', async () => {
       await openMenu()
-      addBoardFolder.mockResolvedValueOnce({ ...silent, refused: 'unchecked' })
+      const unchecked = { ...silent, folders: [{ ...silent.folders[0]!, unchecked: true as const }] }
+      boardFolders.mockResolvedValue(unchecked)
+      addBoardFolder.mockResolvedValueOnce({ ...unchecked, refused: 'unchecked' })
       fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('so nothing changed'))
       await later(3_000)
@@ -220,6 +222,17 @@ describe('Board folder access', () => {
       boardFolders.mockResolvedValue(first)
       await later(5_000)
       expect(screen.getByRole('status')).toHaveTextContent('Agents can read and edit files here.')
+    })
+
+    it('keeps that reason when only a folder that was not reachable comes back', async () => {
+      await openMenu()
+      addBoardFolder.mockResolvedValueOnce({ ...silent, refused: 'unchecked' })
+      fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('so nothing changed'))
+      boardFolders.mockResolvedValue(first)
+      await later(3_000)
+      expect(screen.getByText('Can edit')).toBeVisible()
+      expect(screen.getByRole('status')).toHaveTextContent('so nothing changed')
     })
 
     it('starts no check while a folder change runs', async () => {
