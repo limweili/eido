@@ -1,7 +1,7 @@
 import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 
 export type CliSetupAction = 'status' | 'login' | 'install'
-export type CliSetupResult = 'ready' | 'signed-out' | 'missing' | 'unknown' | 'failed' | 'installed' | 'cancelled' | 'timeout'
+export type CliSetupResult = 'ready' | 'signed-out' | 'missing' | 'unknown' | 'failed' | 'installed' | 'cancelled' | 'timeout' | 'still-running'
 export const CLI_SETUP_CHANNEL = 'eido:cli-setup:v1' as const
 export type CliSetupOperation = CliSetupAction | 'cancel' | 'models'
 export type CliModel = Readonly<{ id: string; name: string }>
@@ -41,7 +41,7 @@ export function createInstalledCliSetupBridge(
   return Object.freeze({
     async request(provider, operation) {
       const result = await invoke(assertCliSetupRequest({ version: 1, provider, operation }))
-      if (!['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout']
+      if (!['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout', 'still-running']
         .includes(result as string)) throw new Error('Unexpected AI setup response')
       return result as CliSetupResult
     },

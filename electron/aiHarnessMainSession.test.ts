@@ -11,6 +11,7 @@ import {
   createAiHarnessRunRequest,
   type AiHarnessCancelRequest,
 } from './aiHarnessBridgeContract'
+import { antigravityVersion } from './cliSetupProcess'
 import { createInstalledAiHarnessMainSession } from './aiHarnessMainSession'
 import type { WorkspaceRoots } from './workspaceBridgeContract'
 
@@ -1326,16 +1327,19 @@ describe('installed AI harness main session', () => {
     }
   })
 
-  it.skipIf(process.platform !== 'win32')('joins a Windows CLI and its helper on cancellation', async () => {
+  it.skipIf(process.platform !== 'win32').each(['quick', 'slow'])('joins a Windows CLI and its helper on cancellation when taskkill is %s', async (speed) => {
     const native = await vi.importActual<typeof import('node:child_process')>('node:child_process')
-    vi.mocked(execFile).mockImplementation(native.execFile)
+    const slowTaskkill = (_program: string, args: string[], options: object, done: () => void) => native.execFile(process.execPath, [
+      '-e', `setTimeout(() => require('node:child_process').spawnSync('taskkill', ${JSON.stringify(args)}, { windowsHide: true }), 1600)`,
+    ], options, done)
+    vi.mocked(execFile).mockImplementation((speed === 'quick' ? native.execFile : slowTaskkill) as typeof native.execFile)
     let helperPid: number | undefined
     let ready: () => void = () => undefined
     const readyPromise = new Promise<void>((resolve) => { ready = resolve })
     const spawnProcess = (_command: string, _args: string[], options: Parameters<typeof spawn>[2]) => {
       const fixture = [
         "const {spawn}=require('node:child_process')",
-        "const helper=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'})",
+        "const helper=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true,windowsHide:true})",
         "process.stdout.write(JSON.stringify({type:'synthetic-ready',pid:helper.pid})+'\\n')",
         "process.stdin.resume();setInterval(()=>{},1000)",
       ].join(';')
@@ -1355,10 +1359,10 @@ describe('installed AI harness main session', () => {
       expect(() => process.kill(helperPid!, 0)).toThrow()
     } finally {
       await session.close()
-      if (helperPid) await new Promise<void>((resolve) => execFile('taskkill', ['/pid', String(helperPid), '/T', '/F'], { windowsHide: true, timeout: 1500 }, () => resolve()))
+      if (helperPid) await new Promise<void>((resolve) => native.execFile('taskkill', ['/pid', String(helperPid), '/T', '/F'], { windowsHide: true }, () => resolve()))
       vi.mocked(execFile).mockReset()
     }
-  })
+  }, 30_000)
 
   it('refuses new runs after close without spawning another process', async () => {
     const spawnProcess = vi.fn()
@@ -1509,7 +1513,7 @@ describe('installed AI harness main session', () => {
       const result = session.route(event, [createAiHarnessRunRequest(harness, 'tool', 'default', 'medium', 'Prompt', [])])
       await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
       child.stdout.write(`${JSON.stringify(harness === 'claude-code' ? { type: 'result', subtype: 'success', result: 'done' } : { event: 'result', result: { status: 'SUCCESS', response: 'done' } })}\n`)
-      expect(execFile).toHaveBeenCalledExactlyOnceWith('taskkill', ['/pid', '12345', '/T', '/F'], expect.objectContaining({ timeout: 1500 }), expect.any(Function))
+      expect(execFile).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', '12345', '/T', '/F'], expect.objectContaining({ timeout: 5000 }), expect.any(Function))
       child.setExitCode(1)
       child.emit('close', 1)
       const finishKill = vi.mocked(execFile).mock.calls[0]![3] as (error: null) => void
@@ -1538,8 +1542,8 @@ describe('installed AI harness main session', () => {
       child.emit('close', 1)
       await new Promise((resolve) => setImmediate(resolve))
       expect(closed).not.toHaveBeenCalled()
-      expect(execFile).toHaveBeenCalledExactlyOnceWith('taskkill', ['/pid', '12345', '/T', '/F'],
-        expect.objectContaining({ timeout: 1500 }), expect.any(Function))
+      expect(execFile).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', '12345', '/T', '/F'],
+        expect.objectContaining({ timeout: 5000 }), expect.any(Function))
       const finishKill = vi.mocked(execFile).mock.calls[0]![3] as (error: null) => void
       finishKill(null)
       await closing
@@ -1547,6 +1551,232 @@ describe('installed AI harness main session', () => {
     } finally {
       Object.defineProperty(process, 'platform', platform)
       vi.mocked(execFile).mockClear()
+    }
+  })
+
+  it.each([
+    ['Stop', 'taskkill ran out of time twice', false, 2],
+    ['Stop', 'a helper keeps the output of an ended tool open', true, 0],
+    ['an error', 'a helper keeps the output of an ended tool open', true, 0],
+  ])('says after %s that a Windows tool may still run when %s', async (stop, _reason, ended, attempts) => {
+    vi.useFakeTimers()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    const spawnProcess = vi.fn(() => child)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess })
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (error: object) => void) => {
+      done(Object.assign(new Error('taskkill'), { code: null }))
+    }) as never)
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const request = createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])
+      const result = session.route(event, [request])
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
+      if (ended) {
+        child.setExitCode(0)
+        child.emit('exit', 0)
+      }
+      const settled = vi.fn()
+      void result.then(settled)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(settled).not.toHaveBeenCalled()
+      expect(child.stdout.destroyed).toBe(false)
+      if (stop === 'Stop') await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+      else child.stdout.write('{"type":"result","subtype":"error"}\n')
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(result).resolves.toEqual({ ok: false, error: 'still-running' })
+      expect(execFile).toHaveBeenCalledTimes(attempts)
+      expect(child.stdout.destroyed).toBe(true)
+      await expect(session.close()).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.mocked(execFile).mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops the Windows tree of a tool that Eido cannot talk to after its start', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    child.stdout.setEncoding = () => { throw new Error('synthetic') }
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (...result: unknown[]) => void) => {
+      child.setExitCode(1)
+      done(null, '', '')
+      child.emit('close', 1)
+    }) as never)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess: () => child })
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      await expect(session.route(event, [createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])]))
+        .resolves.toEqual({ ok: false, error: 'failed' })
+      expect(execFile).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.mocked(execFile).mockReset()
+    }
+  })
+
+  it('says after Stop that a version check may still run', async () => {
+    let endCheck = () => {}
+    vi.mocked(antigravityVersion).mockImplementationOnce((_command, _env, _signal, onStillRunning) => new Promise((resolve) => {
+      endCheck = () => {
+        onStillRunning?.()
+        resolve(undefined)
+      }
+    }))
+    const spawnProcess = vi.fn(() => fakeChild())
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({
+      target, spawnProcess, resolveWorkspaceRoots: async () => ({ editable: [], readOnly: [] }),
+    })
+    const request = {
+      ...createAiHarnessRunRequest('antigravity', path.resolve('synthetic-agy'), 'gemini-3.7-flash', 'medium', 'Prompt', []),
+      ideaId: 'synthetic-board',
+    }
+    const result = session.route(event, [request])
+    await vi.waitFor(() => expect(antigravityVersion).toHaveBeenCalled())
+    await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+    endCheck()
+    await expect(result).resolves.toEqual({ ok: false, error: 'still-running' })
+    expect(spawnProcess).not.toHaveBeenCalled()
+  })
+
+  it.each(['win32', 'linux'] as const)('says after Stop that a helper may still run when only the tool itself ended (%s)', async (system) => {
+    vi.useFakeTimers()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    const end = () => {
+      child.setExitCode(1)
+      child.emit('exit', 1)
+      child.emit('close', 1)
+      return true
+    }
+    child.kill.mockImplementation(end)
+    const kill = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+      expect(target).toBe(-12345)
+      if (signal === 'SIGTERM' && child.exitCode === null) end()
+      return true
+    })
+    const spawnProcess = vi.fn(() => child)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess })
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (error: object) => void) => {
+      done(Object.assign(new Error('taskkill'), { code: null }))
+    }) as never)
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: system })
+      const request = createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])
+      const result = session.route(event, [request])
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
+      await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(result).resolves.toEqual({ ok: false, error: 'still-running' })
+    } finally {
+      kill.mockRestore()
+      Object.defineProperty(process, 'platform', platform)
+      vi.mocked(execFile).mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['Stop ends when a helper outside the group keeps the output open', false, 'Stop', { ok: false, error: 'still-running' }],
+    ['an error ends a run whose helper keeps the output open', false, 'an error', { ok: false, error: 'still-running' }],
+    ['a finished answer is kept when a helper goes on', true, 'the tool', { ok: true, text: 'done', stillRunning: true }],
+    ['a finished answer is kept when a helper outside the group keeps the output open', true, 'nothing', { ok: true, text: 'done', stillRunning: true }],
+    ['an answer that is read after the tool ended is kept too', true, 'a late answer', { ok: true, text: 'done', stillRunning: true }],
+  ])('on macOS and Linux %s', async (_name, finished, ending, expected) => {
+    vi.useFakeTimers()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (ending !== 'the tool') throw Object.assign(new Error('no such group'), { code: 'ESRCH' })
+      return true
+    })
+    child.kill.mockReturnValue(true)
+    const spawnProcess = vi.fn(() => child)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess })
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+      const request = createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])
+      const result = session.route(event, [request])
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
+      const answer = () => child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'done' })}\n`)
+      if (finished && ending !== 'a late answer') answer()
+      await vi.advanceTimersByTimeAsync(10)
+      child.setExitCode(0)
+      child.emit('exit', 0)
+      if (ending === 'a late answer') answer()
+      if (ending === 'the tool') child.emit('close', 0)
+      if (!finished) {
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(child.stdout.destroyed).toBe(false)
+        if (ending === 'Stop') await session.route(event, [{ version: 1, operation: 'cancel', requestId: request.requestId }])
+        else child.stdout.write('{"type":"result","subtype":"error"}\n')
+      }
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(result).resolves.toEqual(expected)
+      expect(child.stdout.destroyed).toBe(ending !== 'the tool')
+    } finally {
+      kill.mockRestore()
+      Object.defineProperty(process, 'platform', platform)
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets quitting wait for the slowest possible stop of a Windows tool', async () => {
+    vi.useFakeTimers()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    const spawnProcess = vi.fn(() => child)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess })
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], options: { timeout: number }, done: (error: object) => void) => {
+      setTimeout(() => done(Object.assign(new Error('taskkill'), { code: null })), options.timeout)
+    }) as never)
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const result = session.route(event, [createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])])
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
+      const closed = vi.fn()
+      const closing = session.close().then(() => closed('in time'), () => closed('too late'))
+      await vi.advanceTimersByTimeAsync(12_500)
+      await vi.waitFor(() => expect(closed).toHaveBeenCalled())
+      await closing
+      expect(closed).toHaveBeenCalledExactlyOnceWith('in time')
+      await expect(result).resolves.toEqual({ ok: false, error: 'still-running' })
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.mocked(execFile).mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a finished answer when Windows could not stop the tool afterwards', async () => {
+    vi.useFakeTimers()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const child = Object.assign(fakeChild(), { pid: 12345, signalCode: null })
+    const spawnProcess = vi.fn(() => child)
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess })
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (error: object) => void) => {
+      done(Object.assign(new Error('taskkill'), { code: null }))
+    }) as never)
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const result = session.route(event, [createAiHarnessRunRequest('claude-code', 'claude', 'sonnet', 'medium', 'Prompt', [])])
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce())
+      child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', result: 'done' })}\n`)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(result).resolves.toEqual({ ok: true, text: 'done', stillRunning: true })
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.mocked(execFile).mockReset()
+      vi.useRealTimers()
     }
   })
 

@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import crossSpawn from 'cross-spawn'
-import { Data, Deferred, Effect, Exit, Fiber } from 'effect'
+import { Data, Deferred, Effect, Exit, Fiber, Option } from 'effect'
 import { DEFAULT_LOCAL_HARNESS_SETTINGS } from '../src/brain/aiProviderTypes'
 import { EIDO_BOARD_RUN_VARIABLE } from '../src/shared/eidoCliMcpContract'
 import { callsFailingAs } from '../src/shared/promiseBoundary'
@@ -17,7 +17,7 @@ import { createClaudeInput, createClaudePermissions } from './aiHarnessClaudeInp
 import { createHarnessPermissions } from './aiHarnessPermissions'
 import { BOARD_TOOLS_SERVER_NAME, BOARD_TOOLS_SERVER_TYPE, type BoardTools, type OpenBoardTools } from './boardToolsServer'
 import { createTurnSteering } from './aiHarnessSteering'
-import { processExists, sendSignal, taskkill, waitUntilGone } from './processTree'
+import { hasNotExited, processExists, sendSignal, stopWindowsTree, waitUntilGone } from './processTree'
 import { createRepeatGuard } from './repeatedOutput'
 import { activityForTool, progressActivity } from './aiHarnessActivity'
 import type {
@@ -73,6 +73,8 @@ type PrepareHarnessAssets = (assets: readonly AiHarnessAsset[], directory?: stri
 
 const MAX_OUTPUT_LINE_CHARS = 4 * 1024 * 1024
 const MAX_ANSWER_CHARS = 16 * 1024 * 1024
+const OUTPUT_CLOSE_LIMIT_MS = 2_000
+const SHUTDOWN_LIMIT_MS = 14_000
 
 type Conversations = ReturnType<typeof openAiHarnessConversations>
 type ConversationTurn = Effect.Success<ReturnType<Conversations['prepare']>>
@@ -161,7 +163,7 @@ export function createInstalledAiHarnessMainSession({
         for (const run of runs) run.cancel()
         return allSettled(runs.map((run) => run.settled))
       }).pipe(
-        Effect.timeoutOrElse({ duration: 4_000, orElse: () => Effect.fail(new Error('AI harness shutdown timed out')) }),
+        Effect.timeoutOrElse({ duration: SHUTDOWN_LIMIT_MS, orElse: () => Effect.fail(new Error('AI harness shutdown timed out')) }),
         Effect.andThen(Effect.mapError(conversations.close, ({ cause }) => cause)),
       ))
       return closing
@@ -192,10 +194,12 @@ const runHarness = (
   let conversation: ConversationTurn | undefined
   let canceled = false
   let failed = false
+  let stillRunning = false
   let child: ChildProcessWithoutNullStreams | undefined
   const closed = Deferred.makeUnsafe<HarnessExit>()
   let escalation: Fiber.Fiber<void> | undefined
   let windowsTermination: Fiber.Fiber<void> | undefined
+  let outputEnd: Fiber.Fiber<void> | undefined
   let streamedText = ''
   let codexWrote = false
   let bufferedAnswer = ''
@@ -258,13 +262,22 @@ const runHarness = (
   let threadId: string | undefined
   let protocolCompleted = false
   const settled = Deferred.makeUnsafe<void>()
+  const endOutput = Effect.fnUntraced(function* (running: ChildProcessWithoutNullStreams) {
+    if (Option.isSome(yield* Deferred.await(closed).pipe(Effect.timeoutOption(OUTPUT_CLOSE_LIMIT_MS)))) return
+    stillRunning = true
+    for (const stream of [running.stdin, running.stdout, running.stderr]) stream.destroy()
+    Deferred.doneUnsafe(closed, Effect.succeed({ code: running.exitCode, unavailable: false }))
+  })
+  const stopOnWindows = Effect.fnUntraced(function* (running: ChildProcessWithoutNullStreams) {
+    if (!(yield* stopWindowsTree(running, 'taskkill'))) stillRunning = true
+    yield* endOutput(running)
+  })
   const terminate = () => {
     if (!child || Deferred.isDoneUnsafe(closed)) return
     const running = child
+    const stopping = canceled || failed || protocolCompleted
     if (process.platform === 'win32' && running.pid) {
-      if (running.exitCode === null && running.signalCode === null) {
-        windowsTermination ??= Effect.runFork(stopWindowsTree(running, running.pid))
-      }
+      if (stopping) windowsTermination ??= Effect.runFork(stopOnWindows(running))
       return
     }
     signalHarnessTree(running, 'SIGTERM')
@@ -272,6 +285,7 @@ const runHarness = (
       Effect.timeoutOrElse({ duration: 1500, orElse: () => Effect.sync(() => signalHarnessTree(running, 'SIGKILL')) }),
       Effect.asVoid,
     ))
+    if (stopping) outputEnd ??= Effect.runFork(Fiber.join(escalation).pipe(Effect.andThen(endOutput(running))))
   }
   const discovery = new AbortController()
   const steering = createTurnSteering()
@@ -326,7 +340,12 @@ const runHarness = (
     started.once('close', (code) => { Deferred.doneUnsafe(closed, Effect.succeed({ code, unavailable })) })
   }
 
-  const joinTree = Effect.suspend(() => windowsTermination ? Fiber.join(windowsTermination) : Effect.void)
+  const joinTree = (started: ChildProcessWithoutNullStreams) => (
+    Effect.suspend(() => windowsTermination ? Fiber.join(windowsTermination) : Effect.void).pipe(
+      Effect.andThen(joinHarnessTree(started)),
+      Effect.catch(() => Effect.sync(() => { stillRunning = true })),
+    )
+  )
 
   const stopIfCanceled = Effect.suspend(() => canceled ? Effect.fail(new RunCanceled()) : Effect.void)
 
@@ -359,7 +378,7 @@ const runHarness = (
     if (!command) return failure('unavailable')
     const wantsAcp = request.harness === 'antigravity' && !request.skill && Boolean(request.interactive || request.ideaId)
       && !(yield* findFolders).granted.readOnly.length
-    const agyVersion = wantsAcp ? yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal)) : undefined
+    const agyVersion = wantsAcp ? yield* lookUpTool(() => antigravityVersion(command, env, discovery.signal, () => { stillRunning = true })) : undefined
     const useAcp = wantsAcp && (agyVersion === undefined ? path.isAbsolute(command) : supportsInteractiveAgy(agyVersion))
     yield* stopIfCanceled
     if (request.conversation) conversation = yield* conversations.prepare(request, useAcp ? 'agy-acp' : undefined)
@@ -486,7 +505,7 @@ const runHarness = (
           steering.close()
           endAccess()
           if (claude) started.stdin.end()
-          if (process.platform === 'win32') terminate()
+          if (process.platform === 'win32' || !hasNotExited(started)) terminate()
         }
         if (parsed.reset || (parsed.responseId !== undefined && responseId !== undefined && responseId !== parsed.responseId)) resetAnswer()
         if (parsed.responseId !== undefined) responseId = parsed.responseId
@@ -521,15 +540,13 @@ const runHarness = (
         yield* Effect.try({ try: () => converse(started), catch: (cause) => new HarnessNotStarted({ cause }) })
         const ended = yield* Deferred.await(closed)
         steering.close()
-        yield* joinTree
-        yield* joinHarnessTree(started)
+        yield* joinTree(started)
         return ended
       }),
       (started, ended) => Exit.isSuccess(ended) ? Effect.void : Effect.gen(function* () {
-        terminate()
+        fail()
         yield* Deferred.await(closed)
-        yield* joinTree
-        yield* Effect.ignore(joinHarnessTree(started))
+        yield* joinTree(started)
       }),
     )
     if (stdoutBuffer.trim()) consumeLine(stdoutBuffer)
@@ -575,6 +592,10 @@ const runHarness = (
       ? Effect.succeed(failure('needs-history'))
       : canceledOr(error._tag === 'WorkspaceUnavailable' ? 'workspace-unavailable' : 'failed')),
     Effect.catchDefect(() => canceledOr('failed')),
+    Effect.map((result): AiHarnessRunResult => {
+      if (!stillRunning) return result
+      return result.ok ? { ...result, stillRunning } : failure('still-running')
+    }),
     Effect.ensuring(cleanUp),
   )
 })
@@ -919,11 +940,6 @@ const joinHarnessTree = Effect.fnUntraced(function* (child: ChildProcessWithoutN
     return yield* new HarnessStillRunning({ message: 'AI harness process group did not exit' })
   }
 })
-
-const stopWindowsTree = (child: ChildProcessWithoutNullStreams, pid: number) => Effect.map(
-  taskkill('taskkill', ['/pid', String(pid), '/T', '/F']),
-  (stopped) => { if (!stopped && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') },
-)
 
 function signalHarnessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
   if (child.pid && sendSignal(-child.pid, signal)) return

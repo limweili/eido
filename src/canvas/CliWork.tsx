@@ -5,6 +5,7 @@ import { stopRoomTurn } from '../brain/roomInput'
 import type { AiHarnessPermission } from '../../electron/aiHarnessBridgeContract'
 import { Button } from '../ui/primitives'
 import { renderMarkdown } from '../shared/markdown'
+import { words } from '../shared/words'
 import { followCardTextLink } from './cardLinks'
 import { CliWorkPreview } from './CliWorkPreview'
 import { cliWorkArtifacts, cliWorkFileName, type CliWorkDocument } from './cliWorkDocuments'
@@ -36,6 +37,16 @@ function useWorkSnapshot(workKey: string) {
   const subscribe = useCallback((listener: () => void) => subscribeCliWork(workKey, listener), [workKey])
   const snapshot = useCallback(() => getCliWork(workKey), [workKey])
   return useSyncExternalStore(subscribe, snapshot, snapshot)
+}
+
+export function useToolStatus(workKey: string) {
+  return useWorkSnapshot(workKey)?.status
+}
+
+export function OnceToolEnded({ workKey, panel = true, children }: { workKey: string; panel?: boolean; children: ReactNode }) {
+  const status = useToolStatus(workKey)
+  if (status === 'still-running') return panel ? null : <p className="t-hint" role="alert">{words.errHarnessStillRunning}</p>
+  return status === 'running' ? null : children
 }
 
 function WorkSteps({ work }: { work: CliWorkSnapshot }) {
@@ -207,6 +218,7 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
   const summary = permission ? `${permission.title}?` : running ? open || !current ? 'Working' : cliWorkActivityLabel(current, true)
     : work?.status === 'stopped' ? 'Stopped after'
     : work?.status === 'failed' ? 'Couldn’t finish'
+    : work?.status === 'still-running' ? 'Couldn’t stop'
     : 'Worked for'
 
   const surface = { onClick: (event: SyntheticEvent) => event.stopPropagation(), onPointerDown: (event: SyntheticEvent) => event.stopPropagation() }
@@ -216,11 +228,12 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
         <Button variant="ghost" size="inline" className="cli-work__summary" aria-expanded={open} aria-controls={open ? trailId : undefined} aria-label={permission ? `${name ?? 'The agent'} needs your OK` : running && name ? name + ' is working' : undefined} onClick={() => setOpen(!open)}>
           {running && <span className="streaming-dot" style={color ? { background: color } : undefined} aria-hidden="true" />}
           <span className="cli-work__label" role={running ? 'status' : undefined} aria-live={running ? 'polite' : undefined}>{summary}</span>
-          {work.status !== 'failed' && (!running || duration !== '0s') && <span className="cli-work__time">{duration === '0s' ? '<1s' : duration}</span>}
+          {work.status !== 'failed' && work.status !== 'still-running' && (!running || duration !== '0s') && <span className="cli-work__time">{duration === '0s' ? '<1s' : duration}</span>}
           <ChevronRight className="cli-work__chevron" size={12} aria-hidden="true" />
         </Button>
       </div>
       {permission && <PermissionPrompt key={permission.id} workKey={workKey} permission={permission} more={work.permissions.length - 1} />}
+      {work.status === 'still-running' && <p className="t-hint" role="alert">{words.errHarnessStillRunning}</p>}
       {open && <div className="cli-work__history" id={trailId} role="region" aria-label="Work details">
         <WorkSteps work={work} />
       </div>}

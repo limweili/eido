@@ -102,11 +102,16 @@ describe('AI harness bridge contract', () => {
     expect(second.requestId).not.toBe(first.requestId)
   })
 
-  it('admits the bounded incompatible-output result without exposing raw CLI errors', () => {
-    expect(assertAiHarnessRunResult({ ok: false, error: 'incompatible-output' })).toEqual({
-      ok: false,
-      error: 'incompatible-output',
-    })
+  it.each(['incompatible-output', 'still-running'])('admits the bounded %s result without exposing raw CLI errors', (error) => {
+    expect(assertAiHarnessRunResult({ ok: false, error })).toEqual({ ok: false, error })
+  })
+
+  it('admits a finished answer whose tool may still run', () => {
+    const result = { ok: true, text: 'done', stillRunning: true }
+    expect(assertAiHarnessRunResult(result)).toEqual(result)
+    for (const stillRunning of [false, 'yes', undefined]) {
+      expect(() => assertAiHarnessRunResult({ ...result, stillRunning })).toThrow()
+    }
   })
 
   it('accepts only an exact yes or no to one permission', () => {

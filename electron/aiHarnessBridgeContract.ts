@@ -9,7 +9,7 @@ export const AI_HARNESS_REQUEST_MAX_BYTES = 24 * 1024 * 1024
 export const AI_HARNESS_MAX_ASSETS = 32
 export const AI_HARNESS_ASSET_MAX_BYTES = 12 * 1024 * 1024
 
-const AI_HARNESS_ERRORS = ['unavailable', 'failed', 'canceled', 'incompatible-output', 'busy', 'needs-history', 'workspace-unavailable', 'repeating', 'read-only-unsupported'] as const
+const AI_HARNESS_ERRORS = ['unavailable', 'failed', 'canceled', 'incompatible-output', 'busy', 'needs-history', 'workspace-unavailable', 'repeating', 'read-only-unsupported', 'still-running'] as const
 export type AiHarnessError = typeof AI_HARNESS_ERRORS[number]
 
 export type AiHarnessAsset = Readonly<{
@@ -117,6 +117,7 @@ export type AiHarnessEvent = Readonly<{
 export type AiHarnessRunResult = Readonly<{
   ok: true
   text: string
+  stillRunning?: true
 }> | Readonly<{
   ok: false
   error: AiHarnessError
@@ -309,7 +310,8 @@ export function assertAiHarnessEvent(candidate: unknown): AiHarnessEvent {
 export function assertAiHarnessRunResult(candidate: unknown): AiHarnessRunResult {
   if (!isPlainRecord(candidate) || typeof candidate.ok !== 'boolean') return deniedResult()
   if (candidate.ok) {
-    if (!hasExactKeys(candidate, ['ok', 'text']) || typeof candidate.text !== 'string') return deniedResult()
+    if (!hasExactKeys(candidate, ['ok', 'text', ...(candidate.stillRunning === true ? ['stillRunning'] : [])])
+      || typeof candidate.text !== 'string') return deniedResult()
     return Object.freeze(candidate) as AiHarnessRunResult
   }
   if (!hasExactKeys(candidate, ['error', 'ok'])

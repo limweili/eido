@@ -142,10 +142,11 @@ async function streamHarnessCompletion(
       })
     }
     if (!result.ok) throw new AiError(result.error === 'unavailable' ? 'harness-unavailable' : result.error)
-    work?.finish('done')
+    work?.finish('done', result.stillRunning)
     return result.text
   } catch (error) {
-    work?.finish(signal?.aborted || (error instanceof AiError && error.message === 'replay-declined') ? 'stopped' : 'failed')
+    const reason = error instanceof AiError ? error.message : undefined
+    work?.finish(reason === 'still-running' ? reason : signal?.aborted || reason === 'replay-declined' ? 'stopped' : 'failed')
     throw error
   } finally {
     signal?.removeEventListener('abort', onAbort)

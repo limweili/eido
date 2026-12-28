@@ -674,6 +674,7 @@ export const words = {
   errHarnessFailed: "This AI couldn't finish. Check your sign-in and the model you chose.",
   errHarnessReadOnly: "Codex couldn't finish. Check your sign-in and the model you chose. For read-only folders, also update Codex, and use Windows 11 24H2 or later with the latest updates.",
   errHarnessRepeating: 'This AI got stuck repeating itself, so Eido stopped it. Try asking again.',
+  errHarnessStillRunning: "Eido couldn't stop this AI. It may still be changing files. Restart your computer to stop it.",
   errHarnessIncompatible: "This AI tool's output isn't compatible. Update Eido or use a supported CLI version.",
   errTooLong: 'Too long, reduce and try again.',
   errResearchNotStarted: 'This model did not start a Research run. Try another model or use Web mode.',

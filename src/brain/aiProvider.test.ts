@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useGraph } from '../graph/store'
 import { localProviderCompletions } from './aiProvider'
+import { getCliWork } from './cliWork'
+import { plainError } from './runLifecycle'
 import { compactionModelForSettings } from './contextCompaction'
 import { EIDO_SYSTEM_PROMPT } from '../shared/openRouterProtocol'
 
@@ -110,6 +112,32 @@ describe('AI provider routing', () => {
     })
     expect(assertWorkspace).toHaveBeenCalledOnce()
     expect(describe).not.toHaveBeenCalled()
+  })
+
+  it.each([['canceled', 'stopped'], ['still-running', 'still-running']] as const)('shows after Stop what really happened to the tool (%s)', async (error, status) => {
+    const stop = new AbortController()
+    let answer!: (result: { ok: false; error: typeof error }) => void
+    const cancel = vi.fn(async () => answer({ ok: false, error }))
+    vi.stubGlobal('window', { eidoAiHarness: { cancel, run: () => new Promise((resolve) => { answer = resolve }) } })
+    const running = localProviderCompletions({}).codex!('Draft', {
+      provider: 'codex', model: 'default', reasoningEffort: 'medium', systemPrompt: '', onChunk: vi.fn(), signal: stop.signal,
+      cli: { workKey: `stop-${error}`, task: 'Draft', ideaId: 'board-one' },
+    })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    stop.abort()
+    await expect(running).rejects.toThrow(error)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(getCliWork(`stop-${error}`)?.status).toBe(status)
+    if (error === 'still-running') expect(plainError(await running.catch((cause: unknown) => cause))).toBe('errHarnessStillRunning')
+  })
+
+  it.each([[{}, 'done'], [{ stillRunning: true }, 'still-running']] as const)('shows whether the tool of a finished answer has ended (%o)', async (tool, status) => {
+    vi.stubGlobal('window', { eidoAiHarness: { run: async () => ({ ok: true, text: 'done', ...tool }) } })
+    await expect(localProviderCompletions({}).codex!('Draft', {
+      provider: 'codex', model: 'default', reasoningEffort: 'medium', systemPrompt: '', onChunk: vi.fn(),
+      cli: { workKey: `finished-${status}`, task: 'Draft', ideaId: 'board-one' },
+    })).resolves.toBe('done')
+    expect(getCliWork(`finished-${status}`)?.status).toBe(status)
   })
 
   it('never retries an unavailable Board folder as a folderless session', async () => {

@@ -1,0 +1,205 @@
+import { execFile, type ChildProcess } from 'node:child_process'
+import { Effect } from 'effect'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { stopToolsScript, stopWindowsToolOnly, stopWindowsTree } from './processTree'
+
+vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), execFile: vi.fn() }))
+
+type Child = ChildProcess & { exitCode: number | null; kill: ReturnType<typeof vi.fn> }
+type Attempt = Readonly<{ error?: { code: number | string | null }; stderr?: string; ends?: boolean }>
+
+const GONE = 4_194_300
+
+function windowsAnswers(child: Child, ...attempts: Attempt[]) {
+  vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (...result: unknown[]) => void) => {
+    const { error, stderr = '', ends } = attempts.shift() ?? {}
+    if (ends) child.exitCode = 1
+    done(error ? Object.assign(new Error('taskkill'), error) : null, '', stderr)
+  }) as never)
+}
+
+const running = () => ({ pid: GONE, exitCode: null, signalCode: null, kill: vi.fn(() => true) }) as unknown as Child
+const stop = (child: Child) => Effect.runPromise(stopWindowsTree(child, 'taskkill'))
+const RAN_OUT = { code: null }
+
+beforeEach(() => { vi.mocked(execFile).mockReset() })
+
+describe('stopping a Windows tool and its helpers', () => {
+  it('tries again while the tool still runs and never stops only the tool in between', async () => {
+    const child = running()
+    windowsAnswers(child, { error: RAN_OUT }, {})
+    await expect(stop(child)).resolves.toBe(true)
+    expect(execFile).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(execFile).mock.calls.map(([, args]) => args)).toEqual(Array(2).fill(['/PID', String(GONE), '/T', '/F']))
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it.each([['ran out of time', RAN_OUT], ['is missing', { code: 'ENOENT' }], ['was refused', { code: 1 }]])('stops the tool itself and says so when taskkill %s twice', async (_reason, error) => {
+    const child = running()
+    windowsAnswers(child, { error }, { error })
+    await expect(stop(child)).resolves.toBe(false)
+    expect(execFile).toHaveBeenCalledTimes(2)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('stops the tool itself and says so when Windows refuses to start taskkill', async () => {
+    const child = running()
+    vi.mocked(execFile).mockImplementation(() => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }) })
+    await expect(stop(child)).resolves.toBe(false)
+    expect(execFile).toHaveBeenCalledTimes(2)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('does not use the process id again after the tool ended', async () => {
+    const child = running()
+    windowsAnswers(child, { error: RAN_OUT, ends: true })
+    await expect(stop(child)).resolves.toBe(false)
+    expect(execFile).toHaveBeenCalledOnce()
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it('accepts a tool that ended by itself during the stop', async () => {
+    const child = running()
+    windowsAnswers(child, { error: { code: 128 }, stderr: `ERROR: The process "${GONE}" not found.`, ends: true })
+    await expect(stop(child)).resolves.toBe(true)
+  })
+
+  it('does not take Eido, the parent of the tool, for a helper that still runs', async () => {
+    const child = running()
+    windowsAnswers(child, {
+      error: { code: 255 },
+      stderr: `ERROR: The process with PID ${GONE} (child process of PID ${process.pid}) could not be terminated.\r\nReason: Access is denied.\r\r\n`,
+      ends: true,
+    })
+    await expect(stop(child)).resolves.toBe(true)
+  })
+
+  it('reports a helper that Windows refused to stop', async () => {
+    const child = running()
+    windowsAnswers(child, {
+      error: { code: 255 },
+      stderr: `ERROR: The process with PID ${process.ppid} (child process of PID ${GONE}) could not be terminated.\r\nReason: Access is denied.`,
+      ends: true,
+    })
+    await expect(stop(child)).resolves.toBe(false)
+  })
+
+  it.each([['ended', { error: { code: 128 }, ends: true }], ['was stopped', {}]])('remembers a refused helper when the tool %s in the second try', async (_how, second) => {
+    const child = running()
+    windowsAnswers(child, {
+      error: { code: 255 }, stderr: `ERROR: The process with PID ${process.ppid} (child process of PID ${GONE}) could not be terminated.`,
+    }, second)
+    await expect(stop(child)).resolves.toBe(false)
+    expect(execFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a process id alone when its tool has already ended', async () => {
+    const child = running()
+    child.exitCode = 0
+    await expect(stop(child)).resolves.toBe(true)
+    expect(execFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('stopping a Windows sign-in without its browser', () => {
+  const signIn = (spawnfile: string) => {
+    const child = Object.assign(running(), { spawnfile })
+    child.kill.mockImplementation(() => { child.exitCode = 1; return true })
+    return child
+  }
+  const powershellAnswers = (error: Error | null, stdout = '') => {
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], _options: object, done: (...result: unknown[]) => void) => done(error, stdout, '')) as never)
+  }
+  const stopToolOnly = (child: Child, powershell?: string) => Effect.runPromise(stopWindowsToolOnly(child, powershell))
+
+  it('stops a tool that Windows started directly by itself', async () => {
+    const child = signIn('C:\\tools\\codex.exe')
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(true)
+    expect(execFile).not.toHaveBeenCalled()
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it.each([
+    ['cannot be listed', new Error('blocked'), '', 'powershell.exe'],
+    ['goes on', null, `starter found\n${process.ppid}`, 'powershell.exe'],
+    ['cannot be found', null, '', 'powershell.exe'],
+    ['cannot be looked for', null, '', undefined],
+  ])('says so when the tool behind a .cmd starter %s', async (_reason, error, stdout, powershell) => {
+    const child = signIn('C:\\WINDOWS\\system32\\cmd.exe')
+    powershellAnswers(error, stdout)
+    await expect(stopToolOnly(child, powershell)).resolves.toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('says so and still ends the starter when Windows refuses to start PowerShell', async () => {
+    const child = signIn('cmd.exe')
+    vi.mocked(execFile).mockImplementation(() => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }) })
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+  })
+
+  it('says so when the starter itself does not end', async () => {
+    const child = signIn('cmd.exe')
+    child.kill.mockReturnValue(false)
+    powershellAnswers(null, 'starter found')
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(false)
+  })
+
+  it.each([
+    ['nothing', null, '', true],
+    ['a live tool', null, `starter found\n${process.ppid}`, false],
+    ['a live tool before it ran out of time', new Error('time'), `starter found\n${process.ppid}`, false],
+  ])('checks only the tools it found when the starter ended by itself and PowerShell named %s', async (_named, error, stdout, gone) => {
+    const child = signIn('cmd.exe')
+    vi.mocked(execFile).mockImplementation(((_program: string, _args: string[], options: { timeout: number }, done: (...result: unknown[]) => void) => {
+      expect(options.timeout).toBeGreaterThan(0)
+      child.exitCode = 0
+      done(error, stdout, '')
+    }) as never)
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(gone)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it('leaves an ended sign-in alone', async () => {
+    const child = signIn('cmd.exe')
+    child.exitCode = 0
+    await expect(stopToolOnly(child, 'powershell.exe')).resolves.toBe(true)
+    expect(execFile).not.toHaveBeenCalled()
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+})
+
+it.skipIf(process.platform !== 'win32')('ends only the tools that the starter of Eido started', async () => {
+  const native = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  const eido = 50
+  const processes = [
+    [100, 'cmd.exe', eido, 10],
+    [101, 'conhost.exe', 100, 11],
+    [102, 'node.exe', 100, 11],
+    [103, 'cmd.exe', 100, 11],
+    [104, 'node.exe', 103, 12],
+    [105, 'older.exe', 100, 5],
+    [106, 'browser.exe', 102, 13],
+    [200, 'cmd.exe', 999, 10],
+    [201, 'node.exe', 200, 11],
+    [300, 'explorer.exe', eido, 10],
+    [301, 'node.exe', 300, 11],
+  ].map(([id, name, parent, created]) => (
+    `[pscustomobject]@{ ProcessId = ${id}; Name = '${name}'; ParentProcessId = ${parent}; CreationDate = ${created} }`
+  ))
+  const script = [
+    `$processes = @(${processes.join('; ')})`,
+    "function Get-CimInstance { param($Class, $Filter) $field, $value = $Filter -split ' = '; $processes | Where-Object { $_.$field -eq $value } }",
+    'function Stop-Process { param($Id, [switch]$Force, $ErrorAction) "stopped $Id" }',
+    ...[100, 200, 300, 400].flatMap((starter) => [`'starter ${starter}'`, stopToolsScript(starter, eido)]),
+  ].join('\n')
+  const output = await new Promise<string>((resolve, reject) => {
+    native.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+  expect(output.trim().split(/\r?\n/)).toEqual([
+    'starter 100', 'starter found', '102', 'stopped 102', '103', 'stopped 103', '104', 'stopped 104', 'starter 200', 'starter 300', 'starter 400',
+  ])
+}, 30_000)

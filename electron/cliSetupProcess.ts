@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import crossSpawn from 'cross-spawn'
-import { Data, Deferred, Effect, Exit } from 'effect'
+import { Context, Data, Deferred, Effect, Exit, Option } from 'effect'
 import { constants } from 'node:fs'
 import { access, chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -8,7 +8,7 @@ import path from 'node:path'
 import { DEFAULT_LOCAL_HARNESS_SETTINGS, type LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs } from '../src/shared/promiseBoundary'
 import { harnessEnvironment } from './harnessEnvironment'
-import { processExists, sendSignal, taskkill, TASKKILL_LIMIT_MS, waitUntilGone } from './processTree'
+import { hasNotExited, processExists, sendSignal, stopWindowsToolOnly, stopWindowsTree, waitUntilGone } from './processTree'
 
 import { cliModelList, type CliModel, type CliSetupAction, type CliSetupResult } from './cliSetupBridgeContract'
 export type { CliSetupAction, CliSetupResult } from './cliSetupBridgeContract'
@@ -31,7 +31,11 @@ const MAX_MODELS_BYTES = 1024 * 1024
 const MODELS_TIMEOUT_MS = 20_000
 const MAX_INSTALLER_BYTES = 2 * 1024 * 1024
 const TERMINATE_GRACE_MS = 500
-const TERMINATE_JOIN_MS = TASKKILL_LIMIT_MS
+const TERMINATE_JOIN_MS = 1_500
+
+const ReportStillRunning = Context.Reference<() => void>('eido/cliSetup/ReportStillRunning', {
+  defaultValue: () => () => undefined,
+})
 
 type ProcessResult = Readonly<{
   kind: 'exited'
@@ -139,6 +143,7 @@ const performSetup = Effect.fnUntraced(function* (provider: LocalHarnessId, acti
 
 export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal): Promise<CliSetupResult> {
   const failed = () => Effect.succeed<CliSetupResult>('failed')
+  let stillRunning = false
   const setup = Effect.acquireUseRelease(
     Effect.interruptible(createPrivateDirectory('eido-cli-setup-')),
     (directory) => performSetup(provider, action, directory),
@@ -148,12 +153,15 @@ export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, si
     Effect.as(aborted(signal), 'cancelled' as const),
     Effect.as(Effect.sleep(ACTION_TIMEOUT_MS[action]), 'timeout' as const),
     setup.pipe(Effect.catch(failed), Effect.catchDefect(failed)),
-  ]))
+  ]).pipe(
+    Effect.provideService(ReportStillRunning, () => { stillRunning = true }),
+    Effect.map((result): CliSetupResult => stillRunning ? 'still-running' : result),
+  ))
 }
 
 const antigravityVersions = new Map<string, string>()
 
-export async function antigravityVersion(command: string, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | undefined> {
+export async function antigravityVersion(command: string, environment: NodeJS.ProcessEnv, signal: AbortSignal, onStillRunning: () => void = () => undefined): Promise<string | undefined> {
   if (!path.isAbsolute(command)) return undefined
   const installed = await stat(command).then(({ mtimeMs, size }) => `${command}|${mtimeMs}|${size}`, () => undefined)
   const known = installed && antigravityVersions.get(installed)
@@ -162,6 +170,7 @@ export async function antigravityVersion(command: string, environment: NodeJS.Pr
   const version = await Effect.runPromise(runProcess(command, ['--version'], os.tmpdir(), environment, 'status').pipe(
     Effect.map((result) => result.kind === 'exited' && result.code === 0 ? result.stdout.trim() : undefined),
     stopWhenAborted(limit, Effect.undefined),
+    Effect.provideService(ReportStillRunning, onStillRunning),
   ))
   if (installed && version) antigravityVersions.set(installed, version)
   return version
@@ -389,8 +398,9 @@ const runProcess = (
   ({ child, stop, closed }, exit) => Effect.gen(function* () {
     const endedByItself = Exit.isSuccess(exit) && exit.value.kind === 'exited' && !conversation
     if (!endedByItself) {
-      yield* stop
-      yield* Deferred.await(closed).pipe(Effect.timeoutOption(TERMINATE_JOIN_MS))
+      const stopped = yield* stop
+      const joined = yield* Deferred.await(closed).pipe(Effect.timeoutOption(TERMINATE_JOIN_MS))
+      if (!stopped || Option.isNone(joined)) (yield* ReportStillRunning)()
     } else if (action !== 'login' && process.platform !== 'win32') yield* stop
   }).pipe(Effect.ensuring(Effect.sync(() => {
     child.stdin?.destroy()
@@ -400,22 +410,25 @@ const runProcess = (
 ).pipe(Effect.catchTag('CommandNotStarted', ({ missing }) => Effect.succeed<ProcessResult>({ kind: missing ? 'missing' : 'failed' })))
 
 const terminate = Effect.fnUntraced(function* (child: ChildProcess, environment: NodeJS.ProcessEnv, scope: 'tree' | 'process') {
-  if (!child.pid) return
-  const active = () => child.exitCode === null && child.signalCode === null
+  if (!child.pid) return true
+  const active = () => hasNotExited(child)
   if (process.platform === 'win32') {
-    if (!active()) return
+    if (!active()) return true
+    if (scope === 'process') {
+      return yield* stopWindowsToolOnly(child, windowsSystemProgram(environment, 'WindowsPowerShell', 'v1.0', 'powershell.exe'))
+    }
     const program = windowsSystemProgram(environment, 'taskkill.exe')
-    if (scope === 'tree' && program) yield* taskkill(program, ['/PID', String(child.pid), '/T', '/F'])
-    if (active()) child.kill('SIGKILL')
-    return
+    if (program) return yield* stopWindowsTree(child, program)
+    child.kill('SIGKILL')
+    return false
   }
   const target = scope === 'tree' ? -child.pid : child.pid
   const alive = () => (scope === 'tree' || active()) && processExists(target)
-  if (!alive()) return
+  if (!alive()) return true
   sendSignal(target, 'SIGTERM')
-  if (yield* waitUntilGone(alive, TERMINATE_GRACE_MS)) return
+  if (yield* waitUntilGone(alive, TERMINATE_GRACE_MS)) return true
   sendSignal(target, 'SIGKILL')
-  yield* waitUntilGone(alive, TERMINATE_JOIN_MS)
+  return yield* waitUntilGone(alive, TERMINATE_JOIN_MS)
 })
 
 function windowsSystemProgram(environment: NodeJS.ProcessEnv, ...parts: string[]): string | undefined {
