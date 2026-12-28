@@ -515,15 +515,19 @@ LIMIT 1
   it('also keeps a copy that already held the current Boards when the first of many restores began', async () => {
     const { coordinator, save, setClock } = datedCopies()
     const first = await save('2026-03-10T12:00:00.000Z')
+    await save('2026-03-10T12:05:00.000Z')
     const current = await save('2026-03-10T12:10:00.000Z')
-    for (const minute of ['11', '12', '13', '14', '15']) {
-      setClock(`2026-03-10T12:${minute}:00.000Z`)
+    for (const [index, candidateId] of [first, first, first, first, current].entries()) {
+      setClock(`2026-03-10T12:1${index + 1}:00.000Z`)
       expect(await coordinator.recover({
-        mode: 'restore', candidateId: first, expectedRevision: coordinator.recoveryHighWaterRevision(),
+        mode: 'restore', candidateId, expectedRevision: coordinator.recoveryHighWaterRevision(),
       })).toMatchObject({ ok: true })
     }
-    await save('2026-03-10T12:30:00.000Z', undefined, true, coordinator.recoveryHighWaterRevision())
-    expect(await copyIds(coordinator)).toContain(current)
+    const madeBeforeRestores = (await copyIds(coordinator)).slice(0, 4)
+    for (const minute of ['30', '40', '45', '50', '55']) {
+      await save(`2026-03-10T12:${minute}:00.000Z`, undefined, true, coordinator.recoveryHighWaterRevision())
+    }
+    expect((await copyIds(coordinator)).slice(3)).toEqual([...madeBeforeRestores, current])
   })
 
   it('never removes the copy it has just made, even when the clock moved back', async () => {
