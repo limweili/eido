@@ -1,3 +1,5 @@
+import { MAX_RENDERED_PAGE } from '../../electron/workspaceBridgeContract'
+
 export type CliWorkDocument = Readonly<{
   kind: 'text' | 'markdown' | 'html' | 'image' | 'pdf'
   content: string
@@ -139,4 +141,13 @@ export function cliPreviewHtml(content: string): string {
   style.textContent = 'html{color-scheme:light dark}body{font-family:system-ui,sans-serif;margin:24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap}table{max-width:100%}summary,button,input,select,textarea{pointer-events:none}'
   document.head.prepend(csp, referrer, style)
   return `<!doctype html>${document.documentElement.outerHTML}`
+}
+
+export type CleanedCliPage = Readonly<{ html: string; needsBrowser: boolean }>
+
+const MAX_CLEANED_PAGE = MAX_RENDERED_PAGE + 2 * 1024 * 1024
+
+export function cleanedCliPage(page: CliWorkDocument): CleanedCliPage | null {
+  const html = cliPreviewHtml(page.rendered ?? page.content)
+  return html.length > MAX_CLEANED_PAGE ? null : { html, needsBrowser: cliPreviewNeedsBrowser(page) }
 }

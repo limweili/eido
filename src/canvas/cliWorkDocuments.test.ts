@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { cliPreviewHtml, cliPreviewNeedsBrowser, cliPreviewState, cliWorkFileName, cliWorkAnswerName, cliWorkArtifacts, cliWorkDownloadName, isCliPreviewImage } from './cliWorkDocuments'
+import { cleanedCliPage, cliPreviewHtml, cliPreviewNeedsBrowser, cliPreviewState, cliWorkFileName, cliWorkAnswerName, cliWorkArtifacts, cliWorkDownloadName, isCliPreviewImage } from './cliWorkDocuments'
 
 describe('local work previews', () => {
   it('extracts completed fenced artifacts while leaving unfinished streaming code alone', () => {
@@ -79,6 +79,20 @@ describe('local work previews', () => {
     expect(cliPreviewNeedsBrowser({ ...page, rendered: '<svg><image href="logo.png"/></svg>' })).toBe(true)
     expect(cliPreviewNeedsBrowser({ ...page, rendered: '<script async src="https://example.test/a.js"></script>' })).toBe(true)
     expect(cliPreviewNeedsBrowser({ ...page, rendered: '<img alt="" src="data:image/png;base64,YQ=="><script>done()</script>' })).toBe(false)
+  })
+
+  it('cleans the drawn page when there is one', () => {
+    const page = { kind: 'html', name: 'a.html', content: '<p>Loading</p><script src="app.js"></script>' } as const
+    expect(cleanedCliPage(page)).toMatchObject({ html: expect.stringContaining('<p>Loading</p>'), needsBrowser: true })
+    const drawn = cleanedCliPage({ ...page, rendered: '<h1 onclick="run()">Sales</h1>' })
+    expect(drawn).toMatchObject({ html: expect.stringContaining('<h1>Sales</h1>'), needsBrowser: false })
+    expect(drawn?.html).not.toContain('Loading')
+  })
+
+  it('refuses a small page that grows too large when cleaned', () => {
+    const content = '<p>' + Array.from({ length: 20 }, (_, i) => `<b title="${i}${'a'.repeat(4_000)}">`).join('') + '<p>x'.repeat(400)
+    expect(content.length).toBeLessThan(100_000)
+    expect(cleanedCliPage({ kind: 'html', name: 'a.html', content })).toBeNull()
   })
 
   it('uses the answer title and preserves file extensions when saving', () => {

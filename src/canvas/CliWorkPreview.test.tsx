@@ -3,15 +3,15 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OverlayProvider } from '../ui/overlays'
-import { cleanCliPage, type CleanedCliPage } from './cleanCliPage'
-import type { CliWorkDocument } from './cliWorkDocuments'
+import { cleanCliPage } from './cleanCliPage'
+import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
 import { CliWork } from './CliWork'
 
 vi.mock('./cleanCliPage', async () => {
-  const { cliPreviewHtml, cliPreviewNeedsBrowser } = await import('./cliWorkDocuments')
+  const { cleanedCliPage } = await import('./cliWorkDocuments')
   return {
     cleanCliPage: vi.fn((page: CliWorkDocument, done: (result: CleanedCliPage | null) => void) => {
-      done({ html: cliPreviewHtml(page.rendered ?? page.content), needsBrowser: cliPreviewNeedsBrowser(page) })
+      done(cleanedCliPage(page))
       return () => {}
     }),
   }
@@ -67,11 +67,12 @@ describe('opening a previewed file outside Eido', () => {
   })
 
   it('says so when a page takes too long to clean, and still offers its code and the browser', async () => {
-    let answer: (result: CleanedCliPage | null) => void = () => {}
+    let answer: ((result: CleanedCliPage | null) => void) | undefined
     vi.mocked(cleanCliPage).mockImplementationOnce((_page, done) => { answer = done; return () => {} })
     await openPreview('heavy.html', { kind: 'html', name: 'heavy.html', content })
     expect(screen.getByText('Opening…')).toBeInTheDocument()
-    act(() => answer(null))
+    await waitFor(() => expect(answer).toBeDefined())
+    act(() => answer?.(null))
     expect(screen.getByText('Eido can’t preview this page. Open it in a browser instead.')).toBeInTheDocument()
     expect(document.querySelector('iframe')).toBeNull()
     expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
@@ -81,8 +82,10 @@ describe('opening a previewed file outside Eido', () => {
 
   it('stops cleaning a page when its preview closes', async () => {
     const stop = vi.fn()
-    vi.mocked(cleanCliPage).mockImplementationOnce(() => stop)
+    const start = vi.fn(() => stop)
+    vi.mocked(cleanCliPage).mockImplementationOnce(start)
     await openPreview('heavy.html', { kind: 'html', name: 'heavy.html', content })
+    await waitFor(() => expect(start).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }))
     expect(stop).toHaveBeenCalledOnce()
   })

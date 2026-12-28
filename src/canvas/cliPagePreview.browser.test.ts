@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { CleanedCliPage } from './cleanCliPage'
+import type { CleanedCliPage } from './cliWorkDocuments'
 
 async function clean(page: Page, make: string) {
   return page.evaluate(async make => {
@@ -34,10 +34,17 @@ for (const [name, make] of Object.entries({
     const result = await clean(page, make)
     expect(result.size).toBeLessThanOrEqual(1_000_000)
     expect(result.longest).toBeLessThan(500)
-    if (name !== '40,000 attributes') expect(result.html).toBeNull()
+    if (name !== '40,000 attributes') expect(result.html === null).toBe(true)
     expect(result.frames).toBe(0)
   })
 }
+
+test('a small page that grows too large never reaches the app', async ({ page }) => {
+  const result = await clean(page, `'<p>' + Array.from({ length: 50 }, (_, i) => '<b title="' + i + '语' + 'a'.repeat(4000) + '">').join('') + '<p>x'.repeat(1200)`)
+  expect(result.size).toBeLessThan(210_000)
+  expect(result.longest).toBeLessThan(500)
+  expect(result.html === null).toBe(true)
+})
 
 test('normal pages still show and their scripts never run', async ({ page }) => {
   const report = await clean(page, `'<h1>Sales</h1><img src=x onerror="pageRan = 1"><script>pageRan = 1</script><svg><rect width="4"></rect></svg><img src="data:image/png;base64,' + 'iVBORw0K'.repeat(120000) + '"><p>End 😀</p>'`)

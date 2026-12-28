@@ -1,8 +1,6 @@
 import { CLI_PAGE_CLEANER_PATH } from '../shared/cliPageCleanerPath'
-import type { CliWorkDocument } from './cliWorkDocuments'
+import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
 import '../styles/128-cli-preview.css'
-
-export type CleanedCliPage = Readonly<{ html: string; needsBrowser: boolean }>
 
 export const CLI_PAGE_DEADLINE_MS = 5_000
 

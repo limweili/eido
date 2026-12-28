@@ -6,15 +6,14 @@ import { startCliWork } from '../brain/cliWork'
 import { OverlayProvider } from '../ui/overlays'
 import { BOARD_FILES_ID } from '../../electron/workspaceBridgeContract'
 import { beginRoomTurn } from '../brain/roomInput'
-import type { CleanedCliPage } from './cleanCliPage'
-import type { CliWorkDocument } from './cliWorkDocuments'
+import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
 import { CliWork, openReplyFile, StopTurn } from './CliWork'
 
 vi.mock('./cleanCliPage', async () => {
-  const { cliPreviewHtml, cliPreviewNeedsBrowser } = await import('./cliWorkDocuments')
+  const { cleanedCliPage } = await import('./cliWorkDocuments')
   return {
     cleanCliPage: vi.fn((page: CliWorkDocument, done: (result: CleanedCliPage | null) => void) => {
-      done({ html: cliPreviewHtml(page.rendered ?? page.content), needsBrowser: cliPreviewNeedsBrowser(page) })
+      done(cleanedCliPage(page))
       return () => {}
     }),
   }

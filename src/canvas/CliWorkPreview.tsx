@@ -9,11 +9,12 @@ import { PaneResizeHandle } from '../ui/PaneResizeHandle'
 import { Button, IconButton, Tooltip } from '../ui/primitives'
 import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
-import { cleanCliPage, type CleanedCliPage } from './cleanCliPage'
+import { cleanCliPage } from './cleanCliPage'
 import {
   cliPreviewState,
   cliWorkFileName,
   saveCliWorkDocument,
+  type CleanedCliPage,
   type CliWorkDocument,
 } from './cliWorkDocuments'
 import { loadSidePreviewWidth, maximumSidePreviewWidth, saveSidePreviewWidth, sidePreviewWidth } from './sidePreviewWidth'
