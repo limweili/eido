@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
@@ -9,6 +9,7 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs, runRejectingUntagged } from '../src/shared/promiseBoundary'
 import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type FolderRefusal, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceRoots, type WorkspaceSkill } from './workspaceBridgeContract'
 import { discoverWorkspaceSkills } from './workspaceSkillCatalog'
+import { NetworkSilent, lstat, networkComputer, realpath, stat } from './networkFiles'
 import { resolveWorkspaceAssetPath, resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
 import type { ReportAsset, ReportPageSource } from './reportPageAssets'
 
@@ -184,11 +185,11 @@ export function createWorkspaceService(options: Readonly<{
 
   const boardRoots = Effect.fnUntraced(function* (ideaId: string) {
     yield* load
-    const roots: { id: string; root: string }[] = []
-    for (const binding of boards.get(ideaId)?.folders ?? []) {
-      const root = yield* Effect.orElseSucceed(resolveBinding(binding), () => undefined)
-      if (root) roots.push({ id: binding.id, root })
-    }
+    const found = yield* Effect.forEach(boards.get(ideaId)?.folders ?? [], (binding) => Effect.match(resolveBinding(binding), {
+      onSuccess: (root) => [{ id: binding.id, root }],
+      onFailure: () => [],
+    }), { concurrency: 'unbounded' })
+    const roots = found.flat()
     const own = yield* existingBoardFiles(ideaId)
     if (own) roots.push({ id: BOARD_FILES_ID, root: own })
     return roots
@@ -201,7 +202,7 @@ export function createWorkspaceService(options: Readonly<{
     if (!selected) return { folders: [] }
     const folders = yield* Effect.forEach(selected.folders, (binding) => Effect.match(resolveBinding(binding), {
       onSuccess: () => describeFolder(binding),
-      onFailure: () => ({ ...describeFolder(binding), unavailable: true as const }),
+      onFailure: (failure) => ({ ...describeFolder(binding), unavailable: true as const, ...(isSilent(failure) ? { silent: true as const } : {}) }),
     }), { concurrency: 'unbounded' })
     if (boards.get(ideaId) !== selected) return yield* boardFolders(ideaId)
     return { workspaceId: selected.workspaceId, folders }
@@ -385,10 +386,12 @@ export function createWorkspaceService(options: Readonly<{
   })
 
   const assertAllowedFolder = Effect.fnUntraced(function* (folder: Omit<Binding, 'id' | 'name'>) {
-    const home = yield* canonicalLocation(options.homeDirectory ?? os.homedir())
+    const locate = (place: string) => networkComputer(place) && !networkComputer(folder.path)
+      ? Effect.succeed(path.resolve(place)) : canonicalLocation(place)
+    const home = yield* locate(options.homeDirectory ?? os.homedir())
     const protectedPaths = yield* Effect.forEach(
       [...(options.protectedDirectories ?? []), ...(options.root ? [options.root] : [])],
-      canonicalLocation, { concurrency: 'unbounded' },
+      locate, { concurrency: 'unbounded' },
     )
     const parent = yield* files(() => stat(path.dirname(folder.path), { bigint: true }))
     if (String(parent.dev) !== folder.device || isProtectedWorkspacePath(folder.path, home, protectedPaths)
@@ -562,8 +565,11 @@ export function isProtectedWorkspacePath(
     || protectedDirectories.some(directory => contains(folder, directory) || contains(directory, folder))
 }
 
-const canonicalLocation = (candidate: string): Effect.Effect<string> => files(() => realpath(candidate)).pipe(
-  Effect.catch(() => {
+const isSilent = (failure: WorkspaceFailure) => failure._tag === 'WorkspaceFilesFailed' && failure.cause instanceof NetworkSilent
+
+const canonicalLocation = (candidate: string): Effect.Effect<string, WorkspaceFilesFailed> => files(() => realpath(candidate)).pipe(
+  Effect.catch((failure) => {
+    if (isSilent(failure)) return Effect.fail(failure)
     const parent = path.dirname(candidate)
     return parent === candidate
       ? Effect.succeed(path.resolve(candidate))
@@ -577,7 +583,7 @@ const inspectFolder = Effect.fnUntraced(function* (candidate: string) {
   const info = yield* files(() => stat(canonical, { bigint: true }))
   if (!info.isDirectory()) return null
   return { path: canonical, device: String(info.dev), inode: String(info.ino), birthtime: String(info.birthtimeNs) }
-}, Effect.orElseSucceed(() => null))
+}, Effect.catch((failure) => isSilent(failure) ? Effect.fail(failure) : Effect.succeed(null)))
 
 function validBinding(value: unknown): value is Binding {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false

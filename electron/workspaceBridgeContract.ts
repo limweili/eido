@@ -9,7 +9,7 @@ const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network', 'hidden-share'] as
 export type FolderRefusal = typeof FOLDER_REFUSALS[number]
 export type BoardFolders = Readonly<{
   workspaceId?: string
-  folders: readonly (WorkspaceDescription & { unavailable?: boolean })[]
+  folders: readonly (WorkspaceDescription & { unavailable?: boolean; silent?: true })[]
   refused?: FolderRefusal
 }>
 export type WorkspaceRoots = Readonly<{ editable: readonly string[]; readOnly: readonly string[] }>
@@ -145,10 +145,11 @@ function boardFolders(value: unknown): BoardFolders {
     || (value.refused !== undefined && !FOLDER_REFUSALS.includes(value.refused as FolderRefusal))
     || (value.workspaceId !== undefined && !validId(value.workspaceId)) || !Array.isArray(value.folders)
     || value.folders.some(folder => !record(folder)
-      || !exact(folder, ['id', 'name', ...['readOnly', 'unavailable'].filter(key => folder[key] !== undefined)])
+      || !exact(folder, ['id', 'name', ...['readOnly', 'unavailable', 'silent'].filter(key => folder[key] !== undefined)])
       || (folder.readOnly !== undefined && folder.readOnly !== true)
       || !validId(folder.id) || !validName(folder.name)
-      || (folder.unavailable !== undefined && typeof folder.unavailable !== 'boolean'))
+      || (folder.unavailable !== undefined && typeof folder.unavailable !== 'boolean')
+      || (folder.silent !== undefined && !(folder.silent === true && folder.unavailable)))
     || new Set(value.folders.map(folder => folder.id)).size !== value.folders.length
     || (value.folders.length > 0) !== (value.workspaceId !== undefined)) return denied()
   return value as BoardFolders

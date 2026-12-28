@@ -55,6 +55,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
     reached = new Promise(resolve => { disk.reached = resolve })
   })
   afterEach(async () => {
+    vi.useRealTimers()
     disk.slow = disk.failing = ''
     disk.failure = 'EACCES'
     disk.shareDevice = undefined
@@ -80,6 +81,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
 
   it('keeps other Boards working during the wait', async (context) => {
     await needsShare(context)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { instance, other, adding } = await addWhileShareIsSilent()
     await expect(instance.resolveWorkspaceRoots(other.workspaceId, 'board-b')).resolves.toMatchObject({ readOnly: [] })
     await expect(instance.removeBoardFolder('board-b', other.folders[0]!.id)).resolves.toEqual({ folders: [] })
@@ -95,6 +97,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
 
   it('adds nothing to a Board that is deleted during the wait', async (context) => {
     await needsShare(context)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { instance, adding } = await addWhileShareIsSilent()
     await instance.forgetBoardFolders('board-a')
     answer()
@@ -104,6 +107,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
 
   it('saves nothing after Eido closes during the wait', async (context) => {
     await needsShare(context)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { instance, adding } = await addWhileShareIsSilent()
     const before = await readFile(boardsFile(), 'utf8')
     instance.close()
@@ -114,6 +118,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
 
   it('accepts the folder if the one it overlaps is removed during the wait', async (context) => {
     await needsShare(context)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const instance = open()
     await pick('group', 'inside')
     const { folders } = await instance.addBoardFolder('board-a', true)

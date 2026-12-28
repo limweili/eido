@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { BoardFolders } from '../../electron/workspaceBridgeContract'
 import { useGraph } from '../graph/store'
 import { resolveBoardWorkspaceId } from '../brain/boardFolders'
@@ -146,6 +146,151 @@ describe('Board folder access', () => {
     boardFolders.mockResolvedValueOnce({ ...first, folders: [{ ...first.folders[0]!, unavailable: true }] })
     fireEvent.focus(window)
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reconnect the drive'))
+  })
+
+  describe('with a folder that is not reachable', () => {
+    const silent: BoardFolders = { ...first, folders: [{ ...first.folders[0]!, unavailable: true, silent: true }] }
+    const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      boardFolders.mockResolvedValue(silent)
+    })
+    afterEach(() => { vi.useRealTimers() })
+    async function openMenu() {
+      render(<BoardFolderButton />)
+      const button = await screen.findByRole('button', { name: 'Board folders' })
+      await waitFor(() => expect(button).toHaveAccessibleDescription('A folder is not reachable right now'))
+      fireEvent.click(button)
+      expect(await screen.findByText('Not reachable')).toBeVisible()
+      return button
+    }
+
+    it('says so, and checks again by itself a few times without locking the menu', async () => {
+      const button = await openMenu()
+      expect(screen.queryByText('Missing')).toBeNull()
+      expect(screen.getByRole('status')).toHaveTextContent('Check that the computer or drive')
+      expect(boardFolders).toHaveBeenCalledTimes(2)
+      let answer!: (set: BoardFolders) => void
+      boardFolders.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      await later(5_000)
+      expect(boardFolders).toHaveBeenCalledTimes(3)
+      expect(screen.getByRole('button', { name: 'Remove Studio' })).toBeEnabled()
+      await act(async () => answer(silent))
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(6)
+      fireEvent.click(button)
+      expect(boardFolders).toHaveBeenCalledTimes(6)
+      boardFolders.mockResolvedValue(first)
+      fireEvent.click(button)
+      expect(await screen.findByText('Can edit')).toBeVisible()
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(7)
+    })
+
+    it('stays usable when the menu opens during a load that then fails', async () => {
+      const button = await openMenu()
+      fireEvent.click(button)
+      let fail!: (reason: Error) => void
+      boardFolders.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+      fireEvent.focus(window)
+      const before = boardFolders.mock.calls.length
+      fireEvent.click(button)
+      expect(boardFolders).toHaveBeenCalledTimes(before)
+      await act(async () => fail(new Error('late')))
+      expect(screen.getByRole('button', { name: 'Remove Studio' })).toBeEnabled()
+    })
+
+    it('starts a new round of checks when the window gets focus', async () => {
+      await openMenu()
+      await later(600_000)
+      const before = boardFolders.mock.calls.length
+      fireEvent.focus(window)
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 5)
+    })
+
+    it('starts a new round of checks each time the menu opens', async () => {
+      const button = await openMenu()
+      await later(600_000)
+      for (let opened = 0; opened < 4; opened++) {
+        fireEvent.click(button)
+        fireEvent.click(button)
+        await later(0)
+      }
+      const before = boardFolders.mock.calls.length
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 4)
+    })
+
+    it('keeps checking when the menu opens during an automatic check', async () => {
+      const button = await openMenu()
+      fireEvent.click(button)
+      boardFolders.mockImplementationOnce(() => new Promise(() => {}))
+      await later(3_000)
+      fireEvent.click(button)
+      await later(0)
+      const before = boardFolders.mock.calls.length
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 4)
+    })
+
+    it('keeps the reason of a refused folder while it checks again', async () => {
+      await openMenu()
+      addReadOnlyBoardFolder.mockResolvedValueOnce({ ...silent, refused: 'network' })
+      fireEvent.click(screen.getByRole('button', { name: 'Add read-only folder' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('can’t read a network folder'))
+      const before = boardFolders.mock.calls.length
+      await later(600_000)
+      expect(boardFolders).toHaveBeenCalledTimes(before + 4)
+      expect(screen.getByRole('status')).toHaveTextContent('can’t read a network folder')
+    })
+
+    it('keeps checking after a failed change, and says it failed until the folder is back', async () => {
+      await openMenu()
+      addBoardFolder.mockRejectedValueOnce(new Error('silent'))
+      fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Couldn’t change folders'))
+      await later(3_000)
+      expect(screen.getByRole('status')).toHaveTextContent('Couldn’t change folders')
+      boardFolders.mockRejectedValueOnce(new Error('late'))
+      await later(5_000)
+      expect(screen.getByRole('status')).toHaveTextContent('Couldn’t change folders')
+      boardFolders.mockResolvedValue(first)
+      await later(10_000)
+      expect(screen.getByText('Can edit')).toBeVisible()
+      expect(screen.getByRole('status')).toHaveTextContent('Agents can read and edit files here.')
+    })
+  })
+
+  it('does not check again by itself for a folder that is gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    boardFolders.mockResolvedValue({ ...first, folders: [{ ...first.folders[0]!, unavailable: true }] })
+    render(<BoardFolderButton />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Board folders' }))
+    expect(await screen.findByText('Missing')).toBeVisible()
+    await act(() => vi.advanceTimersByTimeAsync(600_000))
+    expect(boardFolders).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a folder added while a check runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const silent: BoardFolders = { ...first, folders: [{ ...first.folders[0]!, unavailable: true, silent: true }] }
+    boardFolders.mockResolvedValueOnce(silent)
+    render(<BoardFolderButton />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Board folders' })).toHaveAccessibleDescription('A folder is not reachable right now'))
+    boardFolders.mockResolvedValueOnce(silent)
+    fireEvent.click(screen.getByRole('button', { name: 'Board folders' }))
+    expect(await screen.findByText('Not reachable')).toBeVisible()
+    let answer!: (set: BoardFolders) => void
+    boardFolders.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    addBoardFolder.mockResolvedValueOnce({ workspaceId: 'both', folders: [...first.folders, ...second.folders] })
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
+    expect((await screen.findAllByText('Workshop'))[0]).toBeVisible()
+    await act(async () => answer(silent))
+    expect(screen.getAllByText('Workshop')[0]).toBeVisible()
   })
 
   it('keeps the Board scope during playback and notices a missing drive on return', async () => {
