@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } fro
 import { createWorkspaceService } from './workspaceService'
 
 const OFFLINE = '\\\\offline.invalid\\share'
-const disk = vi.hoisted(() => ({ slow: '', failing: '', failure: 'EACCES', shareDevice: undefined as bigint | undefined, reached: () => {}, wait: Promise.resolve(), asked: [] as string[] }))
+const disk = vi.hoisted(() => ({ slow: '', failing: '', failure: 'EACCES', shareDevice: undefined as bigint | undefined, mounted: '', reached: () => {}, wait: Promise.resolve(), asked: [] as string[] }))
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
   const refuseOffline = (target: unknown) => {
@@ -27,6 +27,7 @@ vi.mock('node:fs/promises', async (original) => {
         await disk.wait
       }
       const info = await actual.stat(...args)
+      if (args[0] === disk.mounted) return Object.assign(info, { dev: 42n })
       return disk.shareDevice && String(args[0]).startsWith('\\\\') ? Object.assign(info, { dev: disk.shareDevice }) : info
     },
   }
@@ -56,7 +57,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
   })
   afterEach(async () => {
     vi.useRealTimers()
-    disk.slow = disk.failing = ''
+    disk.slow = disk.failing = disk.mounted = ''
     disk.failure = 'EACCES'
     disk.shareDevice = undefined
     answer()
@@ -232,6 +233,13 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
       disk.failing = path.dirname(picked)
       const { folders } = await instance.boardFolders('board-a')
       expect(folders.map(({ silent, unchecked }) => [silent, unchecked])).toEqual([[true, undefined]])
+    })
+
+    it('refuses the top of a drive that is mounted in a folder', async () => {
+      const instance = guarded()
+      await pick('users', 'ada', 'project')
+      disk.mounted = picked
+      await expect(instance.addBoardFolder('board-a')).resolves.toEqual({ folders: [], refused: 'protected' })
     })
 
     it('says that it could not check a folder whose parent cannot be read, unless its path is enough to refuse it', async () => {
