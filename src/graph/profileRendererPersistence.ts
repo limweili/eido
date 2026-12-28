@@ -20,6 +20,7 @@ import {
 } from '../../electron/profileBridgeContract'
 import {
   GUI_PROFILE_PROJECTION_VERSION,
+  stampedOriginFitsTemplates,
   type GuiBoardDelta,
   type GuiNewModOrigin,
   type GuiUserModTemplate,
@@ -614,6 +615,25 @@ function withOriginsOfKeptMods(
   })
 }
 
+function withoutOutdatedOrigins(
+  projection: RendererProfileProjection,
+  boards: Readonly<Record<string, SavedBoard>>,
+  templates: ProfileSnapshot['modTemplates'],
+): RendererProfileProjection {
+  const outdated = Object.values(boards).flatMap((board) => board.cards.flatMap((card) => {
+    const origin = projection.newModOrigins[card.id]
+    return card.modV2 && origin?.kind === 'stamped'
+      && !stampedOriginFitsTemplates(origin, card.modV2, templates)
+      ? [[card.id, { kind: 'direct', instanceId: origin.instanceId }] as const]
+      : []
+  }))
+  if (outdated.length === 0) return projection
+  return captureProfileGuiInertJson({
+    ...projection,
+    newModOrigins: { ...projection.newModOrigins, ...Object.fromEntries(outdated) },
+  }, '$rendererProfileProjection')
+}
+
 function captureChangedParts(base: SavedBoard, edited: SavedBoard): SavedBoard {
   return Object.freeze(Object.fromEntries(Object.entries(edited).map(([part, value]) => [
     part,
@@ -757,6 +777,7 @@ export function createProfileRendererPersistence(
   let hydrationAckPending = false
   let recoveryRequired = false
   let recoveryOperationActive = false
+  let savedTemplates: ProfileSnapshot['modTemplates'] = []
   let templateSourcesStale = false
   let templateRefreshRequired = false
   const lifecycleWaiters = new Set<() => void>()
@@ -955,8 +976,9 @@ export function createProfileRendererPersistence(
     submittedBoards: Readonly<Record<string, SavedBoard>>,
   ): void {
     const addsBoard = queuedProjection.ideas.some(({ id }) => !serverBoards?.[id])
-    const submittedProjection = (addsBoard && withWholeClosedBoards(queuedProjection, submittedBoards))
+    const wholeProjection = (addsBoard && withWholeClosedBoards(queuedProjection, submittedBoards))
       || queuedProjection
+    const submittedProjection = withoutOutdatedOrigins(wholeProjection, submittedBoards, savedTemplates)
     serverBoards = submittedBoards
     const originIds = Object.keys(submittedProjection.newModOrigins)
     for (const originId of originIds) {
@@ -1260,6 +1282,7 @@ export function createProfileRendererPersistence(
     authoritativeRenamedNames.clear()
     serverBoards = installed.boards
     templateSources = installed.templateSources
+    savedTemplates = installed.savedTemplates
     nativeModOrigins = installed.modOrigins
     revision = installed.revision
     hydrationRevision = installed.revision
@@ -2856,6 +2879,7 @@ function installSnapshot(
   revision: number
   boards: Readonly<Record<string, SavedBoard>>
   modOrigins: Readonly<Record<string, GuiNewModOrigin>>
+  savedTemplates: ProfileSnapshot['modTemplates']
   templateSources: Readonly<Record<string, Readonly<{
     mod: ProfileModDocument
     revision: ProfileModTemplateRevision
@@ -2921,6 +2945,7 @@ function installSnapshot(
     boards: captureProfileGuiInertJson(snapshot.boards, '$profileBoardsCache'),
     modOrigins,
     templateSources: Object.freeze(sources),
+    savedTemplates: snapshot.modTemplates,
   })
 }
 

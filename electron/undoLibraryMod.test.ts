@@ -173,3 +173,37 @@ it.each([22, 24, 72])('saves every step of mixed library Mod edits, template edi
     }
   }
 })
+
+it.each([
+  ['with the same version', 1],
+  ['with an earlier version', 2],
+])('brings a Mod back after an agent made its library Mod again %s', async (_name, version) => {
+  await agentCreatesTemplate()
+  if (version === 2) await agentChangesTemplate()
+  const id = store().addModFromLibrary('template-1', POSITION)!
+  await save()
+  const { recordId } = (await modInstances())[0]!
+  const mod = structuredClone(store().cards.find((card) => card.id === id)!.modV2)
+  store().deleteCard(id)
+  await save()
+  await agentDeletesTemplate('template-1', version)
+  await agentCreatesTemplate()
+
+  store().addCard('note', { x: 0, y: 300 })
+  store().undo()
+  store().undo()
+  const other = store().addModFromLibrary('template-1', { x: 0, y: 1_800 })!
+  await save()
+
+  expect(refusedSaves).toEqual([])
+  expect(store().cards.find((card) => card.id === id)!.modV2).toEqual(mod)
+  const saved = await modInstances()
+  expect(saved.find((instance) => instance.parentId === id)).toMatchObject({ recordId, source: { kind: 'direct' } })
+  expect(saved.find((instance) => instance.parentId === other)).toMatchObject({
+    source: { templateId: 'template-1', templateVersion: 1 },
+  })
+  store().deleteCard(id)
+  await save()
+  store().undo()
+  await expectSavedAndKeptAfterRestart()
+})
