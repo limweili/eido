@@ -21,7 +21,7 @@ export function firstMatch(source: ArrayLike<string>, wanted: ArrayLike<string>)
   return -1
 }
 
-const unshown = /(?<=\n)(?:[ \t:|-]+(?=\n|$)|[ \t]*(?:```.*|(?:(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+)+(?:\[[ xX]\][ \t]+)?))|\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|==|[\\*_~`[\]]/g
+const unshown = /(?<=\n)(?:[ \t:|-]+(?=\n|$)|[ \t]*(?:```.*|(?:(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+)+(?:\[[ xX]\][ \t]+)?))|\]\((?!\))[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|(?<!=)==(?!=)|[\\*_~`[\]]/g
 
 function shownCharacters(text: string) {
   const characters: string[] = []

@@ -56,6 +56,9 @@ describe('flat thread references', () => {
     ['Use **the** `arr[0]` now', 'he arr[0]', 'he** `arr[0]', 'he arr[0]'],
     ['Use [0] **the** end', '[0] the e', '[0] **the** e', '[0] the e'],
     ['Use `x >= 5` **on**ce. Use `x > 5` **on**ce.', 'x > 5 onc', 'x > 5` **on**c', 'x > 5 onc'],
+    ['Use `a === b` **on**ce. Use `a = b` **on**ce.', 'a = b onc', 'a = b` **on**c', 'a = b onc'],
+    ['Use `a = b` **on**ce. Use `a === b` **on**ce.', 'a === b onc', 'a === b` **on**c', 'a === b onc'],
+    ['==hi==gh ~~lo~~w \\*x', 'high low *x', 'hi==gh ~~lo~~w \\*x', 'hi==gh low \\*x'],
     ['a**bc**d\n\n## Two\n\n* e\n  + f', 'cd\n\nTwo\n\ne\nf', 'c**d\n\n## Two\n\n* e\n  + f', 'cd\nTwo\ne\nf'],
     ['> - a**bc**d\n> - e', 'cd\ne', 'c**d\n> - e', 'cd\n- e'],
     ['|a**bc**d|e|\n|---|:--|\n|f|g|', 'cd\te\nf\tg', 'c**d|e|\n|---|:--|\n|f|g', 'cd|e|\n|---|:--|\n|f|g'],
@@ -92,6 +95,14 @@ describe('flat thread references', () => {
     ['See **both** now', '**\n**'],
   ])('finds nothing in %j for %j', (text, selected) => {
     expect(replySelection({ ...answer, text }, selected)).toBeUndefined()
+  })
+
+  it.each([
+    5, null, 'ab', [], [0], [0, 5, 6], [0, '5'], [0.5, 5], [-1, 5], [5, 5], [5, 0], [0, 999], [0, { toString: 1, valueOf: 1 }],
+  ])('shows the start of the message for the broken range %j', range => {
+    const message = { ...answer, text: 'See [the site](https://a.test) now' }
+    const link = { id: message.id, range } as unknown as Parameters<typeof shownExcerpt>[1]
+    expect(shownExcerpt(message, link)).toBe('See the site now')
   })
 
   it.each([' ', '\n', '](', '[a](', '](a(b)', '\n- ', '\n1. ', '\n```', '|', '*'])('searches a long run of %j without stalling', mark => {
