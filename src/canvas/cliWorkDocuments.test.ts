@@ -10,6 +10,12 @@ describe('local work previews', () => {
     expect(cliWorkArtifacts('```html\nStill writing')).toEqual([])
   })
 
+  it('pairs unlabelled fences, skips blank blocks and stops at eight', () => {
+    const contents = (text: string) => cliWorkArtifacts(text).map(artifact => artifact.content)
+    expect(contents('```\nfirst\n```\nThen\n```\n\n```\n```\nsecond\n```\n')).toEqual(['first\n', 'second\n'])
+    expect(contents('```\nx\n```\n'.repeat(9))).toEqual(Array(8).fill('x\n'))
+  })
+
   it('reads an answer full of unclosed fences without stalling', () => {
     const unclosed = '```a\n'.repeat(40_000)
     const start = performance.now()
