@@ -538,7 +538,6 @@ export const useGraph = create<GraphState>((set, get) => {
     if (followUpsLosingAuthority.length > 0) {
       shared.stopLiveFollowUpStreams(followUpsLosingAuthority)
     }
-    sessionModOrigins.clear()
     stagedModOrigins.clear()
     cancelDeferredPackagedProfileCapture()
     for (const [modId, origin] of Object.entries(update.next.modOrigins)) {
