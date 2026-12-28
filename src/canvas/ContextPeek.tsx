@@ -30,7 +30,7 @@ import {
   ANSWER_TASK_FALLBACK,
   answerPrompt,
   chatPrompt,
-  debateChangedGroupIds, privateBriefText,
+  debateChangedGroupIds, debateHeldBackCards, privateAssets, privateBriefText,
   debateSpeakerMods,
   debateSpeakerSeat,
 } from '../brain/askV3Prompt'
@@ -49,7 +49,7 @@ import type { ModKind } from '../mods/model'
 import { ModKindIcon } from '../mods/ModKindIcon'
 import { renderModBlockEntry } from '../brain/modBlock'
 import { writeTextToClipboard } from '../shared/clipboardText'
-import { chatHistoryLabel, contextFit, words } from '../shared/words'
+import { chatHistoryLabel, contextFit, contextHeldBackLine, words } from '../shared/words'
 import { Badge, Button, Chip, Segmented } from '../ui/primitives'
 import { ModalShell } from '../ui/overlays'
 import { GroupContentsReading } from './cards/GroupCard'
@@ -482,6 +482,27 @@ function EntryBody({ item, compiledOnly = false }: { item: ContextPreviewContext
   )
 }
 
+type PrivateReading = Readonly<{ text: string; assets: readonly CardAsset[]; heldBack: readonly Card[] }>
+
+function PrivateBody({ read }: { read: () => PrivateReading }) {
+  const { text, assets, heldBack } = read()
+  return (
+    <>
+      <MarkdownPreview className="context-surface__card-markdown" text={text} emptyText={words.peekNoText} />
+      <AssetList assets={assets} />
+      {heldBack.length > 0 && (
+        <p className="context-surface__pending t-hint">{contextHeldBackLine(heldBack.map(cardLabel))}</p>
+      )}
+    </>
+  )
+}
+
+function heldBackChip(cards: readonly Card[]) {
+  return cards.length > 0
+    ? <Chip tone="attention" className="context-item__budget-chip">{words.partlyLeftOutOfContext}</Chip>
+    : undefined
+}
+
 function uniqueKey(used: Set<string>, preferred: string, fallback: string): string {
   if (!used.has(preferred)) {
     used.add(preferred)
@@ -585,7 +606,8 @@ function childrenFromDrafts(
 }
 
 function buildPrivateNoteTree(
-  brief: (card: Card) => string,
+  read: (card: Card) => PrivateReading,
+  heldBack: ReadonlyMap<string, readonly Card[]>,
   seatNoteId: string,
   privateNotes: readonly Card[],
   connections: readonly Connection[],
@@ -632,13 +654,8 @@ function buildPrivateNoteTree(
       cardId: note.id,
       connectionId: conn.id,
       title: note.title?.trim() || words.peekUntitledContext,
-      renderBody: () => (
-        <MarkdownPreview
-          className="context-surface__card-markdown"
-          text={brief(note)}
-          emptyText={words.peekNoText}
-        />
-      ),
+      chips: heldBackChip(heldBack.get(note.id) ?? []),
+      renderBody: () => <PrivateBody read={() => read(note)} />,
     }
     frame.target.push(item)
     const nextConns = incomingByTarget.get(sourceId)
@@ -855,8 +872,15 @@ function buildOverview(input: ProjectionInput): ContextOverview {
             && conn.polarity === 'helps',
         )
       : undefined
+    const heldBack = debateHeldBackCards(participant, seatBoard, participants)
+    const read = (card: Card): PrivateReading => ({
+      text: privateBriefText(seatBoard, card, participants, participant),
+      assets: privateAssets(seatBoard, card, participants, participant),
+      heldBack: heldBack.get(card.id) ?? [],
+    })
     const children = unread.concat(buildPrivateNoteTree(
-      (card) => privateBriefText(seatBoard, card, participants, participant),
+      read,
+      heldBack,
       note.id,
       privateNotes,
       seatBoard.connections,
@@ -881,15 +905,9 @@ function buildOverview(input: ProjectionInput): ContextOverview {
       modelName,
       title: aiCardDisplayName(note, seatBoard.cards) ?? modelName,
       secondary,
-      chips: <Badge>{modelName}</Badge>,
+      chips: <><Badge>{modelName}</Badge>{heldBackChip(heldBack.get(note.id) ?? [])}</>,
       children: children.length ? children : undefined,
-      renderBody: () => (
-        <MarkdownPreview
-          className="context-surface__card-markdown"
-          text={privateBriefText(seatBoard, note, participants, participant)}
-          emptyText={words.peekNoText}
-        />
-      ),
+      renderBody: () => <PrivateBody read={() => read(note)} />,
     }
   })
 

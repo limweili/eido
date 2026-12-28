@@ -900,6 +900,10 @@ export function contextGoToCardLabel(title: string): string {
   return `Go to card: ${title}`
 }
 
+export function contextHeldBackLine(titles: readonly string[]): string {
+  return `Held back because another AI has ${titles.length === 1 ? 'it' : 'them'}: ${titles.join(', ')}`
+}
+
 export function contextRemoveConnectionLabel(title: string): string {
   return `Remove connection: ${title}`
 }

@@ -176,6 +176,33 @@ export type DebateSpeakerSeat = Readonly<{
   hiddenIds: ReadonlySet<string>
 }>
 
+export function debateHeldBackCards(
+  participant: DebateParticipant,
+  board: SeatBoard,
+  participants: readonly DebateParticipant[],
+): Map<string, Card[]> {
+  const { note, privateNotes, hiddenIds } = debateSpeakerSeat(participant, board, participants)
+  const heldBack = new Map<string, Card[]>()
+  if (!note) return heldBack
+  for (const holder of [note, ...privateNotes]) {
+    const members = holder.kind === 'group' ? membersOf(board, holder.id) : []
+    const ids = new Set(members.map((member) => member.id))
+    for (const source of [holder, ...members.filter((member) => !hiddenIds.has(member.id))]) {
+      if (source.kind === 'askAi') {
+        const reply = resultCardFor(board, source.id)
+        if (reply) ids.add(reply.id)
+      } else if (source.kind !== 'result' && (source === holder || holder === note)) {
+        for (const wire of board.connections) {
+          if (wire.to.cardId === source.id && wire.role === 'feeds' && wire.polarity === 'helps') ids.add(wire.from.cardId)
+        }
+      }
+    }
+    const cards = board.cards.filter((card) => ids.has(card.id) && hiddenIds.has(card.id) && card.kind !== 'mod' && card.kind !== 'title')
+    if (cards.length) heldBack.set(holder.id, cards)
+  }
+  return heldBack
+}
+
 type SeatBoard = Pick<SavedBoard, 'cards' | 'connections'>
 
 function seatReading(participant: DebateParticipant, board: SeatBoard, participants: readonly DebateParticipant[]) {

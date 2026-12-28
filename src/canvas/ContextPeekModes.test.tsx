@@ -47,6 +47,7 @@ import {
   chatHistoryLabel,
   contextGoToCardLabel,
   contextGroupModeLabel,
+  contextHeldBackLine,
   contextRemoveConnectionLabel,
   contextStrengthLabel,
   words,
@@ -723,6 +724,38 @@ describe('Debate mode', () => {
       'Deep source',
       'Upstream two',
     ])
+    expectNoAiWork()
+  })
+
+  it('says under an AI which Cards are held back from it, and keeps that line out of the prompt', async () => {
+    const user = userEvent.setup()
+    const picture = { id: 'pic', kind: 'image' as const, name: 'plan.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }
+    seed(
+      [
+        ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'growth'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
+        note('growth', 'Growth note', 'Position.', { assets: [picture] }), note('quality', 'Quality note', 'Doubts.'),
+        card('crew', 'group', '', { title: 'Launch crew' }),
+        note('fact', 'Crew fact', 'Crew fact text.', { groupId: 'crew' }), note('proof', 'Quality proof', 'Proof text.', { groupId: 'crew' }),
+      ],
+      [feed('w-growth', 'growth', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-crew', 'crew', 'growth'), feed('w-crew-b', 'crew', 'quality'),
+        feed('w-proof', 'proof', 'quality'), feed('w-quality-growth', 'quality', 'growth')],
+    )
+    openAsk()
+    const crew = row('private:seat-a:crew')
+    expect(within(crew).getByText(words.partlyLeftOutOfContext)).toBeVisible()
+    expect(within(row('private:seat-b:crew')).queryByText(words.partlyLeftOutOfContext)).toBeNull()
+    await user.click(disclosure(crew))
+    expect(crew).toHaveTextContent('Crew fact text.')
+    expect(crew).not.toHaveTextContent('Proof text.')
+    expect(crew).toHaveTextContent(contextHeldBackLine(['Quality proof']))
+    const lead = row('speaker:seat-a')
+    expect(within(lead).getByText(words.partlyLeftOutOfContext)).toBeVisible()
+    await user.click(disclosure(lead))
+    expect(lead).toHaveTextContent(contextHeldBackLine(['Quality note']))
+    expect(lead).toHaveTextContent('image: plan.png')
+    await showPrompt(user)
+    expect(rawText()).not.toContain('Held back')
+    expect(rawText()).not.toMatch(/Quality proof|Quality note/)
     expectNoAiWork()
   })
 

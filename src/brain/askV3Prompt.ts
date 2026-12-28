@@ -1,4 +1,4 @@
-import { cardLabel, cardTextFromBlocks } from '../graph/graphHelpers'
+import { cardLabel, cardTextFromBlocks, membersOf } from '../graph/graphHelpers'
 import {
   DEFAULT_COMPACTION_MODE,
   type BoardAiSettings,
@@ -22,7 +22,7 @@ import {
   publicDebateMessages,
 } from './askOutput'
 import { renderCard, renderCardsBlock } from './cardBlock'
-import { contextEntryForCard, renderTask, type CompiledAsset, type CompiledInstruction } from './compiler'
+import { contextEntryForCard, contextLabel, renderTask, type CompiledAsset, type CompiledInstruction } from './compiler'
 import { gatherConnectedThoughtWithCachedSummaries } from './contextCompaction'
 import { askAiSettingsForBoard } from './cardAiSettings'
 import { withoutUnsettledGroupDigests } from './groupDigestFreshness'
@@ -30,7 +30,7 @@ import { WEB_TOOL_PROMPT_RESERVE_TOKENS } from './webTools'
 import { budgetFor } from './modelWindows'
 import { isV2ModCard } from '../mods/card'
 import { readModContext, type ModContext } from '../mods/prompt'
-import { leftOutLine, withLeftOut } from './leftOut'
+import { leftOutLine, sendableAssets, withLeftOut } from './leftOut'
 import { renderModsBlock } from './modBlock'
 import { modScope, singleLineName } from './modScope'
 
@@ -249,10 +249,39 @@ export function privateBriefText(
   owner: DebateParticipant,
 ): string {
   if (!('outputs' in board) || card.kind === 'note') return withLeftOut(cardTextFromBlocks(card.blocks), leftOutLine(card))
+  return privateEntry(board as SavedBoard, card, participants, owner).text
+}
+
+function privateEntry(board: SavedBoard, card: Card, participants: readonly DebateParticipant[], owner: DebateParticipant) {
   const wire = board.connections.find((c) => c.from.cardId === card.id && 'wire:' + c.id === owner.id)
-  const safe = debateSeatBoard(board as SavedBoard, participants, owner, wire?.to.cardId)
+  const safe = debateSeatBoard(board, participants, owner, wire?.to.cardId)
   const groupMode = safe.connections.find((c) => c.id === wire?.id)?.meta?.groupMode
-  return contextEntryForCard(withoutUnsettledGroupDigests(safe), { card, groupMode }).text
+  return contextEntryForCard(withoutUnsettledGroupDigests(safe), { card, groupMode })
+}
+
+export function privateAssets(
+  board: Pick<SavedBoard, 'cards' | 'connections'>,
+  card: Card,
+  participants: readonly DebateParticipant[],
+  owner: DebateParticipant,
+): CompiledAsset[] {
+  const holders = card.kind === 'group' ? [card, ...membersOf(board, card.id)] : [card]
+  if (!('outputs' in board) || !holders.some((holder) => holder.assets?.length)) return []
+  const saved = board as SavedBoard
+  const assets = card.kind === 'group' ? privateEntry(saved, card, participants, owner).assets : sendableAssets(card)
+  return assets.map((asset) => ({ ...asset, cardId: card.id, cardLabel: contextLabel(saved, card) }))
+}
+
+export function debateSpeakerAssets(
+  { participant, participants, board }: SpeakerBrief,
+  shared: readonly CompiledAsset[],
+): CompiledAsset[] {
+  const { note, privateNotes } = debateSpeakerSeat(participant, board, participants)
+  const key = (asset: CompiledAsset) => `${asset.id}\n${asset.dataUrl}`
+  const seen = new Set(shared.map(key))
+  return [...(note ? [note] : []), ...privateNotes]
+    .flatMap((card) => privateAssets(board, card, participants, participant))
+    .filter((asset) => !seen.has(key(asset)) && seen.add(key(asset)))
 }
 
 type SpeakerBrief = Readonly<{
@@ -303,6 +332,6 @@ export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
       mods: renderModsBlock([...shared.sections.mods, ...debateSpeakerMods(input)]),
       task: DEBATE_TURN_DIRECTIVE,
     }),
-    assets: shared.assets,
+    assets: [...shared.assets, ...debateSpeakerAssets(input, shared.assets)],
   }
 }
