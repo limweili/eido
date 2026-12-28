@@ -351,7 +351,7 @@ ORDER BY ordinal, record_id
     },
     async createStandaloneBackup(destinationPath) {
       session.assertAuthority()
-      if (!checkpointedInFull(session.runtime.checkpointFull())) {
+      if (!checkpointedInFull(session.checkpointFull())) {
         throw new ProfileCheckpointIncomplete({
           message: 'SQLite Profile could not be checkpointed before recovery backup',
         })

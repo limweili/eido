@@ -84,9 +84,12 @@ export function createGuiCommits(session: SqliteProfileSession): SqliteProfileGu
       }
       let currentRevision: number | undefined
       try {
-        return session.transaction('write', (connection) => {
-          const document = readDocument(connection)
-          validateRevisionHistory(connection, document)
+        let issued: ReturnType<typeof session.stampDocument> | undefined
+        const result = session.transaction('write', (connection) => {
+          const reread = session.mustRereadFromDisk(connection)
+          const document = reread ? readDocument(connection) : session.currentDocument(connection)
+          if (reread) validateRevisionHistory(connection, document)
+          else session.checkHistory(connection, document)
           currentRevision = document.head.revision
           if (authorization.profileId !== document.head.profileId
             || authorization.baseRevision !== document.head.revision
@@ -123,7 +126,7 @@ export function createGuiCommits(session: SqliteProfileSession): SqliteProfileGu
             }
             if (existing.baseRevision === document.head.revision
               && candidateCreatedAt < Date.parse(existing.expiresAt)) {
-              return { ok: true, value: existing }
+              return { ok: true as const, value: existing }
             }
             if (byAuthorizationId) {
               return profileServiceFailure('invalid', { currentRevision })
@@ -160,9 +163,12 @@ INSERT INTO profile_gui_idea_authorizations (
             authorization.createdAt,
             authorization.expiresAt,
           )
-          session.forgetDocument()
-          return { ok: true, value: Object.freeze({ ...authorization }) }
+          if (reread) session.forgetDocument()
+          else issued = session.stampDocument(connection, document)
+          return { ok: true as const, value: Object.freeze({ ...authorization }) }
         })
+        if (issued) session.adoptCommitted(issued)
+        return result
       } catch (error) {
         return guiCommitFailure(error, currentRevision)
       }
@@ -173,6 +179,8 @@ INSERT INTO profile_gui_idea_authorizations (
       if (!evidence) return profileServiceFailure('invalid')
       try {
         return session.transaction('read', (connection) => {
+          if (evidence.request.context.ordinaryNewIdeas.length > 0
+            && session.mustRereadFromDisk(connection)) session.forgetDocument()
           const document = session.currentDocument(connection)
           session.checkHistory(connection, document)
           const collision = guiProjectionReplayCollision(
