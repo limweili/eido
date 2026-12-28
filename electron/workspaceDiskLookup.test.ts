@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } fro
 import { createWorkspaceService } from './workspaceService'
 
 const OFFLINE = '\\\\offline.invalid\\share'
-const disk = vi.hoisted(() => ({ slow: '', failing: '', reached: () => {}, wait: Promise.resolve(), asked: [] as string[] }))
+const disk = vi.hoisted(() => ({ slow: '', failing: '', failure: 'EACCES', shareDevice: undefined as bigint | undefined, reached: () => {}, wait: Promise.resolve(), asked: [] as string[] }))
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
   const refuseOffline = (target: unknown) => {
@@ -20,13 +20,14 @@ vi.mock('node:fs/promises', async (original) => {
     },
     stat: async (...args: Parameters<typeof actual.stat>) => {
       refuseOffline(args[0])
-      if (args[0] === disk.failing) throw new Error('no answer')
+      if (args[0] === disk.failing) throw Object.assign(new Error('no answer'), { code: disk.failure })
       if (args[0] === disk.slow) {
         disk.slow = ''
         disk.reached()
         await disk.wait
       }
-      return actual.stat(...args)
+      const info = await actual.stat(...args)
+      return disk.shareDevice && String(args[0]).startsWith('\\\\') ? Object.assign(info, { dev: disk.shareDevice }) : info
     },
   }
 })
@@ -58,6 +59,8 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
   })
   afterEach(async () => {
     disk.slow = disk.failing = ''
+    disk.failure = 'EACCES'
+    disk.shareDevice = undefined
     answer()
     await rm(root, { recursive: true, force: true })
   })
@@ -149,8 +152,8 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
   })
 
   describe('home and Eido data folders', () => {
-    const guarded = () => createWorkspaceService({
-      root: path.join(root, 'users', 'ada', 'data', 'boards'), homeDirectory: path.join(root, 'users', 'ada'),
+    const guarded = (homeDirectory = path.join(root, 'users', 'ada')) => createWorkspaceService({
+      root: path.join(root, 'users', 'ada', 'data', 'boards'), homeDirectory,
       protectedDirectories: [path.join(root, 'users', 'ada', 'data'), path.join(root, 'users', 'ada', 'not-made-yet')],
       chooseDirectory: async () => picked,
     })
@@ -177,13 +180,47 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
       await expect(instance.resolveWorkspaceRoots(board.workspaceId, 'board-a')).resolves.toMatchObject({ editable: [expect.stringContaining('project')] })
     })
 
-    it('refuses a share when it cannot tell where the share leads', async (context) => {
-      await needsShare(context)
+    it.each(['EACCES', 'ENOENT'])('refuses a share when it cannot tell where the share leads (%s)', async (failure) => {
+      if (!await reachable()) return
       const instance = guarded()
+      disk.failure = failure
       await pick('users', 'ada', 'data', 'profiles', 'work')
       picked = shared(picked)
       disk.failing = shared(path.join(root, 'users', 'ada', 'data'))
       await expect(instance.addBoardFolder('board-a')).rejects.toThrow('outside Eido app data')
+    })
+
+    it('refuses a share when it cannot read where the data folder is', async (context) => {
+      await needsShare(context)
+      const instance = guarded()
+      await pick('users', 'ada', 'project')
+      picked = shared(picked)
+      disk.failing = path.join(root, 'users', 'ada', 'data')
+      await expect(instance.addBoardFolder('board-a')).rejects.toThrow('outside Eido app data')
+    })
+
+    it('accepts a project in a home folder that is itself on a network share, even if the parent of that home is closed', async (context) => {
+      await needsShare(context)
+      const instance = guarded(shared(path.join(root, 'users', 'ada')))
+      await pick('users', 'ada', 'work', 'project')
+      picked = shared(picked)
+      disk.shareDevice = 42n
+      disk.failing = shared(path.join(root, 'users'))
+      await expect(instance.addBoardFolder('board-a')).resolves.toMatchObject({ folders: [{ name: 'project' }] })
+    })
+
+    it('does not look further than the folder when it is on another computer, or at the disk at all for a local one', async (context) => {
+      await needsShare(context)
+      const instance = guarded()
+      await pick('users', 'ada', 'work', 'project')
+      disk.asked = []
+      await instance.addBoardFolder('board-a')
+      expect(disk.asked).not.toContain(path.dirname(root))
+      picked = shared(picked)
+      disk.shareDevice = 42n
+      await instance.addBoardFolder('board-b')
+      expect(disk.asked).toContain(picked)
+      expect(disk.asked).not.toContain(shared(path.join(root, 'users', 'ada')))
     })
 
     it('stops an agent from using a saved Board that already has one', async (context) => {
