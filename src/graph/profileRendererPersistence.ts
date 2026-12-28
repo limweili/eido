@@ -865,13 +865,19 @@ export function createProfileRendererPersistence(
   function stripConsumedOrigins(
     candidate: RendererProfileProjection,
   ): RendererProfileProjection {
+    const origins = Object.entries(candidate.newModOrigins)
+    if (origins.length === 0) return candidate
     const stillPending = new Set(Object.keys(projection?.newModOrigins ?? {}))
+    const savedModCardIds = new Set(Object.values(serverBoards ?? {})
+      .flatMap((board) => board.cards.flatMap((card) => card.modV2 ? [card.id] : [])))
+    const neededOrigins = origins.filter(([originId]) => (
+      !savedModCardIds.has(originId)
+        && (stillPending.has(originId) || originIntroducedGeneration.has(originId))
+    ))
+    if (neededOrigins.length === origins.length) return candidate
     return captureProfileGuiInertJson({
       ...candidate,
-      newModOrigins: Object.fromEntries(Object.entries(candidate.newModOrigins)
-        .filter(([originId]) => (
-          stillPending.has(originId) || originIntroducedGeneration.has(originId)
-        ))),
+      newModOrigins: Object.fromEntries(neededOrigins),
     }, '$rendererProfileProjection')
   }
 
@@ -978,7 +984,7 @@ export function createProfileRendererPersistence(
     submittedBoards: Readonly<Record<string, SavedBoard>>,
   ): void {
     if (!activeCommit) {
-      submitImmediately(generation, submittedProjection, submittedBoards)
+      submitImmediately(generation, stripConsumedOrigins(submittedProjection), submittedBoards)
       return
     }
     const mergedProjection = queuedCommit
