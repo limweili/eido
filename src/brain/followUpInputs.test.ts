@@ -70,6 +70,36 @@ describe('explicit follow-up context snapshots', () => {
     expect(state(live, 'unrelated')?.suggested).toBe(false)
   })
 
+  describe('a Mod linked with Avoid', () => {
+    const mod = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch') })
+    const changed = card('tone', '', { kind: 'mod', modV2: createSeedMod('slider') })
+    const link = (to: string, polarity: Connection['polarity'] = 'pushesAgainst') => connection('tone', to, { role: 'modifies', polarity })
+    const suggested = (board: SavedBoard, pending: FollowUpInput[] = []) =>
+      suggestFollowUpInputs(board, 'version', pending).map(({ sourceId }) => sourceId)
+    const withMod = (board: SavedBoard, item: Card, connections: Connection[]): SavedBoard => ({
+      ...board, cards: [...board.cards.filter(({ id }) => id !== 'tone'), item], connections,
+    })
+
+    it.each(['ask', 'result'])('is not suggested when it is linked to the %s Card', (to) => {
+      expect(suggested(withMod(frozenBoard(), mod, [link(to, 'helps')]))).toEqual(['tone'])
+      expect(suggested(withMod(frozenBoard(), mod, [link(to)]))).toEqual([])
+    })
+
+    it('is not suggested when the first answer still used it', () => {
+      const before = frozenBoard([mod], [link('ask', 'helps')])
+      expect(before.runs[0].modIds).toEqual(['tone'])
+      expect(suggested(withMod(before, changed, [link('ask', 'helps')]))).toEqual(['tone'])
+      expect(suggested(withMod(before, changed, [link('ask')]))).toEqual([])
+    })
+
+    it('can still be added, and then its changes are suggested', () => {
+      const board = withMod(frozenBoard(), mod, [link('ask')])
+      const input = added(board, 'tone')
+      expect(input.text).toContain('Apply these explicitly added Mod settings')
+      expect(suggested(withMod(board, changed, [link('ask')]), [input])).toEqual(['tone'])
+    })
+  })
+
   it('recognizes what answers from earlier Eido versions already received', () => {
     const mod = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch') })
     const before = frozenBoard(

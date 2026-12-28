@@ -142,6 +142,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const connection = context.connections.get(card.id)
   const role = card.kind === 'mod' ? 'mod' : connection?.polarity === 'pushesAgainst' ? 'avoid'
     : connection?.strength === 'weak' ? 'light' : 'direct'
+  const avoidedMod = role === 'mod' && connection?.polarity === 'pushesAgainst'
   const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
   const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
   const { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge } =
@@ -167,7 +168,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   return {
     candidate: {
       sourceId: card.id, title, kind: card.kind, preview: [body, ...links, groupMods].filter(Boolean).join('\n\n').slice(0, 220),
-      state, suggested: context.connections.has(card.id) || Boolean(prior) || sawOriginal,
+      state, suggested: Boolean(prior) || (!avoidedMod && (context.connections.has(card.id) || sawOriginal)),
       role, ...(sourceVersion ? { versionNumber: sourceVersion.number } : {}), assetCount: assets.length,
     },
     input: { sourceId: card.id, title, text, fingerprint,
