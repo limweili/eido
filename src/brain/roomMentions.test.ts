@@ -125,6 +125,8 @@ describe('flat mentions', () => {
     ['[<!--](x) @Codex', 'a'],
     ['<x @Codex\ny>', 'a'],
     ['[] @Codex](x)', 'a'],
+    ['] [one](@Codex)', ''],
+    ['[a) b](c @Codex)', ''],
     ['http://a.test/x,@Codex', ''],
     ['HTTPS://a.test/x,@Codex', ''],
     ['`one\n@Codex ` x', ''],
