@@ -1008,6 +1008,16 @@ describe('Plain Result composition', () => {
     expect(within(bubble).queryByText('what the answer rests on')).not.toBeInTheDocument()
   })
 
+  it('names the Card that changed before a variation could run', async () => {
+    vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({
+      ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [],
+    })
+    useGraph.setState({ connections: [producingConnection] })
+    const view = renderResult()
+    await act(async () => { fireEvent.click(within(view.container).getByRole('button', { name: words.makeVariations })) })
+    expect(within(view.container).getByText('"Facts" changed before this could run. Try again.')).toBeInTheDocument()
+  })
+
   it('asks for inline confirmation with depth and price before Make variations runs a paid Research Ask', async () => {
     const makeVariationsSpy = vi
       .spyOn(runEngine, 'makeVariations')

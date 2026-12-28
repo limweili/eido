@@ -470,6 +470,15 @@ describe('Conversation Result and Group shared result chrome', () => {
       expect(screen.getByText(words.chainPlanChanged)).toBeInTheDocument()
     })
 
+    it('names the Card that changed', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      await finish({ ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: Object.freeze([]) })
+      expect(screen.getByText('"Facts" changed before this could run. Try again.')).toBeInTheDocument()
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
     it('ignores a second start while the first one gets ready', async () => {
       const { run, finish } = holdRun()
       const first = startConversation(conversation.id, conversationResult.id, { leadingUserMessage: 'First' })

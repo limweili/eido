@@ -880,6 +880,10 @@ export function setModColourLabel(name: string) {
   return `Set Mod colour ${name}`
 }
 
+export function cardChangedMeanwhile(label: string): string {
+  return `"${label}" changed before this could run. Try again.`
+}
+
 export function groupNotCompacted(label: string, cause = ''): string {
   return `Could not compact the Group "${label}", so nothing was sent.${cause ? ` ${cause}` : ''}`
 }

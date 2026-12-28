@@ -1,5 +1,5 @@
 import { isActiveBoardReplacing, linkupKeyOf, useGraph } from '../graph/store'
-import { cardById, membersOf } from '../graph/graphHelpers'
+import { cardById, cardLabel, membersOf } from '../graph/graphHelpers'
 import type { ResultPlacementContext } from '../graph/resultCardPlacement'
 import { DEFAULT_COMPACTION_MODE } from '../graph/types'
 import type { AgentRunAttribution, Card, RunRecord, SavedBoard } from '../graph/types'
@@ -89,6 +89,7 @@ export type RunOutcome =
       ok: false
       reason: 'no-key' | 'no-connections' | 'plan-changed' | 'failed'
       message: string
+      changedCard?: string
       artifacts: readonly AgentRunArtifactReference[]
     }
   | (AiAccessFailure & Readonly<{
@@ -148,7 +149,7 @@ class FailedRun extends Error {
 }
 
 class PlanChangedRun extends Error {
-  constructor(readonly artifacts: readonly AgentRunArtifactReference[] = Object.freeze([])) {
+  constructor(readonly artifacts: readonly AgentRunArtifactReference[] = Object.freeze([]), readonly changedCardId?: string) {
     super('plan-changed')
   }
 }
@@ -530,11 +531,11 @@ async function runCardWithAccess(
         if (!currentAsk || currentAsk.kind !== 'askAi' || !isSingleAnswer(useGraph.getState(), currentAsk)) {
           throw new PlanChangedRun()
         }
-        const summarizedGroupChanged = groupDigestSteps(plan).some(({ cardId }) => {
+        const changedGroup = groupDigestSteps(plan).find(({ cardId }) => {
           const group = cardById(board, cardId)
           return group?.kind === 'group' && groupDigestFreshness(board, group, store.settings.model) === 'stale'
         })
-        if (summarizedGroupChanged) throw new PlanChangedRun()
+        if (changedGroup) throw new PlanChangedRun(undefined, changedGroup.cardId)
         const pass = gatherConnectedThought(withoutUnsettledGroupDigests(board), askAiCardId, {
           budgetTokens,
           mode: compactionMode,
@@ -557,7 +558,7 @@ async function runCardWithAccess(
         },
       },
     ).catch((error: unknown) => {
-      throw error instanceof ContextChangedMeanwhile ? new PlanChangedRun() : error
+      throw error instanceof ContextChangedMeanwhile ? new PlanChangedRun(undefined, error.editedCardId) : error
     })
     if (!admissionIsCurrent()) throw new PlanChangedRun()
     const postCompileStore = useGraph.getState()
@@ -652,11 +653,13 @@ async function runCardWithAccess(
   } catch (err) {
     activeRuns.remove(runKey, controller)
     if (err instanceof PlanChangedRun) {
+      const changedCard = err.changedCardId && useGraph.getState().graph().cardById(err.changedCardId)
       await terminalize('failed')
       return {
         ok: false,
         reason: 'plan-changed',
         message: 'chainPlanChanged',
+        ...(changedCard ? { changedCard: cardLabel(changedCard) } : {}),
         artifacts: prerequisiteArtifacts,
       }
     }

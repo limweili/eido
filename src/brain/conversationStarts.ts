@@ -1,7 +1,7 @@
 import { useGraph } from '../graph/store'
 import { holdUnsentText } from '../shared/unsentWork'
 import { updateWords } from '../shared/updateWords'
-import { groupNotCompacted, words } from '../shared/words'
+import { cardChangedMeanwhile, groupNotCompacted, words } from '../shared/words'
 import {
   makeConversationVariations,
   runConversation,
@@ -98,6 +98,7 @@ function giveBack(card: CardOnBoard, message: string, hold?: MessageHold): void 
 
 function failureText(outcome: Extract<ConversationOutcome, { ok: false }>): string {
   if ('group' in outcome && outcome.group) return groupNotCompacted(outcome.group.label, outcome.group.cause)
+  if ('changedCard' in outcome && outcome.changedCard) return cardChangedMeanwhile(outcome.changedCard)
   return words[outcome.message as keyof typeof words] ?? words.errGeneric
 }
 

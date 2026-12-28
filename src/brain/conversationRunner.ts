@@ -100,6 +100,7 @@ export type ConversationOutcome =
       reason: 'no-key' | 'no-participants' | 'plan-changed' | 'failed'
       message: string
       group?: Readonly<{ label: string; cause: string }>
+      changedCard?: string
       artifacts: readonly AgentRunArtifactReference[]
     }
   | (AiAccessFailure & Readonly<{
@@ -117,7 +118,9 @@ export type AgentConversationRunOptions = Readonly<{
   compactionStream?: CompletionStream
 }>
 
-class ConversationPlanChanged extends Error {}
+class ConversationPlanChanged extends Error {
+  constructor(readonly changedCardId?: string) { super('plan-changed') }
+}
 class ConversationGone extends Error {}
 class LinkedGroupChanged extends Error {
   constructor(readonly groupId: string) { super('linked-group-changed') }
@@ -623,7 +626,7 @@ async function runConversationVariation(
     ).catch((error: unknown) => {
       if (!(error instanceof ContextChangedMeanwhile)) throw error
       const [groupId] = groupsToCompact(conversationCardId, batch.settings)
-      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged()
+      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(error.editedCardId)
     })
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
@@ -636,7 +639,11 @@ async function runConversationVariation(
     await executionBatch.release(cancelled ? 'cancelled' : 'failed')
     activeRuns.remove(conversationCardId, controller)
     if (cancelled) return CANCELED
-    if (error instanceof ConversationPlanChanged || error instanceof ConversationGone) return PLAN_CHANGED
+    if (error instanceof ConversationGone) return PLAN_CHANGED
+    if (error instanceof ConversationPlanChanged) {
+      const changedCard = error.changedCardId && useGraph.getState().graph().cardById(error.changedCardId)
+      return { ...PLAN_CHANGED, ...(changedCard ? { changedCard: cardLabel(changedCard) } : {}) }
+    }
     return error instanceof LinkedGroupChanged
       ? notCompacted(error.groupId, words.groupChangedMeanwhile)
       : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }

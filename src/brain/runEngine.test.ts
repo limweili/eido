@@ -478,9 +478,21 @@ describe('runEngine context budget', () => {
       opts.onChunk('SUMMARY of PRIVATE-FACT')
       return 'SUMMARY of PRIVATE-FACT'
     }
-    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed', changedCard: 'Facts' })
     expect(sent).toHaveLength(2)
     expect(sent[1]).toContain('A fact worth keeping.')
+  })
+
+  it('names no Card when one was disconnected while it was shortened', async () => {
+    budgetBoard()
+    const stream: CompletionStream = async (_instruction, opts) => {
+      useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c2') }))
+      opts.onChunk('short')
+      return 'short'
+    }
+    const outcome = await runCard('ask', { stream })
+    expect(outcome).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(outcome).not.toHaveProperty('changedCard')
   })
 
   it('stops when a long Card is edited while it is shortened, and sends the new text next time', async () => {
@@ -493,7 +505,9 @@ describe('runEngine context budget', () => {
       }))
       return stream(instruction, opts)
     }
-    expect(await runCard('ask', { stream: editing })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runCard('ask', { stream: editing })).toMatchObject({
+      ok: false, reason: 'plan-changed', changedCard: expect.stringMatching(/^NEW A fact/),
+    })
     expect(calls.main).toEqual([])
     expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
     expect(calls.compaction).toHaveLength(2)

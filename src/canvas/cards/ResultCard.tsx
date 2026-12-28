@@ -22,7 +22,7 @@ import { followCardTextLink } from '../cardLinks'
 import { writeTextToClipboard } from '../../shared/clipboardText'
 import { renderMarkdown } from '../../shared/markdown'
 import { useAutoGrow } from '../../shared/useAutoGrow'
-import { words } from '../../shared/words'
+import { cardChangedMeanwhile, words } from '../../shared/words'
 import { Button, Callout, IconButton, Menu, MenuItem, Popover, TextArea } from '../../ui/primitives'
 import {
   useIsAskRunning,
@@ -343,6 +343,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     if (!outcome.ok) {
       if (setupFailure(outcome.message)) setSetupOpen(true)
       if (outcome.reason === 'no-key') setKeyPromptOpen(true)
+      else if ('changedCard' in outcome && outcome.changedCard) setVariationError(cardChangedMeanwhile(outcome.changedCard))
       else setVariationError(words[outcome.message as keyof typeof words] ?? words.errGeneric)
     }
   }
