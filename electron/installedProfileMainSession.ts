@@ -44,7 +44,7 @@ export function createInstalledProfileMainSession({
       const request = assertTrustedProfileBridgeRequest(event, target, args)
       const response = await host.route(request)
       if (restoredProfile(request, response)) recoveryOnly = false
-      if (hydrationNeedsRecovery(request, response)) {
+      if (host.recoveryRequired()) {
         recoveryOnly = true
         checkpointRequired = false
       }
@@ -90,15 +90,6 @@ function acknowledgedHydration(
     && response.ok
     && response.operation === request.operation
     && response.requestId === request.requestId
-}
-
-function hydrationNeedsRecovery(
-  request: ProfileBridgeRequest,
-  response: ProfileBridgeResponse,
-): boolean {
-  return request.operation === 'hydrate'
-    && !response.ok
-    && response.error.code === 'corrupt-or-recovery-required'
 }
 
 function restoredProfile(

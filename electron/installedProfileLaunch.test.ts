@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProfileSnapshot } from '../src/persistence/profileServiceContract'
 import { NOTES_020, useProfile020 } from './fixtures/profile020'
 import { createInstalledProfileHost, type InstalledProfileHost } from './installedProfileHost'
+import { createInstalledProfileMainSession } from './installedProfileMainSession'
 import {
   PROFILE_BRIDGE_VERSION,
   type ProfileBridgeOperation,
@@ -84,6 +85,36 @@ describe('opening the installed Profile', () => {
     expect(notes(restored.snapshot)).toEqual(NOTES_020)
     await ask('ack-hydration', restored.acknowledgement)
     await expect(ask('flush', {})).resolves.toMatchObject({ revision: restored.snapshot.revision })
+  })
+
+  it.each([
+    ['a reload quits without asking the window for changes', false],
+    ['a save still asks the window for its last changes on quit', true],
+  ])('damage found first by %s', async (_result, saved) => {
+    const root = filesFrom020()
+    const { host, ask } = await launch(root)
+    const mainFrame = { url: 'eido://app/' }
+    const target = { id: 1, mainFrame }
+    const session = createInstalledProfileMainSession({
+      host,
+      target,
+      requestCheckpoint: async () => { throw new Error('window cannot save') },
+    })
+    const send = <Operation extends ProfileBridgeOperation>(
+      operation: Operation,
+      payload: ProfileBridgeOperationPayloads[Operation],
+    ) => ask(operation, payload, (request) => (
+      session.route({ sender: target, senderFrame: mainFrame }, [request])
+    ))
+    const { acknowledgement } = await send('hydrate', {})
+    await send('ack-hydration', acknowledgement)
+    changeProfile(root, "UPDATE profile_records SET payload_json = '{' WHERE kind = 'profile'")
+
+    const damaged = 'corrupt-or-recovery-required'
+    if (saved) await expect(send('commit-gui-projection', emptyBoards)).rejects.toThrow(damaged)
+    await expect(send('hydrate', {})).rejects.toThrow(damaged)
+    if (saved) await expect(session.shutdown()).rejects.toThrow('window cannot save')
+    else await expect(session.shutdown()).resolves.toMatchObject({ state: 'recovery-only' })
   })
 
   it('keeps a headless Agent out until the window has closed the Profile', async () => {
@@ -178,8 +209,9 @@ async function launch(root: string, onTerminalLoss?: () => void) {
   async function ask<Operation extends ProfileBridgeOperation>(
     operation: Operation,
     payload: ProfileBridgeOperationPayloads[Operation],
+    route: InstalledProfileHost['route'] = (request) => host.route(request),
   ): Promise<ProfileBridgeOperationResults[Operation]> {
-    const response = await host.route({
+    const response = await route({
       version: PROFILE_BRIDGE_VERSION,
       requestId: next('request'),
       operation,

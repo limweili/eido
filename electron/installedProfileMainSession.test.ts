@@ -79,23 +79,23 @@ describe('installed Profile main session', () => {
   ])('closes cleanly from the repair screen when damage is found %s', async (_when, reloaded) => {
     const fixture = sessionFixture('ready')
     if (reloaded) await acknowledgeHydration(fixture)
-    await failHydration(fixture, 'corrupt-or-recovery-required')
+    await failHydration(fixture, true)
     await fixture.session.shutdown()
     expect(fixture.requestCheckpoint).not.toHaveBeenCalled()
     expect(fixture.host.shutdown).toHaveBeenCalledWith(undefined)
     expect(fixture.host.terminate).not.toHaveBeenCalled()
   })
 
-  it('does not take another failed hydration for damage', async () => {
+  it('keeps the normal quit when a failed hydration did not start the repair', async () => {
     const launched = sessionFixture('ready')
-    await failHydration(launched, 'internal')
+    await failHydration(launched, false)
     await expect(launched.session.shutdown()).rejects.toThrow('never adopted')
     expect(launched.host.shutdown).not.toHaveBeenCalled()
     expect(launched.host.terminate).toHaveBeenCalledOnce()
 
     const reloaded = sessionFixture('ready')
     await acknowledgeHydration(reloaded)
-    await failHydration(reloaded, 'internal')
+    await failHydration(reloaded, false)
     await reloaded.session.shutdown()
     expect(reloaded.requestCheckpoint).toHaveBeenCalledOnce()
   })
@@ -199,6 +199,8 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
           state,
           currentRevision: 6,
         },
+    recoveryRequired: vi.fn(() => state === 'recovery-required'
+      && !route.mock.calls.some(([{ operation }]) => operation === 'restore-recovery')),
     route,
     openAgentService: vi.fn(() => { throw new Error('Agent service is unused') }),
     pauseAgentAdmission: vi.fn(async () => () => undefined),
@@ -241,8 +243,9 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
 
 async function failHydration(
   fixture: ReturnType<typeof sessionFixture>,
-  code: 'corrupt-or-recovery-required' | 'internal',
+  repairing: boolean,
 ): Promise<void> {
+  fixture.host.recoveryRequired.mockReturnValue(repairing)
   const request = Object.freeze({
     version: PROFILE_BRIDGE_VERSION,
     requestId: 'hydrate-1',
@@ -254,7 +257,7 @@ async function failHydration(
     requestId: request.requestId,
     operation: request.operation,
     ok: false,
-    error: { code, message: 'synthetic failure', retryable: false },
+    error: { code: 'corrupt-or-recovery-required', message: 'synthetic failure', retryable: false },
   })
   await fixture.session.route(eventFor(fixture.target), [request])
 }

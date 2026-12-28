@@ -74,6 +74,7 @@ export type InstalledProfileShutdownCapability =
   typeof MACOS_UPDATE_PROFILE_SHUTDOWN_CAPABILITY
 
 export type InstalledProfileRouter = Readonly<{
+  recoveryRequired(): boolean
   route(request: ProfileBridgeRequest): Promise<ProfileBridgeResponse>
   openAgentService(
     identity: InstalledProfileAgentIdentity,
@@ -1337,6 +1338,7 @@ export async function createInstalledProfileRouter(
   }
 
   const router: InstalledProfileRouter = Object.freeze({
+    recoveryRequired: () => recoveryRequired,
     openAgentService,
     async pauseAgentAdmission() {
       if (agentAdmissionPaused) throw new Error('Installed Profile Agent admission is already paused')
