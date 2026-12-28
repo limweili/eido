@@ -545,7 +545,7 @@ describe('setup cancellation and deadlines', () => {
     const running = runCliSetup('claude-code', 'status', new AbortController().signal)
     await vi.waitFor(() => expect(fs.rm).toHaveBeenCalledOnce())
     await vi.advanceTimersByTimeAsync(1_501)
-    await expect(running).resolves.toBe('failed')
+    await expect(running).resolves.toBe('ready')
   })
 
   it.each(['cancelled', 'timeout'] as const)('stops a stalled installer download on %s without spawning', async (outcome) => {
@@ -579,6 +579,11 @@ async function useNativeFixtures() {
   vi.mocked(crossSpawn).mockImplementation(actualSpawn.default)
   vi.mocked(execFile).mockImplementation(actualChildProcess.execFile)
   return actualFs
+}
+
+async function removeWithSetupDirectories(actualFs: typeof fs, directory: string) {
+  const setupDirectories = await Promise.all(vi.mocked(fs.mkdtemp).mock.results.map(({ value }) => value))
+  for (const used of [directory, ...setupDirectories]) await actualFs.rm(used, { recursive: true, force: true, maxRetries: 10 })
 }
 
 async function writeSyntheticStatusCli(directory: string, source: string, name = 'claude') {
@@ -656,7 +661,7 @@ describe('synthetic native status processes', () => {
       controller.abort()
       await running
       for (const pid of owned ? [owned.pid, owned.helperPid] : []) { try { process.kill(pid, 'SIGKILL') } catch { } }
-      await actualFs.rm(directory, { recursive: true, force: true })
+      await removeWithSetupDirectories(actualFs, directory)
     }
   }, 40_000)
 })
@@ -691,9 +696,22 @@ it.skipIf(process.platform !== 'win32').each(['one .cmd starter', 'a .cmd starte
     controller.abort()
     await running
     for (const pid of owned ? [owned.pid, owned.browserPid] : []) { try { process.kill(pid, 'SIGKILL') } catch { } }
-    await actualFs.rm(directory, { recursive: true, force: true })
+    await removeWithSetupDirectories(actualFs, directory)
   }
 }, 60_000)
+
+it.each([
+  ['login', 'ready'],
+  ['install', 'installed'],
+] as const)('does not call a finished %s failed when its folder is still in use', async (action, answer) => {
+  platform('win32')
+  vi.mocked(harnessEnvironment).mockReturnValue({ ...syntheticEnvironment, PATH: 'C:\\synthetic bin' })
+  vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
+  vi.mocked(fs.rm).mockRejectedValue(Object.assign(new Error('in use'), { code: 'EBUSY' }))
+  completes()
+  await expect(runCliSetup('codex', action, new AbortController().signal)).resolves.toBe(answer)
+  expect(fs.rm).toHaveBeenCalledOnce()
+})
 
 describe('model lists from an installed AI tool', () => {
   const ask = (provider: Parameters<typeof listCliModels>[0], stdout: string, code = 0) => {

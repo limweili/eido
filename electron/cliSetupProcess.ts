@@ -147,7 +147,7 @@ export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, si
   const setup = Effect.acquireUseRelease(
     Effect.interruptible(createPrivateDirectory('eido-cli-setup-')),
     (directory) => performSetup(provider, action, directory),
-    removePrivateDirectory,
+    removePrivateDirectoryIfPossible,
   )
   return Effect.runPromise(Effect.raceAllFirst([
     Effect.as(aborted(signal), 'cancelled' as const),
