@@ -2747,6 +2747,68 @@ WHERE revision = 9
     store.close()
   })
 
+  it.each([
+    ['the first one', ['delete a'], 'bc', { b: 'delete a', c: 'delete a' }],
+    ['one between others', ['delete b'], 'ac', { c: 'delete b' }],
+    ['the last one', ['delete c'], 'ab', {}],
+    ['several in one batch', ['delete b', 'delete a'], 'c', { c: 'delete a' }],
+    ['one before and one after another', ['delete a', 'delete c'], 'b', { b: 'delete a' }],
+    ['one and updates another', ['delete a', 'update c'], 'bc', { b: 'delete a', c: 'update c' }],
+    ['one and updates the one between', ['delete a', 'update b'], 'bc', { b: 'update b', c: 'delete a' }],
+    ['one after it updates another', ['update c', 'delete a'], 'bc', { b: 'delete a', c: 'update c' }],
+    ['one and creates another', ['delete a', 'create d'], 'bcd', { b: 'delete a', c: 'delete a' }],
+  ])('keeps the other Mod templates when an Agent deletes %s', async (_name, commands, left, movedBy) => {
+    const databasePath = disposableDatabasePath()
+    let sequence = 0
+    const open = () => createSqliteProfileRevisionStore({
+      databasePath,
+      ownershipCapability: ownershipCapabilityFor(databasePath),
+      seed: { ...assetFreeSnapshot(), modTemplates: [] },
+      openRuntime: openTestRuntime,
+      agentCommandSurfaceVersion: 2,
+      now: () => new Date(Date.UTC(2026, 6, 20, 1, sequence += 1)).toISOString(),
+      createAgentClientTxnId: () => `txn-${sequence += 1}`,
+      createProfileAgentEventId: () => `event-${sequence += 1}`,
+    })
+    const run = async (store: ReturnType<typeof open>, names: readonly string[]) => {
+      const snapshot = await store.snapshot()
+      if (!snapshot.ok) throw new Error(snapshot.code)
+      const applied = await store.applyAgentCommandBatch({
+        version: 1,
+        schemaVersion: 1,
+        expectedRevision: snapshot.value.revision,
+        idempotencyKey: names.join(),
+        dryRun: false,
+        commands: names.map((id) => {
+          const [action, templateId] = id.split(' ') as [string, string]
+          const mod = switchMod(id, [`${templateId}-item`])
+          if (action === 'create') {
+            return { version: 1, id, name: 'mod-template.create', payload: { templateId, mod } }
+          }
+          return action === 'update'
+            ? { version: 1, id, name: 'mod-template.update', payload: { templateId, expectedTemplateVersion: 1, mod } }
+            : { version: 1, id, name: 'mod-template.delete', payload: { templateId, expectedTemplateVersion: 1 } }
+        }),
+      }, 'cli')
+      expect(applied).toMatchObject({ ok: true })
+    }
+    const store = open()
+    await run(store, ['create a', 'create b', 'create c'])
+
+    await run(store, commands)
+
+    store.close()
+    const reopened = open()
+    await run(reopened, ['create e'])
+    const saved = await reopened.snapshot()
+    expect(saved.ok && saved.value.modTemplates.map(({ recordId }) => recordId)).toEqual([...left, 'e'])
+    const trail = await reopened.changes({ limit: 50 })
+    if (!trail.ok) throw new Error(trail.code)
+    const moved = trail.value.items.filter(({ revision, changeKind }) => revision === 9 && changeKind === 'update')
+    expect(Object.fromEntries(moved.map(({ recordId, command }) => [recordId, command.id]))).toEqual(movedBy)
+    reopened.close()
+  })
+
   it.each(PROFILE_AGENT_EVENT_CORRUPTIONS)(
     'rejects a Profile Agent event that was %s outside its append-only birth',
     async (_corruption, corrupt) => {
