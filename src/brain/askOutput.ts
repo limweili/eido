@@ -12,6 +12,7 @@ import {
 } from './askMode'
 import { followUpDiscussionSection } from './followUpThread'
 import { modelLabel } from './models'
+import { singleLineName } from './modScope'
 import { catalogDisplayName, getOpenRouterCatalogSnapshot } from './openRouterCatalog'
 
 export function modelShortName(slug: string): string {
@@ -141,7 +142,7 @@ function isLegacySimulatedReply(message: InlineDebateMessage): boolean {
 
 export function legacySimulatedReplyReplacement(publicLabel: string | undefined): string {
   return publicLabel
-    ? `Speaking from ${publicLabel}: raised a constraint from their brief to resolve before locking the final decision.`
+    ? `Speaking from ${singleLineName(publicLabel)}: raised a constraint from their brief to resolve before locking the final decision.`
     : 'Raised a constraint from their brief to resolve before locking the final decision.'
 }
 
@@ -181,8 +182,9 @@ export function publicChatHistory(
 function debateTurnText(message: InlineDebateMessage): string {
   if (message.role === 'user') return `You: ${message.text}`
   const model = message.model ? modelShortName(message.model) : ''
-  const label = message.noteTitle
-    ? model ? `${message.noteTitle} (${model})` : message.noteTitle
+  const name = singleLineName(message.noteTitle ?? '')
+  const label = name
+    ? model ? `${name} (${model})` : name
     : model || 'AI'
   return `${label}: ${message.text}`
 }

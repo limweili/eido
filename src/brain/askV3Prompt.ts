@@ -32,7 +32,7 @@ import { isV2ModCard } from '../mods/card'
 import { readModContext, type ModContext } from '../mods/prompt'
 import { leftOutLine, withLeftOut } from './leftOut'
 import { renderModsBlock } from './modBlock'
-import { modScope } from './modScope'
+import { modScope, singleLineName } from './modScope'
 
 export {
   chatTranscript,
@@ -268,7 +268,7 @@ export function debateSpeakerBrief({ participant, participants, board, addressed
   const seatLabel = debateSpeakerPublicLabel(participant, seat.note, index)
   return seat.note && seatLabel
     ? formatNotesSection(
-        addressed ? 'Speak from this perspective' : `Speak as ${seatLabel}`,
+        addressed ? 'Speak from this perspective' : `Speak as ${singleLineName(seatLabel)}`,
         [seat.note, ...seat.privateNotes],
         (note) => (note.id === seat.note?.id ? seatLabel : cardLabel(note)),
         (note) => privateBriefText(board, note, participants, participant),
