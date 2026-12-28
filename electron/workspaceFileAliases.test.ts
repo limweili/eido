@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -29,9 +29,9 @@ afterEach(async () => {
 
 function shortName(file: string): string | undefined {
   if (process.platform !== 'win32') return undefined
-  const name = execFileSync('cmd.exe', ['/d', '/c', `for %I in ("${file}") do @echo %~snxI`], {
+  const name = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${file}") do @echo %~snxI`], {
     encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true,
-  }).trim()
+  }).stdout.trim()
   return name.includes('~') ? name : undefined
 }
 
