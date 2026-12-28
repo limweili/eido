@@ -90,12 +90,24 @@ describe('creating a Board in a SQLite Profile', () => {
   it('reads a Card that another connection changed before the authorization', async () => {
     const profile = openProfile(profileRoot())
     await profile.mustSave('Warm')
+    await laterThanTheLastWrite()
     profile.elsewhere(CHANGE_OTHER_CARD)
     profile.resetWork()
     const authorization = await profile.mustAuthorize('idea-new')
     expect(profile.work).toEqual({ documentReads: 1, historyAudits: 1 })
     expect((await profile.createBoard(authorization)).ok).toBe(true)
     expect(profile.work).toEqual({ documentReads: 2, historyAudits: 2 })
+    expect(await profile.otherCardText()).toBe('Changed elsewhere')
+  })
+
+  it('reads a Card that another connection changed when the file times do not show it', async () => {
+    replaceFileTimes((stats) => Object.assign(stats, { mtimeNs: 0n, ctimeNs: 0n }))
+    const profile = openProfile(profileRoot())
+    await profile.mustSave('Warm')
+    profile.elsewhere(CHANGE_OTHER_CARD)
+    profile.resetWork()
+    await profile.mustCreate('idea-new')
+    expect(profile.work).toEqual({ documentReads: 1, historyAudits: 1 })
     expect(await profile.otherCardText()).toBe('Changed elsewhere')
   })
 
