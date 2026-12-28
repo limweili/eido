@@ -1414,10 +1414,13 @@ function syntheticCoordinator(
     dirty: 'clean',
     compatibility: seed.compatibility,
   }
+  const snapshot = overrides.snapshot ?? vi.fn(async () => ({ ok: true as const, value: seed }))
   return {
     owner: Object.freeze({ ownerId: 'synthetic-owner', generation: 1, route: 'active-owner' }),
     status: vi.fn(async () => ({ ok: true, value: status })),
-    snapshot: vi.fn(async () => ({ ok: true, value: seed })),
+    snapshot,
+    profileHeaderAndSettings: vi.fn(snapshot)
+      .mockImplementationOnce(async () => ({ ok: true, value: seed })),
     recoveryHighWaterRevision: vi.fn(() => seed.revision),
     recover: vi.fn(async () => profileServiceFailure('not-found', {
       currentRevision: seed.revision,

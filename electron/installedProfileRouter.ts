@@ -86,6 +86,7 @@ export type InstalledProfileRouter = Readonly<{
     rendererCheckpoint?: InstalledProfileRendererCheckpoint,
     capability?: InstalledProfileShutdownCapability,
   ): Promise<InstalledProfileShutdownReceipt>
+  recoveryRequired(): boolean
 }>
 
 export type InstalledProfileAgentIdentity = Readonly<{
@@ -167,13 +168,9 @@ export async function createInstalledProfileRouter(
 
   const ready = await options.client.ready()
   if (ready.state === 'recovery-required') {
-    recoveryRequired = true
-    recoveryCurrentRevision = ready.currentRevision
+    requireRecovery(ready.currentRevision)
   } else {
-    const hydrated = await hydrateAndReset(ready.revision)
-    if (!hydrated.ok) {
-      throw new Error(`Installed Profile hydration failed: ${hydrated.message}`)
-    }
+    requireRendererRehydration(Object.freeze({ kind: 'conflict', revision: ready.revision }))
   }
 
   function createScheduler(
@@ -250,15 +247,11 @@ export async function createInstalledProfileRouter(
     return hydrated
   }
 
-  async function hydrateAndReset(
-    expectedRevision?: number,
-  ): Promise<ProfileServiceResult<ProfileSnapshot>> {
-    const hydrated = await hydrate(expectedRevision)
-    if (!hydrated.ok) return hydrated
-    scheduler = createScheduler(hydrated.value.revision)
-    recoveryRequired = false
-    recoveryCurrentRevision = undefined
-    return hydrated
+  function requireRecovery(revision: number): void {
+    scheduler = undefined
+    rendererRehydrationGuard = undefined
+    recoveryRequired = true
+    recoveryCurrentRevision = revision
   }
 
   async function choosePickerPath(
@@ -591,7 +584,10 @@ export async function createInstalledProfileRouter(
             expectedRevision = flushed.value.revision
           }
           const hydrated = await hydrate(expectedRevision)
-          if (!hydrated.ok) return bridgeFailure(request, hydrated)
+          if (!hydrated.ok) {
+            if (hydrated.code === 'corrupt-or-recovery-required') requireRecovery(expectedRevision)
+            return bridgeFailure(request, hydrated)
+          }
           const guard = rendererRehydrationGuard
           if (guard?.kind === 'lifecycle'
             && guard.revision === guard.receipt.revision
@@ -1464,6 +1460,7 @@ export async function createInstalledProfileRouter(
       })()
       return shutdownPromise
     },
+    recoveryRequired: () => recoveryRequired,
   })
   return router
 

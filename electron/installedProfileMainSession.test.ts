@@ -73,6 +73,33 @@ describe('installed Profile main session', () => {
     expect(restored.host.shutdown).toHaveBeenCalledWith({ nativeGeneration: 3, revision: 7 })
   })
 
+  it.each([
+    ['at launch', false],
+    ['after a window reload', true],
+  ])('closes cleanly from the repair screen when damage is found %s', async (_when, reloaded) => {
+    const fixture = sessionFixture('ready')
+    if (reloaded) await acknowledgeHydration(fixture)
+    await failHydration(fixture, true)
+    await fixture.session.shutdown()
+    expect(fixture.requestCheckpoint).not.toHaveBeenCalled()
+    expect(fixture.host.shutdown).toHaveBeenCalledWith(undefined)
+    expect(fixture.host.terminate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the normal quit when a failed hydration did not start the repair', async () => {
+    const launched = sessionFixture('ready')
+    await failHydration(launched, false)
+    await expect(launched.session.shutdown()).rejects.toThrow('never adopted')
+    expect(launched.host.shutdown).not.toHaveBeenCalled()
+    expect(launched.host.terminate).toHaveBeenCalledOnce()
+
+    const reloaded = sessionFixture('ready')
+    await acknowledgeHydration(reloaded)
+    await failHydration(reloaded, false)
+    await reloaded.session.shutdown()
+    expect(reloaded.requestCheckpoint).toHaveBeenCalledOnce()
+  })
+
   it('terminates an unadopted restored authority instead of requesting a false checkpoint', async () => {
     const fixture = sessionFixture('recovery-required')
     const request = Object.freeze({
@@ -172,6 +199,8 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
           state,
           currentRevision: 6,
         },
+    recoveryRequired: vi.fn(() => state === 'recovery-required'
+      && !route.mock.calls.some(([{ operation }]) => operation === 'restore-recovery')),
     route,
     openAgentService: vi.fn(() => { throw new Error('Agent service is unused') }),
     pauseAgentAdmission: vi.fn(async () => () => undefined),
@@ -210,6 +239,27 @@ function sessionFixture(state: 'ready' | 'recovery-required') {
       onRendererAuthorityAdopted,
     }),
   }
+}
+
+async function failHydration(
+  fixture: ReturnType<typeof sessionFixture>,
+  repairing: boolean,
+): Promise<void> {
+  fixture.host.recoveryRequired.mockReturnValue(repairing)
+  const request = Object.freeze({
+    version: PROFILE_BRIDGE_VERSION,
+    requestId: 'hydrate-1',
+    operation: 'hydrate',
+    payload: Object.freeze({}),
+  }) as ProfileBridgeRequest<'hydrate'>
+  fixture.host.route.mockResolvedValueOnce({
+    version: PROFILE_BRIDGE_VERSION,
+    requestId: request.requestId,
+    operation: request.operation,
+    ok: false,
+    error: { code: 'corrupt-or-recovery-required', message: 'synthetic failure', retryable: false },
+  })
+  await fixture.session.route(eventFor(fixture.target), [request])
 }
 
 async function acknowledgeHydration(

@@ -14,7 +14,7 @@ import {
   type RendererProfileProjection,
 } from './profileBridgeContract'
 import {
-  createInstalledProfileRouter,
+  createInstalledProfileRouter as launchInstalledProfileRouter,
   MACOS_UPDATE_PROFILE_SHUTDOWN_CAPABILITY,
   type InstalledProfileRouter,
 } from './installedProfileRouter'
@@ -2354,6 +2354,140 @@ describe('installed Profile router', () => {
     await expect(shutdown).resolves.toEqual({ state: 'recovery-only', revision: 4 })
   })
 
+  it.each([
+    ['nothing was asked', []],
+    ['a first hydration that failed', ['internal']],
+    ['two first hydrations that failed', ['busy', 'internal']],
+  ] as const)('refuses every save until a hydration is acknowledged, after %s', async (_after, failures) => {
+    const calls: string[] = []
+    const pending = [...failures]
+    const { router } = await launchedRouter(async (operation, payload) => {
+      calls.push(operation)
+      switch (operation) {
+        case 'confirm-revision':
+          return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+        case 'hydrate': {
+          const failure = pending.shift()
+          return failure ? profileServiceFailure(failure) : ok(profileSnapshot(3))
+        }
+        case 'commit-gui-projection':
+          return ok({ generation: payload.generation, revision: 4 })
+        default:
+          throw new Error(`Unexpected operation ${operation}`)
+      }
+    }, 3)
+    const save = () => router.route(bridgeRequest('commit-gui-projection', {
+      projection: projectionAt('idea-main'),
+    }))
+    expect(calls).toEqual([])
+
+    for (const code of failures) {
+      await expect(router.route(bridgeRequest('hydrate', {}))).resolves
+        .toMatchObject({ ok: false, error: { code } })
+    }
+    await expect(save()).resolves
+      .toMatchObject({ ok: false, error: { code: 'conflict', currentRevision: 3 } })
+    expect(calls).toEqual(failures.map(() => 'hydrate'))
+
+    await hydrateAndAcknowledge(router, 'at-last')
+    await expect(save()).resolves.toMatchObject({ ok: true, value: { revision: 4 } })
+  })
+
+  it('refuses a first hydration that shows another revision than the ready message', async () => {
+    const { router } = await launchedRouter(async (operation) => {
+      if (operation === 'hydrate') return ok(profileSnapshot(4))
+      throw new Error(`Unexpected operation ${operation}`)
+    }, 3)
+    for (const operation of ['hydrate', 'flush'] as const) {
+      await expect(router.route(bridgeRequest(operation, {}))).resolves
+        .toMatchObject({ ok: false, error: { code: 'internal' } })
+    }
+  })
+
+  it.each([
+    ['the first hydration', false],
+    ['a hydration after a window reload', true],
+  ])('opens the repair path when %s finds damage', async (_when, reloaded) => {
+    const calls: string[] = []
+    let state: 'readable' | 'damaged' | 'fresh' = reloaded ? 'readable' : 'damaged'
+    const { router, exit } = await launchedRouter(async (operation, payload) => {
+      calls.push(operation)
+      switch (operation) {
+        case 'confirm-revision':
+          return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+        case 'hydrate':
+          if (state === 'damaged') return profileServiceFailure('corrupt-or-recovery-required')
+          return ok(state === 'fresh' ? profileSnapshot(0, 'profile-fresh') : profileSnapshot(3))
+        case 'inspect-recovery':
+          return ok({
+            mode: 'inspect',
+            currentRevision: 3,
+            candidates: [],
+            rejectedCandidateIds: [],
+            quarantinedCurrentState: false,
+          })
+        case 'start-fresh':
+          state = 'fresh'
+          return ok({
+            mode: 'start-fresh',
+            operationId: 'start-fresh-1',
+            previousRevision: 3,
+            profileId: 'profile-fresh',
+            revision: 0,
+            quarantinedCurrentState: true,
+          })
+        case 'close':
+          exit(0)
+          return ok({ closed: true })
+        default:
+          throw new Error(`Unexpected operation ${operation}`)
+      }
+    }, 3)
+    if (reloaded) await hydrateAndAcknowledge(router, 'before-reload')
+    state = 'damaged'
+    calls.length = 0
+
+    for (const operation of ['hydrate', 'hydrate', 'flush'] as const) {
+      await expect(router.route(bridgeRequest(operation, {}))).resolves
+        .toMatchObject({ ok: false, error: { code: 'corrupt-or-recovery-required' } })
+    }
+    const agent = router.openAgentService({ client: 'codex', sessionId: 'damaged' })
+    if (!agent.ok) throw new Error('Expected an Agent session')
+    await expect(agent.value.status()).resolves
+      .toMatchObject({ ok: false, code: 'corrupt-or-recovery-required', currentRevision: 3 })
+    await expect(router.route(bridgeRequest('inspect-recovery', {}))).resolves
+      .toMatchObject({ ok: true, value: { currentRevision: 3 } })
+    await expect(router.route(bridgeRequest('start-fresh', {}))).resolves
+      .toMatchObject({ ok: true, value: { profileId: 'profile-fresh' } })
+    await hydrateAndAcknowledge(router, 'after-damage')
+    expect(calls).toEqual([
+      ...(reloaded ? ['confirm-revision'] : []), 'hydrate', 'inspect-recovery', 'start-fresh', 'hydrate',
+    ])
+    await expect(router.shutdown({ nativeGeneration: 0, revision: 0 })).resolves
+      .toEqual({ state: 'flushed', generation: 0, revision: 0 })
+  })
+
+  it.each([
+    ['the first hydration', false],
+    ['a hydration after a window reload', true],
+  ])('closes cleanly without a renderer checkpoint after %s finds damage', async (_when, reloaded) => {
+    let damaged = false
+    const { router, exit } = await launchedRouter(async (operation, payload) => {
+      if (operation === 'hydrate') {
+        return damaged ? profileServiceFailure('corrupt-or-recovery-required') : ok(profileSnapshot(3))
+      }
+      if (operation === 'close') {
+        exit(0)
+        return ok({ closed: true })
+      }
+      return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
+    }, 3)
+    if (reloaded) await hydrateAndAcknowledge(router, 'before-reload')
+    damaged = true
+    await router.route(bridgeRequest('hydrate', {}))
+    await expect(router.shutdown()).resolves.toEqual({ state: 'recovery-only', revision: 3 })
+  })
+
   it('makes an unexpected route exception terminal before returning internal', async () => {
     const calls: string[] = []
     const controlled = controllableFakeClient(async (operation, payload) => {
@@ -2769,6 +2903,21 @@ describe('installed Profile router', () => {
   })
 })
 
+async function createInstalledProfileRouter(
+  options: Parameters<typeof launchInstalledProfileRouter>[0],
+): Promise<InstalledProfileRouter> {
+  let opening = true
+  const router = await launchInstalledProfileRouter({
+    ...options,
+    createHydrationEpoch: () => opening ? 'window-opening' : options.createHydrationEpoch(),
+  })
+  if ((await options.client.ready()).state === 'ready') {
+    await hydrateAndAcknowledge(router, 'window-opening')
+  }
+  opening = false
+  return router
+}
+
 async function hydrateAndAcknowledge(
   router: InstalledProfileRouter,
   requestSuffix: string,
@@ -2790,6 +2939,22 @@ async function hydrateAndAcknowledge(
     ok: true,
     value: { acknowledged: true, ...acknowledgement },
   })
+}
+
+async function launchedRouter(handler: UtilityHandler, revision: number) {
+  const controlled = controllableFakeClient(handler, readyAt(revision))
+  const router = await launchInstalledProfileRouter({
+    client: controlled.client,
+    trustedActorId: 'desktop-owner',
+    createHydrationEpoch: createSequentialHydrationEpoch(),
+    utilityExitTimeoutMs: 5,
+    createIdentity: () => ({
+      clientTxnId: 'client-1',
+      idempotencyKey: 'idempotency-1',
+      committedAt: '2026-07-18T00:00:00.000Z',
+    }),
+  })
+  return { router, exit: controlled.exit }
 }
 
 function createSequentialHydrationEpoch(): () => string {

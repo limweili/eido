@@ -44,6 +44,10 @@ export function createInstalledProfileMainSession({
       const request = assertTrustedProfileBridgeRequest(event, target, args)
       const response = await host.route(request)
       if (restoredProfile(request, response)) recoveryOnly = false
+      if (host.recoveryRequired()) {
+        recoveryOnly = true
+        checkpointRequired = false
+      }
       if (acknowledgedHydration(request, response)) {
         recoveryOnly = false
         checkpointRequired = true

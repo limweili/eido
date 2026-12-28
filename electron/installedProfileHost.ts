@@ -36,6 +36,7 @@ import type { InstalledProfileAgentMutationBarrier } from './profileRendererAgen
 
 export type InstalledProfileHost = Readonly<{
   startup: InstalledProfileHostStartup
+  recoveryRequired(): boolean
   route(request: ProfileBridgeRequest): Promise<ProfileBridgeResponse>
   openAgentService(
     identity: InstalledProfileAgentIdentity,
@@ -136,6 +137,7 @@ export async function createInstalledProfileHost(
   let terminatePromise: Promise<void> | undefined
   return Object.freeze({
     startup,
+    recoveryRequired: () => router.recoveryRequired(),
     route: (request) => router.route(request),
     openAgentService: (identity) => router.openAgentService(identity),
     pauseAgentAdmission: () => router.pauseAgentAdmission(),

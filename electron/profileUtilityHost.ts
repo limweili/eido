@@ -210,7 +210,9 @@ export function createProfileUtilityHost(
         ? captured.portableTempRoot
         : undefined
 
-      const status = await coordinator.status()
+      const status = captured.route === 'active-owner'
+        ? await coordinator.profileHeaderAndSettings()
+        : await coordinator.status()
       if (status.ok) return createProfileUtilityReady(
         captured.route,
         'ready',
