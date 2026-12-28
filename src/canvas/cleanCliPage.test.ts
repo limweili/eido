@@ -40,6 +40,13 @@ describe('cleaning a page away from the app window', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each([null, undefined, 'text', {}, { html: 1 }])('refuses the answer %j', async answer => {
+    const result = new Promise(resolve => cleanCliPage(page('<h1>Report</h1>'), resolve))
+    openFrame().port.postMessage(answer)
+    expect(await result).toBeNull()
+    expect(frame()).toBeNull()
+  })
+
   it('gives up when the frame never opens', () => {
     const done = vi.fn()
     cleanCliPage(page('<p>Report</p>'), done)

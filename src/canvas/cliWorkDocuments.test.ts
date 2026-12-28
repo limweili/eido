@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MAX_RENDERED_PAGE } from '../../electron/workspaceBridgeContract'
 import { cleanedCliPage, cliPreviewHtml, cliPreviewNeedsBrowser, cliPreviewState, cliWorkFileName, cliWorkAnswerName, cliWorkArtifacts, cliWorkDownloadName, isCliPreviewImage } from './cliWorkDocuments'
 
@@ -97,6 +97,12 @@ describe('local work previews', () => {
     const html = cleanedCliPage({ kind: 'html', name: 'a.html', content: '', rendered })?.html
     expect(html?.length).toBeGreaterThan(MAX_RENDERED_PAGE)
   }, 30_000)
+
+  it('refuses a page that breaks the cleaning', () => {
+    const parse = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => { throw new Error('broken') })
+    expect(cleanedCliPage({ kind: 'html', name: 'a.html', content: '<p>Report</p>' })).toBeNull()
+    parse.mockRestore()
+  })
 
   it('refuses a small page that grows too large when cleaned', () => {
     const content = '<p>' + Array.from({ length: 20 }, (_, i) => `<b title="${i}${'a'.repeat(4_000)}">`).join('') + '<p>x'.repeat(400)

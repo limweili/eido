@@ -148,6 +148,10 @@ export type CleanedCliPage = Readonly<{ html: string; needsBrowser: boolean }>
 const MAX_CLEANED_PAGE = MAX_RENDERED_PAGE + 2 * 1024 * 1024
 
 export function cleanedCliPage(page: CliWorkDocument): CleanedCliPage | null {
-  const html = cliPreviewHtml(page.rendered ?? page.content)
-  return html.length > MAX_CLEANED_PAGE ? null : { html, needsBrowser: cliPreviewNeedsBrowser(page) }
+  try {
+    const html = cliPreviewHtml(page.rendered ?? page.content)
+    return html.length > MAX_CLEANED_PAGE ? null : { html, needsBrowser: cliPreviewNeedsBrowser(page) }
+  } catch {
+    return null
+  }
 }

@@ -18,7 +18,7 @@ export function cleanCliPage(page: CliWorkDocument, done: (result: CleanedCliPag
     done(result)
   }
   let timer = window.setTimeout(finish, CLI_PAGE_DEADLINE_MS, null)
-  reply.onmessage = ({ data }) => finish(data)
+  reply.onmessage = ({ data }) => finish(typeof data?.html === 'string' ? { html: data.html, needsBrowser: data.needsBrowser === true } : null)
   frame.className = 'cli-page-cleaner'
   frame.tabIndex = -1
   frame.setAttribute('aria-hidden', 'true')
