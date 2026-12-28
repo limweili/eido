@@ -156,6 +156,34 @@ describe('files a drawn page refers to', () => {
     expect(read.mock.calls.map(([file]) => path.basename(file))).toEqual(['0.css', '1.css', '2.css', '3.css', '4.css', '5.css'])
   })
 
+  it('reads no more than 2,000 files for one page', async () => {
+    const { page, read } = assets({ 'last.png': ['image/png', 'A'] })
+    await Promise.all(Array.from({ length: 2_000 }, (_, index) => page.serve(url(index + '.png'))))
+    await expect(page.serve(url('last.png'))).resolves.toBeNull()
+    expect(read).toHaveBeenCalledTimes(2_000)
+  })
+
+  it('refuses a file that comes back larger than it was asked to be', async () => {
+    const { page } = assets({ 'large.png': ['image/png', 'A'.repeat(8 * 1024 * 1024 + 1)] })
+    await expect(page.serve(url('large.png'))).resolves.toBeNull()
+  })
+
+  it('places only stylesheets as styles, and counts them against the page', async () => {
+    const { answer } = assets({ 'a.js': ['text/javascript', 'a{}'], 'a.css': ['text/css', 'a{color:red}'] }, 20)
+    const { css } = await answer({ css: ['a.js', 'a.css', 'a.css'].map(name => ({ url: url(name) })) })
+    expect(css).toEqual([null, 'a{color:red}', null])
+  })
+
+  it('leaves out stylesheets that would take long to read through', async () => {
+    const megabyte = 1024 * 1024
+    const { answer } = assets({
+      'large.css': ['text/css', ' '.repeat(2 * megabyte + 1)], 'fits.css': ['text/css', ' '.repeat(2 * megabyte)],
+    }, 50 * megabyte)
+    const fits = { url: url('fits.css') }
+    const { css } = await answer({ css: [{ url: url('large.css') }, { text: ' '.repeat(2 * megabyte + 1) }, fits, fits, { text: 'a{}' }] })
+    expect(css.map(text => text?.length ?? null)).toEqual([null, null, 2 * megabyte, 2 * megabyte, null])
+  })
+
   it('stops work and reading once the page is closed', async () => {
     const { page, answer, read } = assets({ 'a.png': ['image/png', 'A'] })
     page.close()

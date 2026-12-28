@@ -160,10 +160,14 @@ export function createWorkspaceService(options: Readonly<{
     const { renderPage } = options
     const page = resolveWorkspacePreviewPath(root, file)
     if (preview?.kind !== 'html' || !page || !renderPage || !needsDrawing(preview.content)) return preview
+    yield* load
+    const allowed = boards.get(ideaId)
+    const current = () => !closed && boards.get(ideaId) === allowed
     const roots = [root, ...(yield* boardRoots(ideaId)).map((entry) => entry.root)]
-    const read = (asset: string, limit: number) => runRejectingUntagged(Effect.orElseSucceed(readAsset(roots, asset, limit), () => null))
+    const read = async (asset: string, limit: number) => current()
+      ? runRejectingUntagged(Effect.orElseSucceed(readAsset(roots, asset, limit), () => null)) : null
     const rendered = yield* Effect.orElseSucceed(host(() => renderPage(preview.content, { path: page.absolute, read })), () => undefined)
-    return rendered ? { ...preview, rendered } : preview
+    return rendered && current() ? { ...preview, rendered } : preview
   })
 
   const existingBoardFiles = Effect.fnUntraced(function* (ideaId: string) {

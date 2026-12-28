@@ -103,6 +103,27 @@ describe('resizing the side panel', () => {
     expect(handle()).toHaveAttribute('aria-valuenow', '588')
   })
 
+  it('saves the width when a drag ends, and ignores a saved width it cannot use', async () => {
+    localStorage.clear()
+    vi.stubGlobal('innerWidth', 1400)
+    HTMLElement.prototype.setPointerCapture ??= () => {}
+    await openPreview('plan.md', { kind: 'markdown', name: 'plan.md', content: '# Plan' })
+    const handle = () => screen.getByRole('separator', { name: 'Resize side panel' })
+    fireEvent.pointerDown(handle(), { button: 0, pointerId: 1, clientX: 800 })
+    fireEvent.pointerMove(handle(), { pointerId: 1, clientX: 700 })
+    expect(localStorage.getItem('eido-side-preview-width')).toBeNull()
+    fireEvent.pointerUp(handle(), { pointerId: 1 })
+    expect(localStorage.getItem('eido-side-preview-width')).toBe('688')
+    for (const saved of ['12', 'wide', 'Infinity']) {
+      leave()
+      document.documentElement.removeAttribute('style')
+      localStorage.setItem('eido-side-preview-width', saved)
+      await openPreview('next.md', { kind: 'markdown', name: 'next.md', content: '# Next' })
+      expect(chosen(), saved).toBe('')
+    }
+    localStorage.clear()
+  })
+
   it('has no resize edge as a full sheet', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
     await openPreview('plan.md', { kind: 'markdown', name: 'plan.md', content: '# Plan' })

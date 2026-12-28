@@ -5,6 +5,8 @@ import {
 import { MAX_RENDERED_PAGE } from './workspaceBridgeContract'
 
 const DEADLINE_MS = 6_000
+export const MAX_PAGE_MARKUP = 4 * 1024 * 1024
+const NO_NAME_LOOKUPS = '--blink-settings=dnsPrefetchingEnabled=false'
 const POLICY = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' report:; style-src 'unsafe-inline' report:; img-src data: blob: report:; font-src data:; base-uri 'none'; form-action 'none'"
 
 const READ_PAGE = `new Promise(done => {
@@ -78,6 +80,12 @@ const fillPage = (answers: ReportPageAnswers) => `(({ data, images, css, scripts
   const html = document.documentElement.outerHTML
   return html.length <= ${MAX_RENDERED_PAGE} ? html : undefined
 })(${JSON.stringify(answers)})`
+
+function markupLength(html: string): number {
+  let length = html.length
+  for (const { 0: data } of html.matchAll(/;base64,[a-z\d+/=]*/gi)) length -= data.length
+  return length
+}
 
 type RenderSession = Readonly<{
   enableNetworkEmulation(options: { offline: boolean }): void
@@ -162,7 +170,7 @@ export function createReportPageRenderer({
         webPreferences: {
           sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false,
           disableDialogs: true, spellcheck: false, offscreen: true, backgroundThrottling: false,
-          partition: 'report-page',
+          partition: 'report-page', additionalArguments: [NO_NAME_LOOKUPS],
         },
       })
       const { webContents } = window
@@ -184,7 +192,7 @@ export function createReportPageRenderer({
         })(),
         ended,
       ])
-      return typeof drawn === 'string' && drawn.length <= MAX_RENDERED_PAGE ? drawn : undefined
+      return typeof drawn === 'string' && drawn.length <= MAX_RENDERED_PAGE && markupLength(drawn) <= MAX_PAGE_MARKUP ? drawn : undefined
     } catch { return undefined }
     finally {
       clearTimeout(timer)

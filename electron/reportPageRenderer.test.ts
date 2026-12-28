@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createReportPageRenderer } from './reportPageRenderer'
+import { MAX_PAGE_MARKUP, createReportPageRenderer } from './reportPageRenderer'
 import { MAX_RENDERED_PAGE } from './workspaceBridgeContract'
 
 vi.mock('electron', () => ({ BrowserWindow: class {} }))
@@ -66,6 +66,7 @@ describe('drawing a saved report', () => {
     })
     expect(seen.options).not.toHaveProperty('webPreferences.preload')
     expect(seen.options).toHaveProperty('webPreferences.partition', 'report-page')
+    expect(seen.options).toHaveProperty('webPreferences.additionalArguments', ['--blink-settings=dnsPrefetchingEnabled=false'])
     expect(session.enableNetworkEmulation).toHaveBeenCalledWith({ offline: true })
     expect(fake.calls).toEqual(['proxy', 'load'])
     expect(session.setProxy).toHaveBeenCalledWith({ mode: 'fixed_servers', proxyRules: '127.0.0.1:1', proxyBypassRules: '<-loopback>' })
@@ -135,6 +136,41 @@ describe('drawing a saved report', () => {
     expect(scripts[1][1][0].code).toContain(JSON.stringify({
       data: ['data:image/svg+xml;base64,' + Buffer.from('<svg/>').toString('base64')], images: [0, -1], css: [], scripts: [false],
     }))
+  })
+
+  it('stops reading for a page once it is drawn', async () => {
+    const file = path.resolve('site', 'index.html')
+    const images = Array.from({ length: 40 }, (_, index) => 'report://page-1' + pathToFileURL(path.resolve('site', index + '.png')).pathname)
+    const read = vi.fn(() => new Promise<null>(resolve => setTimeout(resolve, 60, null)))
+    const fake = fakeWindow(async () => ({ size: 0, images, css: [], scripts: [] }))
+    await expect(createReportPageRenderer({ createWindow: fake.createWindow, deadlineMs: 30 })(page, { path: file, read })).resolves.toBeUndefined()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(read).toHaveBeenCalledTimes(8)
+  })
+
+  it('counts what a page is made of apart from the pictures in it', async () => {
+    const picture = '<img src="data:image/png;base64,' + 'A'.repeat(MAX_PAGE_MARKUP) + '">'
+    const draw = (html: string) => createReportPageRenderer({ createWindow: fakeWindow(async () => html).createWindow })(page)
+    await expect(draw(picture)).resolves.toBe(picture)
+    await expect(draw('<b>'.repeat(MAX_PAGE_MARKUP / 3 + 1))).resolves.toBeUndefined()
+  })
+
+  it('hands out the text of a page only once while it is drawn', async () => {
+    const again: number[] = []
+    const fake = fakeWindow(async () => {
+      again.push((await fake.seen.serve!({ url: 'report://page-1/' })).status)
+      return '<p>drawn</p>'
+    })
+    await createReportPageRenderer({ createWindow: fake.createWindow })(page)
+    expect(again).toEqual([404])
+  })
+
+  it.each([
+    { size: 0, images: [1], css: [], scripts: [] }, { size: 0, images: [], css: [{}], scripts: [] }, { images: [], css: [], scripts: [] }, null,
+  ])('ignores a request for files that is not shaped like one: %j', async request => {
+    const fake = fakeWindow(async () => request)
+    await expect(createReportPageRenderer({ createWindow: fake.createWindow })(page)).resolves.toBeUndefined()
+    expect(fake.window.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(1)
   })
 
   it('gives up on a page that never finishes and still closes its window', async () => {

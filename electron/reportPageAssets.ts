@@ -6,6 +6,8 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_PARALLEL_READS = 8
 const MAX_SERVED_BYTES = 64 * 1024 * 1024
 const MAX_FILES = 2_000
+const MAX_SHEET_LENGTH = 2 * 1024 * 1024
+const MAX_STYLES_LENGTH = 4 * 1024 * 1024
 const MAX_IMPORT_DEPTH = 5
 const REFERENCES_PER_TURN = 500
 const LOCAL_ASSET = /^(?:report:\/\/page-\d+|file:\/\/)(?=\/)/i
@@ -171,6 +173,10 @@ export function closeSheet(sheet: string): string {
   return [...parts, text.slice(written), ending, open.reverse().join(''), finish].join('')
 }
 
+function withPlainLines(text: string): string {
+  return text.replace(/\r\n?|\f/g, '\n')
+}
+
 function withoutComments(text: string): string {
   return text.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')
 }
@@ -192,8 +198,7 @@ function statementStart(text: string, start: number): number {
 function placeImport(rules: string, condition: string): string | undefined {
   const [, layer, name, media] = /^(layer\b(?:\(([^()]*)\))?)?\s*([\s\S]*)$/i.exec(condition)!
   if (/^supports\b|[{};]/i.test(media)) return undefined
-  const closed = closeSheet(rules)
-  const shown = media ? `@media ${media}{${closed}}` : closed
+  const shown = media ? `@media ${media}{${rules}}` : rules
   return layer ? `@layer ${name ?? ''}{${shown}}` : shown
 }
 
@@ -212,6 +217,7 @@ export function createReportPageAssets(address: string, source: ReportPageSource
   let unread = MAX_READ_BYTES
   let unserved = MAX_SERVED_BYTES
   let room = 0
+  let stylesLeft = MAX_STYLES_LENGTH
   let references = 0
   let closed = false
 
@@ -266,6 +272,13 @@ export function createReportPageAssets(address: string, source: ReportPageSource
     if (closed) throw new Error('The page was closed')
   }
 
+  const claimSheet = async (length: number): Promise<boolean> => {
+    if (length > Math.min(MAX_SHEET_LENGTH, stylesLeft)) return false
+    stylesLeft -= length
+    await new Promise(resolve => setImmediate(resolve))
+    return true
+  }
+
   const encode = (mime: string, bytes: Buffer, fragment = ''): string | undefined => {
     const prefix = `data:${mime};base64,`
     return claim(prefix.length + Math.ceil(bytes.length / 3) * 4 + fragment.length)
@@ -286,11 +299,12 @@ export function createReportPageAssets(address: string, source: ReportPageSource
   const sheet = async (url: string, depth: number): Promise<string | undefined> => {
     const asset = await read(url)
     if (asset?.mime !== 'text/css' || !claim(asset.bytes.length)) return undefined
-    return inline(asset.bytes.toString('utf8').replace(/^\ufeff/, ''), url, depth)
+    if (!await claimSheet(asset.bytes.length)) return undefined
+    const text = withPlainLines(asset.bytes.toString('utf8').replace(/^\ufeff/, ''))
+    return inline(depth ? closeSheet(text) : text, url, depth)
   }
 
-  const inline = async (original: string, base: string, depth = 0): Promise<string> => {
-    const text = original.replace(/\r\n?|\f/g, '\n')
+  const inline = async (text: string, base: string, depth = 0): Promise<string> => {
     const parts: string[] = []
     let written = 0
     for (const { start, end, reference, condition } of cssReferences(text)) {
@@ -311,7 +325,8 @@ export function createReportPageAssets(address: string, source: ReportPageSource
     const css: (string | null)[] = []
     for (const { text, url } of wanted.css) {
       await takeTurn()
-      const filled = url === undefined ? await inline(text ?? '', address) : await sheet(url, 0)
+      const filled = url !== undefined ? await sheet(url, 0)
+        : text && await claimSheet(text.length) ? await inline(withPlainLines(text), address) : undefined
       css.push(filled?.replace(/<\/style/gi, '<\\/style') ?? null)
     }
     for (const url of [...wanted.images, ...wanted.scripts]) void read(url)

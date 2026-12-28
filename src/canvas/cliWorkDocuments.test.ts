@@ -61,6 +61,16 @@ describe('local work previews', () => {
     expect([...drawn.querySelectorAll('image')].map(image => image.hasAttribute('href'))).toEqual([true, false])
   })
 
+  it('drops shapes that copy each other or copy too much', () => {
+    const uses = (content: string) => [...new DOMParser().parseFromString(cliPreviewHtml(content), 'text/html').querySelectorAll('use')]
+      .map(use => use.attributes.length)
+    expect(uses('<svg><g id="a"><path/></g><g id="b"><use href="#a"/><use href="#a"/></g><use href="#b"/><use id="c" href="#a"/><use xlink:href="#c"/><use href="#%61"/><use href="#gone"/></svg>'))
+      .toEqual([1, 1, 0, 2, 0, 0, 0])
+    const kept = uses(`<svg><g id="a">${'<path/>'.repeat(999)}</g>${'<use href="#a"/>'.repeat(30)}</svg>`)
+    expect(kept.filter(Boolean)).toHaveLength(20)
+    expect(cliPreviewHtml('<svg><filter><feImage href="#a"/></filter></svg>')).not.toContain('href')
+  })
+
   it('says when a picture or script could not come along', () => {
     const page = { kind: 'html', name: 'a.html', content: '<img src="logo.png"><script src="app.js"></script>' } as const
     expect(cliPreviewNeedsBrowser(page)).toBe(true)
