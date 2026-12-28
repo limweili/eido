@@ -2,7 +2,7 @@ import type { ReasoningEffort } from '../src/graph/types'
 import type { AcknowledgeInput, WriteInput } from './aiHarnessSteering'
 import type { AiHarnessActivity } from './aiHarnessBridgeContract'
 import { activityDetail, commandDetail, harnessFileReference, pageDetail } from './aiHarnessActivity'
-import { type AskHarnessPermission, type HarnessPermissionQuestion } from './aiHarnessPermissions'
+import { markIfSeveralLines, markLines, onOneLine, type AskHarnessPermission, type HarnessPermissionQuestion } from './aiHarnessPermissions'
 import { BOARD_TOOLS_SERVER_NAME, type BoardTools } from './boardToolsServer'
 import path from 'node:path'
 
@@ -455,8 +455,7 @@ function describeFileChanges(changes: readonly unknown[]): string {
   const contents = changes.flatMap((candidate) => {
     const change = record(candidate)
     if (typeof change?.path !== 'string' || typeof change.diff !== 'string' || !change.diff.trim()) return []
-    const lines = change.diff.trimEnd().split(/\r\n?|\n/).map(line => line.trim() ? `  | ${line}` : '')
-    return [[`In ${onOneLine(change.path)}:`, ...lines].join('\n')]
+    return [`In ${onOneLine(change.path)}:\n${markLines(change.diff.trimEnd())}`]
   })
   return [
     [...(changes.length > 1 ? [`${changes.length} files:`] : []), ...changes.map(describeFileChange)].join('\n'),
@@ -464,14 +463,12 @@ function describeFileChanges(changes: readonly unknown[]): string {
   ].join('\n\n')
 }
 
-const onOneLine = (value: string) => value.replace(/[\r\n]/g, '\ufffd')
-
 function describeFileChange(candidate: unknown): string {
   const change = record(candidate)
   const kind = record(change?.kind)
   if (typeof change?.path !== 'string') return 'A file Codex did not name'
   if (kind?.type === 'delete') return `Delete ${onOneLine(change.path)}`
-  return typeof kind?.move_path === 'string' ? `Move ${onOneLine(change.path)} → ${onOneLine(kind.move_path)}`
+  return typeof kind?.move_path === 'string' ? `Move ${onOneLine(change.path)}\nto ${onOneLine(kind.move_path)}`
     : `${kind?.type === 'add' ? 'Create' : 'Change'} ${onOneLine(change.path)}`
 }
 
@@ -484,16 +481,16 @@ function approvalQuestion(
   const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined
   const reason = text(params.reason)
   const explained = (title: string, detail: string | undefined): HarnessPermissionQuestion => ({
-    title, detail: [detail, reason && `Reason given: ${reason}`].filter(Boolean).join('\n\n'),
+    title, detail: [detail, reason && (markIfSeveralLines(reason) === reason ? `Reason given: ${reason}` : `Reason given:\n${markLines(reason)}`)].filter(Boolean).join('\n\n'),
   })
   switch (method) {
     case 'item/commandExecution/requestApproval': {
       const network = record(params.networkApprovalContext)
       const folder = text(params.cwd)
-      const command = [text(params.command), folder && `Folder: ${folder}`].filter(Boolean).join('\n\n')
+      const command = [markIfSeveralLines(text(params.command) ?? ''), folder && `Folder: ${onOneLine(folder)}`].filter(Boolean).join('\n\n')
       if (network) {
         const host = text(network.host)
-        return host ? explained('Use the internet', [[host, text(network.protocol)].filter(Boolean).join(' · '), command].filter(Boolean).join('\n\n')) : undefined
+        return host ? explained('Use the internet', [onOneLine([host, text(network.protocol)].filter(Boolean).join(' · ')), command].filter(Boolean).join('\n\n')) : undefined
       }
       if (!text(params.command)) return undefined
       return explained(params.kind === 'writeStdin' ? 'Send input to a running command' : 'Run a command outside the sandbox', command)
@@ -503,7 +500,7 @@ function approvalQuestion(
         const files = identifier(params.itemId) ? changedFiles.get(params.itemId) : undefined
         const root = text(params.grantRoot)
         return files || root
-          ? explained('Edit files', [files, root && `Everything in this folder, for this reply: ${root}`].filter(Boolean).join('\n\n')) : undefined
+          ? explained('Edit files', [files, root && `Everything in this folder, for this reply: ${onOneLine(root)}`].filter(Boolean).join('\n\n')) : undefined
       }
     case 'item/permissions/requestApproval':
       return explained('Get more access for this reply', params.permissions ? JSON.stringify(params.permissions, null, 1) : undefined)
@@ -513,7 +510,7 @@ function approvalQuestion(
       const input = record(meta.tool_params)
       return {
         title: `Use ${text(params.serverName)?.slice(0, 80) ?? 'a tool'}`,
-        detail: [text(params.message), text(meta.tool_title), input && JSON.stringify(input, null, 1)].filter(Boolean).join('\n\n'),
+        detail: [...[text(params.message), text(meta.tool_title)].map(part => part && markIfSeveralLines(part)), input && JSON.stringify(input, null, 1)].filter(Boolean).join('\n\n'),
       }
     }
     default: return undefined

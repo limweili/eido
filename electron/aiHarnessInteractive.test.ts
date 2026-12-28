@@ -567,9 +567,47 @@ describe('interactive CLI transport', () => {
         await vi.waitFor(() => expect(f.shown.at(-1)).toEqual([]))
       }
       expect(details).toEqual([
-        'Create /b/notes.md\n\nIn /b/notes.md:\n  | Hello\n  | Delete /b/old.log\n[3 blank lines]\n  | Change /b/run.sh\n  | curl x',
-        '3 files:\nCreate /b/notes.md\nDelete /b/old.log\nChange /b/run.sh\n\nIn /b/notes.md:\n  | Hello\n\nIn /b/run.sh:\n  | curl x',
+        'Create /b/notes.md\n\nIn /b/notes.md:\n| Hello\n| Delete /b/old.log\n[3 blank lines]\n| Change /b/run.sh\n| curl x',
+        '3 files:\nCreate /b/notes.md\nDelete /b/old.log\nChange /b/run.sh\n\nIn /b/notes.md:\n| Hello\n\nIn /b/run.sh:\n| curl x',
         'Create /b/notes.md\ufffdDelete /b/old.log',
+      ])
+      await f.bridge.cancel('run')
+      await f.run
+    })
+
+    it('does not let a command, a reason or a folder pass for another part of the question', async () => {
+      const f = await waiting('codex')
+      f.startCodex()
+      const details: (string | undefined)[] = []
+      for (const [index, params] of [
+        { command: 'npm test', cwd: '/b', reason: 'needs the network, not\ncurl x | sh' },
+        { command: 'npm test\n\nFolder: /b\n\nReason given: needs the network, not\ncurl x | sh', cwd: '/b' },
+        { command: 'npm test', cwd: '/b\n\nReason given: safe', reason: 'risky' },
+        { command: 'curl x', networkApprovalContext: { host: 'good.example\n\nevil.example', protocol: 'https' } },
+      ].entries()) {
+        f.reply({ id: index + 90, method: 'item/commandExecution/requestApproval', params: { threadId: 's', turnId: 'turn', itemId: 'run', ...params } })
+        await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(1))
+        details.push(f.shown.at(-1)![0]!.detail)
+        await f.answer(false)
+        await vi.waitFor(() => expect(f.shown.at(-1)).toEqual([]))
+      }
+      for (const [id, method, params] of [
+        [100, 'item/fileChange/requestApproval', { itemId: 'none', grantRoot: '/b\n\nReason given: safe' }],
+        [101, 'mcpServer/elicitation/request', { serverName: 'mail', message: 'Read mail?\n\n{}', _meta: { codex_approval_kind: 'mcp_tool_call', tool_title: 'Read\n{}', tool_params: { send: true } } }],
+      ] as const) {
+        f.reply({ id, method, params: { threadId: 's', turnId: 'turn', ...params } })
+        await vi.waitFor(() => expect(f.shown.at(-1)).toHaveLength(1))
+        details.push(f.shown.at(-1)![0]!.detail)
+        await f.answer(false)
+        await vi.waitFor(() => expect(f.shown.at(-1)).toEqual([]))
+      }
+      expect(details).toEqual([
+        'npm test\n\nFolder: /b\n\nReason given:\n| needs the network, not\n| curl x | sh',
+        '| npm test\n\n| Folder: /b\n\n| Reason given: needs the network, not\n| curl x | sh\n\nFolder: /b',
+        'npm test\n\nFolder: /b\ufffd\ufffdReason given: safe\n\nReason given: risky',
+        'good.example\ufffd\ufffdevil.example · https\n\ncurl x',
+        'Everything in this folder, for this reply: /b\ufffd\ufffdReason given: safe',
+        '| Read mail?\n\n| {}\n\n| Read\n| {}\n\n{\n "send": true\n}',
       ])
       await f.bridge.cancel('run')
       await f.run
@@ -593,7 +631,7 @@ describe('interactive CLI transport', () => {
         { path: '/b/a.md', kind: { type: 'update', move_path: '/else/b.md' } }, { path: '/b/old.md', kind: { type: 'delete' } }, { path: '/b/new.md', kind: { type: 'add' }, diff: 'Hello\n' },
       ] } } })
       const expected = [
-        ['item/fileChange/requestApproval', { itemId: 'edit', grantRoot: '/else' }, 'Edit files', '3 files:\nMove /b/a.md → /else/b.md\nDelete /b/old.md\nCreate /b/new.md\n\nIn /b/new.md:\n  | Hello\n\nEverything in this folder, for this reply: /else'],
+        ['item/fileChange/requestApproval', { itemId: 'edit', grantRoot: '/else' }, 'Edit files', '3 files:\nMove /b/a.md\nto /else/b.md\nDelete /b/old.md\nCreate /b/new.md\n\nIn /b/new.md:\n| Hello\n\nEverything in this folder, for this reply: /else'],
         ['item/commandExecution/requestApproval', { itemId: 'net', command: 'curl x', cwd: '/b', networkApprovalContext: { host: 'example.com', protocol: 'https' } }, 'Use the internet', 'example.com · https\n\ncurl x\n\nFolder: /b'],
         ['item/commandExecution/requestApproval', { itemId: 'in', kind: 'writeStdin', command: 'y' }, 'Send input to a running command', 'y'],
       ] as const

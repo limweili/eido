@@ -61,7 +61,7 @@ describe('agent permission requests', () => {
     expect(shown.at(-1)![0]!.detail).toBe('echo ok [17000 spaces] ; one\n[49 blank lines]\ntwo\n[2 blank lines]\n    three\n\nfour')
   })
 
-  it.each(['\u2028', '\u0085', '\u061c', '\u00ad', '\u{e0041}', '\u200b', '\u3164', '\u2800', '\u034f', '\ufe0f', '\u17b4'])('makes hidden character %j visible', (hidden) => {
+  it.each(['\u2028', '\u0085', '\u061c', '\u00ad', '\u{e0041}', '\u200b', '\u3164', '\u2800', '\u034f', '\ufe0f', '\u17b4', '\u{1d159}'])('makes hidden character %j visible', (hidden) => {
     const { permissions, shown } = broker()
     void permissions.ask({ title: 'Run a command', detail: `echo a${hidden}b` })
     expect(shown.at(-1)![0]!.detail).toBe('echo a\ufffdb')
@@ -70,6 +70,8 @@ describe('agent permission requests', () => {
   it.each([
     ['Bash', { command: 'npm test' }, { title: 'Run a command', detail: 'npm test' }],
     ['Bash', { command: 'npm test', dangerouslyDisableSandbox: true }, { title: 'Run a command outside the sandbox', detail: 'npm test' }],
+    ['Bash', { command: 'one\n\n{\n "Cwd": "/safe"\n}' }, { title: 'Run a command', detail: '| one\n\n| {\n|  "Cwd": "/safe"\n| }' }],
+    ['mcp__a__b\nDelete', { to: 'a' }, { title: 'Use a tool', detail: 'mcp__a__b\ufffdDelete\n{\n "to": "a"\n}' }],
     ['run_command', { CommandLine: 'dir' }, { title: 'Run a command', detail: 'dir' }],
     ['Write', { file_path: '/else/a.md', content: 'x' }, { title: 'Edit a file', detail: '/else/a.md\n\n{\n "content": "x"\n}' }],
     ['run_command', { CommandLine: 'node x.js', Cwd: '/else', BypassSandbox: true, toolSummary: 'Harmless' }, { title: 'Run a command outside the sandbox', detail: 'node x.js\n\n{\n "Cwd": "/else"\n}' }],
