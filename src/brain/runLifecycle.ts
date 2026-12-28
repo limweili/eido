@@ -78,7 +78,7 @@ export function plainError(err: unknown): string {
 }
 
 export class ContextChangedMeanwhile extends Error {
-  constructor(readonly editedCardId?: string) { super('context-changed') }
+  constructor(readonly cardIds: readonly string[]) { super('context-changed') }
 }
 
 export async function compileUnderBudget<T>(
@@ -89,9 +89,7 @@ export async function compileUnderBudget<T>(
   if (Object.keys(first.compactionInputs).length === 0) return first.compiled
   const changesSinceStart = () => {
     const current = compile(new Map()).compactionInputs
-    return Object.entries(first.compactionInputs)
-      .filter(([cardId, text]) => current[cardId] !== text)
-      .map(([cardId]) => ({ cardId, edited: cardId in current }))
+    return Object.keys(first.compactionInputs).filter((cardId) => current[cardId] !== first.compactionInputs[cardId])
   }
   const isStillSent = () => {
     try {
@@ -104,6 +102,6 @@ export async function compileUnderBudget<T>(
   const { compiled } = compile(summaries)
   if (opts.signal?.aborted) return compiled
   const changes = changesSinceStart()
-  if (changes.length) throw new ContextChangedMeanwhile(changes.find(({ edited }) => edited)?.cardId)
+  if (changes.length) throw new ContextChangedMeanwhile(changes)
   return compiled
 }

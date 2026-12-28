@@ -85,6 +85,19 @@ describe('Board limit for one run', () => {
     expect(await service.query(query({ recordKinds: ['output-version'] }))).toMatchObject({ ok: false, code })
   })
 
+  it.each([
+    ['the Connection', async () => ({ ok: false, code: 'busy' }), async () => ({ ok: true, value: { revision: 1 } })],
+    ['the version of the Board', async () => items({ kind: 'connection', payload: { polarity: 'helps', reason: 'OLD' } }), async () => ({ ok: false, code: 'busy' })],
+  ])('sets no Avoid when it cannot read %s', async (_what, readConnection, status) => {
+    const { base } = board()
+    const service = createBoardRunService({ ...base, query: readConnection, status } as unknown as ProfileGatewaySessionService,
+      { ideaId: 'own', memory: createBoardRunMemory(), ask: async () => true })
+    const avoid = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false,
+      commands: [{ version: 1, id: 'c', name: 'connection.update-meaning', payload: { ideaId: 'own', connectionId: 'one', polarity: 'pushesAgainst' } }] }
+    expect(await service.applyAgentCommandBatch!(avoid as unknown as ProfileAgentCommandRequest)).toMatchObject({ ok: false, code: 'busy' })
+    expect(reached).not.toHaveBeenCalled()
+  })
+
   it('cannot change which Board the person is looking at', async () => {
     const { service } = board()
     const activate = { version: 1, schemaVersion: 1, expectedRevision: 1, idempotencyKey: 'k', dryRun: false,

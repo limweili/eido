@@ -32,6 +32,7 @@ const READABLE_IN_A_CHAT = [
 const HISTORY_REFUSED = `The Board tools read only what is on the Board now. Use these recordKinds: ${READABLE_KINDS.join(', ')}.`
 const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
 const PROFILE_KINDS: readonly ProfileQueryableRecordKind[] = ['idea', 'mod-template']
+const ASK_ALONE = `Ask for ${PROFILE_KINDS.join(' or ')} in a query of its own, without other recordKinds.`
 const OLD_REASON = 'This Connection still has a reason from when it was Avoid before. Send your own reason in the same command, or null to remove the old one.'
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
@@ -180,8 +181,11 @@ export function createBoardRunService(
     if (!unexplained.size) return undefined
     const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
     if (!connections.ok) return connections
-    return connections.value.some(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
-      ? { ...profileServiceFailure('invalid'), message: OLD_REASON } : undefined
+    if (!connections.value.some(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))) return undefined
+    const status = await base.status()
+    if (!status.ok) return status
+    const wasSentBefore = request.expectedRevision < status.value.revision
+    return wasSentBefore ? undefined : { ...profileServiceFailure('invalid'), message: OLD_REASON }
   }
 
   async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
@@ -225,6 +229,7 @@ export function createBoardRunService(
       const scoped = queryOnBoard(request, ideaId, boardId)
       if (!scoped) return profileServiceFailure('capability-denied')
       if (scoped.recordKinds?.some(kind => !READABLE_KINDS.includes(kind) && !PROFILE_KINDS.includes(kind))) return refuse(HISTORY_REFUSED)
+      if (scoped.recordKinds?.some(kind => PROFILE_KINDS.includes(kind)) && scoped.recordKinds.length > 1) return { ...profileServiceFailure('invalid'), message: ASK_ALONE }
       const page = await base.query(scoped)
       return withCurrentItems(page)
     },

@@ -163,6 +163,36 @@ describe('Board tools server', () => {
     expect(await read()).toContain('Too costly')
   })
 
+  it('answers a late repeat of an Avoid change with its first answer, and refuses an old one', async () => {
+    const { tools } = await openBoard(true, withPast)
+    const { call, change } = await connect(tools)
+    const meaning = (payload: object) => ({ name: 'connection.update-meaning', payload: { ideaId: 'idea-main', connectionId: 'was-avoid', ...payload } })
+    const avoid = meaning({ polarity: 'pushesAgainst' })
+    const send = (key: string, expectedRevision: number, dryRun = false) => call('command_batch', {
+      version: 1, schemaVersion: 1, expectedRevision, idempotencyKey: key, dryRun, commands: [{ version: 1, id: 'command-0', ...avoid }],
+    })
+    const revision = async () => (await call('profile_status', {})).result.revision
+    expect(await send('dry', await revision(), true)).toMatchObject({ ok: false, error: { message: expect.stringContaining('null to remove the old one') } })
+    expect(await change('clean', meaning({ reason: null }))).toMatchObject({ ok: true })
+    const sentAt = await revision()
+    const first = await send('avoid', sentAt)
+    expect(first).toMatchObject({ ok: true })
+    expect(await change('reason', meaning({ reason: 'LATER' }))).toMatchObject({ ok: true })
+    expect(await change('strong', meaning({ polarity: 'helps' }))).toMatchObject({ ok: true })
+    expect(await send('avoid', sentAt)).toMatchObject({ ok: true })
+    expect(await send('other', sentAt)).toMatchObject({ ok: false, error: { code: 'conflict' } })
+    expect(await send('later', await revision() + 1)).toMatchObject({ ok: false })
+    expect(JSON.stringify(await call('graph_query', { recordKinds: ['connection'], limit: 50, byteLimit: 65_536 }))).not.toContain('LATER')
+  })
+
+  it.each(['idea', 'mod-template'])('says that %s needs a query of its own', async (kind) => {
+    const { tools } = await openBoard()
+    const { call } = await connect(tools)
+    const query = (recordKinds: string[]) => call('graph_query', { recordKinds, limit: 50, byteLimit: 65_536 })
+    expect(await query(['card', kind])).toMatchObject({ ok: false, error: { message: expect.stringContaining('query of its own') } })
+    expect(await query([kind])).toMatchObject({ ok: true })
+  })
+
   it('offers only what it can answer', async () => {
     const { tools } = await openBoard()
     const { client } = await connect(tools)

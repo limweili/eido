@@ -5,6 +5,7 @@ import {
   nearestReasoningEffort,
   type BoardAiSettings,
   type AgentRunAttribution,
+  type Card,
   type ConversationProvenance,
 } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
@@ -33,6 +34,7 @@ import {
   type CompletionAsset,
 } from './openRouter'
 import { runGroupCompression, type CompletionStream } from './runEngine'
+import { editedCard } from './editedCard'
 import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
 import { participantTurnCount, startParticipantMessage, userMessage } from './transcript'
@@ -119,7 +121,7 @@ export type AgentConversationRunOptions = Readonly<{
 }>
 
 class ConversationPlanChanged extends Error {
-  constructor(readonly changedCardId?: string) { super('plan-changed') }
+  constructor(readonly changedCard?: Card) { super('plan-changed') }
 }
 class ConversationGone extends Error {}
 class LinkedGroupChanged extends Error {
@@ -626,7 +628,7 @@ async function runConversationVariation(
     ).catch((error: unknown) => {
       if (!(error instanceof ContextChangedMeanwhile)) throw error
       const [groupId] = groupsToCompact(conversationCardId, batch.settings)
-      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(error.editedCardId)
+      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(editedCard(board, useGraph.getState().snapshot(), error.cardIds))
     })
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
@@ -641,8 +643,7 @@ async function runConversationVariation(
     if (cancelled) return CANCELED
     if (error instanceof ConversationGone) return PLAN_CHANGED
     if (error instanceof ConversationPlanChanged) {
-      const changedCard = error.changedCardId && useGraph.getState().graph().cardById(error.changedCardId)
-      return { ...PLAN_CHANGED, ...(changedCard ? { changedCard: cardLabel(changedCard) } : {}) }
+      return { ...PLAN_CHANGED, ...(error.changedCard ? { changedCard: cardLabel(error.changedCard) } : {}) }
     }
     return error instanceof LinkedGroupChanged
       ? notCompacted(error.groupId, words.groupChangedMeanwhile)

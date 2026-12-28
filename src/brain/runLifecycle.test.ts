@@ -209,19 +209,8 @@ describe('compileUnderBudget', () => {
       opts.onChunk('short')
       return 'short'
     }
-    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toMatchObject({ editedCardId: changed })
+    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toMatchObject({ cardIds: [changed] })
     expect(sent).toHaveLength(1)
-  })
-
-  it('names the edited Card, not one that left the list because of it', async () => {
-    const texts: Record<string, string> = { left: 'LEFT', edited: 'EDITED-BEFORE' }
-    const stream: CompletionStream = async (_instruction, opts) => {
-      delete texts.left
-      texts.edited = 'EDITED-AFTER'
-      opts.onChunk('short')
-      return 'short'
-    }
-    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toMatchObject({ editedCardId: 'edited' })
   })
 
   it('stops when the text changes while the last Card is shortened', async () => {
@@ -231,9 +220,7 @@ describe('compileUnderBudget', () => {
       opts.onChunk('short')
       return 'short'
     }
-    const stopped = compileUnderBudget(changingCompile(texts), { stream })
-    await expect(stopped).rejects.toBeInstanceOf(ContextChangedMeanwhile)
-    await expect(stopped).rejects.toMatchObject({ editedCardId: undefined })
+    await expect(compileUnderBudget(changingCompile(texts), { stream })).rejects.toBeInstanceOf(ContextChangedMeanwhile)
   })
 
   it('leaves a stopped run to its caller', async () => {

@@ -55,6 +55,7 @@ import {
   type PaidResearchSettings,
   type RunToolStep,
 } from './agenticRun'
+import { editedCard } from './editedCard'
 import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { researchDepthOf } from './researchDepth'
 import type { ResearchReasoningDepth } from './linkup'
@@ -149,7 +150,7 @@ class FailedRun extends Error {
 }
 
 class PlanChangedRun extends Error {
-  constructor(readonly artifacts: readonly AgentRunArtifactReference[] = Object.freeze([]), readonly changedCardId?: string) {
+  constructor(readonly artifacts: readonly AgentRunArtifactReference[] = Object.freeze([]), readonly changedCard?: Card) {
     super('plan-changed')
   }
 }
@@ -523,7 +524,8 @@ async function runCardWithAccess(
     const budgetTokens = needsWebToolsReserve
       ? Math.max(fullBudget - WEB_TOOL_PROMPT_RESERVE_TOKENS, Math.ceil(fullBudget / 2))
       : fullBudget
-    let board = useGraph.getState().snapshot()
+    const startBoard = useGraph.getState().snapshot()
+    let board = startBoard
     const compiled: CompiledInstruction = await compileUnderBudget(
       (summaries) => {
         board = useGraph.getState().snapshot()
@@ -535,7 +537,7 @@ async function runCardWithAccess(
           const group = cardById(board, cardId)
           return group?.kind === 'group' && groupDigestFreshness(board, group, store.settings.model) === 'stale'
         })
-        if (changedGroup) throw new PlanChangedRun(undefined, changedGroup.cardId)
+        if (changedGroup) throw new PlanChangedRun(undefined, editedCard(startBoard, board, [changedGroup.cardId]))
         const pass = gatherConnectedThought(withoutUnsettledGroupDigests(board), askAiCardId, {
           budgetTokens,
           mode: compactionMode,
@@ -558,7 +560,7 @@ async function runCardWithAccess(
         },
       },
     ).catch((error: unknown) => {
-      throw error instanceof ContextChangedMeanwhile ? new PlanChangedRun(undefined, error.editedCardId) : error
+      throw error instanceof ContextChangedMeanwhile ? new PlanChangedRun(undefined, editedCard(startBoard, useGraph.getState().snapshot(), error.cardIds)) : error
     })
     if (!admissionIsCurrent()) throw new PlanChangedRun()
     const postCompileStore = useGraph.getState()
@@ -653,13 +655,12 @@ async function runCardWithAccess(
   } catch (err) {
     activeRuns.remove(runKey, controller)
     if (err instanceof PlanChangedRun) {
-      const changedCard = err.changedCardId && useGraph.getState().graph().cardById(err.changedCardId)
       await terminalize('failed')
       return {
         ok: false,
         reason: 'plan-changed',
         message: 'chainPlanChanged',
-        ...(changedCard ? { changedCard: cardLabel(changedCard) } : {}),
+        ...(err.changedCard ? { changedCard: cardLabel(err.changedCard) } : {}),
         artifacts: prerequisiteArtifacts,
       }
     }
