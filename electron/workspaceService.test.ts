@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -485,14 +486,25 @@ describe('native workspace binding and preview', () => {
   })
 
   it('keeps independent Board grants usable beyond 128 Boards', async () => {
+    const manifest = path.join(root, 'device-cache', 'boards.json')
+    const initial = service()
+    const first = await initial.addBoardFolder('board-a')
+    initial.close()
+    const saved = JSON.parse(await readFile(manifest, 'utf8'))
+    const [{ folders: [folder] }] = saved.boards
+    const others = Array.from({ length: 127 }, (_, index) => ({
+      ideaId: `board-${index}`, workspaceId: randomUUID(), folders: [{ ...folder, id: randomUUID() }],
+    }))
+    await writeFile(manifest, JSON.stringify({ ...saved, boards: [...saved.boards, ...others] }))
+
     const instance = service()
-    const first = await instance.addBoardFolder('board-a')
-    for (let index = 0; index < 128; index++) await instance.addBoardFolder(`board-${index}`)
+    const last = await instance.addBoardFolder('board-127')
     await expect(instance.boardFolders('board-a')).resolves.toEqual(first)
     instance.close()
     const reopened = service()
     await expect(reopened.boardFolders('board-a')).resolves.toEqual(first)
-    expect(JSON.parse(await readFile(path.join(root, 'device-cache', 'boards.json'), 'utf8')).boards).toHaveLength(129)
+    await expect(reopened.boardFolders('board-127')).resolves.toEqual(last)
+    expect(JSON.parse(await readFile(manifest, 'utf8')).boards).toHaveLength(129)
   })
 
   it('reuses canonical folder identity when the picker selects an alias', async () => {

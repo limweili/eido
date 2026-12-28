@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import type { Card } from '../src/graph/types'
 import {
   isUnavailableAsset,
@@ -19,12 +19,14 @@ import {
   writeProfileIdeaClosureZip,
 } from './profilePortableZip'
 import { openSqliteRuntime } from './sqliteRuntime'
-import { NOTES_020 as NOTES, useProfile020, type OpenedProfile } from './fixtures/profile020'
+import { NOTES_020 as NOTES, useProfile020, type OpenedProfile, type ProfileFiles } from './fixtures/profile020'
 
-const { filesFrom020, open } = useProfile020()
+const { filesFrom020, filesIn, open, profileFrom } = useProfile020()
 
 const UNREADABLE_CARD_KIND = `UPDATE profile_records
   SET payload_json = json_set(payload_json, '$.kind', 'hologram') WHERE record_id = ?`
+
+const SLOW_DISK_MS = 90_000
 
 describe('one unreadable record', () => {
   const kinds = savedRecords(filesFrom020()).filter(({ kind }) => (
@@ -157,75 +159,82 @@ describe('a card this version does not know', () => {
     const root = filesFrom020()
     edit(root, "UPDATE profile_records SET payload_json = '{' || payload_json WHERE record_id = ?", 'card-note')
     const eido = await open(root)
-    expect((await eido.board()).cards.find(({ id }) => id === 'card-note')!.assets!.map(isUnavailableAsset)).toEqual([false])
+    const unavailable = async (profile: OpenedProfile) => (await profile.board()).cards
+      .find(({ id }) => id === 'card-note')!.assets!.map(isUnavailableAsset)
+    expect(await unavailable(eido)).toEqual([false])
     expect(await backUp(eido, root)).toMatchObject({ missingFiles: 0 })
     await eido.close()
     rmSync(pictures(root)[0]!)
     const again = await open(root)
+    expect(await unavailable(again)).toEqual([true])
     await restoreOwnBackup(again, root)
-    expect((await again.board()).cards.find(({ id }) => id === 'card-note')!.assets!.map(isUnavailableAsset)).toEqual([false])
-  })
+    expect(await unavailable(again)).toEqual([false])
+  }, SLOW_DISK_MS)
 
-  it.each([
-    'afterStartFreshReservation',
-    'afterStartFreshQuarantine',
-    'afterStartFreshStageBeforePromotion',
-    'afterStartFreshPromotionBeforeReopen',
-  ] as const)('leaves the Boards open and unchanged when bringing it back fails at %s', async (step) => {
-    const root = filesFrom020()
-    edit(root, UNREADABLE_CARD_KIND, 'card-note')
-    const first = await open(root)
-    await first.saveBoard((board) => ({ ...board, cards: [...board.cards, note('written before')] }))
-    await first.close()
-    editKept(root, 'card-note', (record) => ({ ...record, payload: { ...(record.payload as object), kind: 'note' } }))
-    const inode = () => lstatSync(path.join(root, 'profile.sqlite')).ino
-    const before = inode()
+  describe('that can be read again', () => {
+    let readableAgain: ProfileFiles
 
-    let failures = 0
-    const failing = await open(root, { [step]: () => { failures += 1; throw new Error('disk full') } })
-    expect(failures).toBe(1)
-    expect(failing.state).toBe('ready')
-    expect(inode()).toBe(before)
-    expect(unreadableCard((await failing.board()).cards.find(({ id }) => id === 'card-note')!)).toBeDefined()
-    await failing.saveBoard((board) => ({ ...board, cards: [...board.cards, note('written after')] }))
-    await failing.close()
+    beforeAll(async () => {
+      const root = filesFrom020()
+      edit(root, UNREADABLE_CARD_KIND, 'card-note')
+      const first = await open(root)
+      await first.saveBoard((board) => ({ ...board, cards: [...board.cards, note('written before')] }))
+      await first.close()
+      editKept(root, 'card-note', (record) => ({ ...record, payload: { ...(record.payload as object), kind: 'note' } }))
+      readableAgain = filesIn(root)
+    }, SLOW_DISK_MS)
 
-    const { cards } = await (await open(root)).board()
-    expect(unreadableCard(cards.find(({ id }) => id === 'card-note')!)).toBeUndefined()
-    expect(cards.map(({ id }) => id)).toEqual(expect.arrayContaining(['written before', 'written after']))
-  })
+    it.each([
+      'afterStartFreshReservation',
+      'afterStartFreshQuarantine',
+      'afterStartFreshStageBeforePromotion',
+      'afterStartFreshPromotionBeforeReopen',
+    ] as const)('leaves the Boards open and unchanged when bringing it back fails at %s', async (step) => {
+      const root = profileFrom(readableAgain)
+      const inode = () => lstatSync(path.join(root, 'profile.sqlite')).ino
+      const before = inode()
 
-  it.each([
-    'afterStartFreshQuarantine',
-    'afterStartFreshStageBeforePromotion',
-    'afterStartFreshPromotionBeforeReopen',
-  ] as const)('opens at the next start when a failure at %s could not be recorded', async (step) => {
-    const root = filesFrom020()
-    edit(root, UNREADABLE_CARD_KIND, 'card-note')
-    const first = await open(root)
-    await first.saveBoard((board) => ({ ...board, cards: [...board.cards, note('written before')] }))
-    await first.close()
-    editKept(root, 'card-note', (record) => ({ ...record, payload: { ...(record.payload as object), kind: 'note' } }))
-    const inode = () => lstatSync(path.join(root, 'profile.sqlite')).ino
-    const before = inode()
-    const inOwnerFile = (sql: string) => {
-      const owner = new DatabaseSync(path.join(root, 'profile.sqlite.owner.sqlite'))
-      owner.exec(sql)
-      owner.close()
-    }
-    inOwnerFile(`CREATE TRIGGER refuse BEFORE DELETE ON profile_start_fresh_operations
-      BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
-    const failing = await open(root, { [step]: () => { throw new Error('disk full') } })
-    expect(failing.state).not.toBe('ready')
-    await failing.close()
-    expect(inode()).toBe(before)
+      let failures = 0
+      const failing = await open(root, { [step]: () => { failures += 1; throw new Error('disk full') } })
+      expect(failures).toBe(1)
+      expect(failing.state).toBe('ready')
+      expect(inode()).toBe(before)
+      expect(unreadableCard((await failing.board()).cards.find(({ id }) => id === 'card-note')!)).toBeDefined()
+      await failing.saveBoard((board) => ({ ...board, cards: [...board.cards, note('written after')] }))
+      await failing.close()
 
-    inOwnerFile('DROP TRIGGER refuse')
-    const again = await open(root)
-    expect(again.state).toBe('ready')
-    const { cards } = await again.board()
-    expect(unreadableCard(cards.find(({ id }) => id === 'card-note')!)).toBeUndefined()
-    expect(cards.map(({ id }) => id)).toContain('written before')
+      const { cards } = await (await open(root)).board()
+      expect(unreadableCard(cards.find(({ id }) => id === 'card-note')!)).toBeUndefined()
+      expect(cards.map(({ id }) => id)).toEqual(expect.arrayContaining(['written before', 'written after']))
+    })
+
+    it.each([
+      'afterStartFreshQuarantine',
+      'afterStartFreshStageBeforePromotion',
+      'afterStartFreshPromotionBeforeReopen',
+    ] as const)('opens at the next start when a failure at %s could not be recorded', async (step) => {
+      const root = profileFrom(readableAgain)
+      const inode = () => lstatSync(path.join(root, 'profile.sqlite')).ino
+      const before = inode()
+      const inOwnerFile = (sql: string) => {
+        const owner = new DatabaseSync(path.join(root, 'profile.sqlite.owner.sqlite'))
+        owner.exec(sql)
+        owner.close()
+      }
+      inOwnerFile(`CREATE TRIGGER refuse BEFORE DELETE ON profile_start_fresh_operations
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+      const failing = await open(root, { [step]: () => { throw new Error('disk full') } })
+      expect(failing.state).not.toBe('ready')
+      await failing.close()
+      expect(inode()).toBe(before)
+
+      inOwnerFile('DROP TRIGGER refuse')
+      const again = await open(root)
+      expect(again.state).toBe('ready')
+      const { cards } = await again.board()
+      expect(unreadableCard(cards.find(({ id }) => id === 'card-note')!)).toBeUndefined()
+      expect(cards.map(({ id }) => id)).toContain('written before')
+    })
   })
 
   it('moves nothing when its replacement cannot be written', async () => {

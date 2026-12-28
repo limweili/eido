@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -17,6 +17,8 @@ export const NOTES_020 = ['old session 0', 'old session 1', 'old session 2']
 const roots: string[] = []
 const hosts: ReturnType<typeof createProfileUtilityHost>[] = []
 
+export type ProfileFiles = Readonly<Record<string, string>>
+
 export type OpenedProfile = Awaited<ReturnType<typeof open>>
 
 export function useProfile020() {
@@ -26,13 +28,25 @@ export function useProfile020() {
     }
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
   })
-  return { filesFrom020, open }
+  return { filesFrom020, filesIn, open, profileFrom }
 }
 
 function filesFrom020(): string {
+  return profileFrom(JSON.parse(gunzipSync(readFileSync(FIXTURE)).toString('utf8')) as ProfileFiles)
+}
+
+function filesIn(root: string): ProfileFiles {
+  return Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .map((location) => [
+      path.relative(root, location).split(path.sep).join('/'), readFileSync(location).toString('base64'),
+    ]))
+}
+
+function profileFrom(files: ProfileFiles): string {
   const root = mkdtempSync(path.join(tmpdir(), 'eido-020-'))
   roots.push(root)
-  const files = JSON.parse(gunzipSync(readFileSync(FIXTURE)).toString('utf8')) as Record<string, string>
   for (const [name, content] of Object.entries(files)) {
     const location = path.join(root, ...name.split('/'))
     mkdirSync(path.dirname(location), { recursive: true })
