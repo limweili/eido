@@ -3,7 +3,7 @@ import { CONNECTED_THOUGHT_POLICY, gatherContext } from '../graph/contextQuery'
 import { cardLabel, cardText } from '../graph/graphHelpers'
 import type { BoardAiSettings, CardAsset, SavedBoard } from '../graph/types'
 import { newId } from '../shared/ids'
-import { groupNotCompacted, words } from '../shared/words'
+import { groupNotCompacted, groupStillNotCompacted, words } from '../shared/words'
 import {
   cardUsesPaidResearch,
   effectiveCardReach,
@@ -281,7 +281,7 @@ async function ensureCompactedGroups(
     }
     if (!groupDigestStatus(nextGroupId)?.current) {
       throw new InlineContextError(
-        `The Group "${before.label}" has no current compacted version, so nothing was sent.`,
+        groupStillNotCompacted(before.label),
       )
     }
   }

@@ -882,12 +882,20 @@ export function setModColourLabel(name: string) {
 }
 
 function shortName(name: string): string {
-  const letters = [...name]
-  return letters.length > 60 ? `${letters.slice(0, 59).join('').trimEnd()}…` : name
+  const letters: string[] = []
+  for (const { segment } of new Intl.Segmenter().segment(name)) {
+    letters.push(segment)
+    if (letters.length > 60) return `${letters.slice(0, 59).join('').trimEnd()}…`
+  }
+  return name
 }
 
 export function cardChangedMeanwhile(label: string): string {
   return `"${shortName(label)}" changed before this could run. Try again.`
+}
+
+export function groupStillNotCompacted(label: string): string {
+  return `The Group "${shortName(label)}" has no current compacted version, so nothing was sent.`
 }
 
 export function groupNotCompacted(label: string, cause = ''): string {
