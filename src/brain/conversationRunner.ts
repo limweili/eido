@@ -1,4 +1,4 @@
-import { registerConversationStopper, useGraph } from '../graph/store'
+import { isProfileMutationAdmitted, registerConversationStopper, useGraph } from '../graph/store'
 import { incomingConnections } from '../graph/graphHelpers'
 import {
   DEFAULT_COMPACTION_MODE,
@@ -116,14 +116,14 @@ class ConversationPlanChanged extends Error {}
 const activeRuns = createAbortRegistry()
 const writingRuns = new Map<AbortController, () => void>()
 
-registerConversationStopper(() => {
-  const stopped = [...writingRuns]
-  writingRuns.clear()
-  for (const [controller, endRun] of stopped) {
-    controller.abort()
-    endRun()
-  }
-})
+function stopWriting(controller: AbortController): void {
+  const endRun = writingRuns.get(controller)
+  writingRuns.delete(controller)
+  controller.abort()
+  endRun?.()
+}
+
+registerConversationStopper(() => [...writingRuns.keys()].forEach(stopWriting))
 
 export function cancelConversation(conversationCardId: string): void {
   activeRuns.abort(conversationCardId)
@@ -635,6 +635,11 @@ async function runConversationVariation(
   const cancelRun = () => {
     if (mayWrite()) useGraph.getState().cancelConversationRun(runId)
   }
+  const waitForBoard = async () => {
+    if (isProfileMutationAdmitted()) return
+    await useGraph.getState().waitForConversationBoard(ideaId)
+    if (mayWrite() && useGraph.getState().currentIdeaId !== ideaId) stopWriting(controller)
+  }
 
   const artifacts: readonly AgentRunArtifactReference[] = Object.freeze([
     Object.freeze({ kind: 'run-record' as const, recordId: runId, cardId: conversationCardId }),
@@ -679,6 +684,7 @@ async function runConversationVariation(
       } catch {
         name = fallback
       }
+      await waitForBoard()
       if (!mayWrite()) {
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
@@ -757,6 +763,16 @@ async function runConversationVariation(
         instruction,
       })
 
+      let unwrittenText = ''
+      let restarted = false
+      const writeAnswer = () => {
+        if (!mayWrite() || !isProfileMutationAdmitted()) return
+        if (restarted) useGraph.getState().resetTranscriptMessage(versionId, message.id)
+        if (unwrittenText) useGraph.getState().appendTranscriptChunk(versionId, message.id, unwrittenText)
+        restarted = false
+        unwrittenText = ''
+      }
+
       const providerModelId = resolveProfileReviewModel(
         participant.model || defaultModel,
       )
@@ -775,13 +791,19 @@ async function runConversationVariation(
             signal: controller.signal,
             onAnswerRestart: () => {
               if (isRunCanceled(runId, controller.signal)) return
-              useGraph.getState().resetTranscriptMessage(versionId, message.id)
+              unwrittenText = ''
+              restarted = true
+              writeAnswer()
             },
             onChunk: (chunk) => {
-              if (mayWrite()) useGraph.getState().appendTranscriptChunk(versionId, message.id, chunk)
+              unwrittenText += chunk
+              writeAnswer()
             },
           }),
-        )
+        ).finally(async () => {
+          await waitForBoard()
+          writeAnswer()
+        })
       } catch (err) {
         if (isRunCanceled(runId, controller.signal)) {
           cancelRun()

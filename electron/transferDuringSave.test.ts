@@ -116,7 +116,7 @@ function streamAnswer(text: string) {
 async function openEido(activeIdeaId = 'other', running = boardWithRuns) {
   const root = mkdtempSync(path.join(tmpdir(), 'eido-transfer-'))
   roots.push(root)
-  const picked: { path?: string } = {}
+  const picked: { path?: string; whileOpen?: () => void } = {}
   let owner!: SqliteProfileOwnerCoordinator
   const host = createProfileUtilityHost({
     acquireProfileOwner: (options) => {
@@ -135,6 +135,7 @@ async function openEido(activeIdeaId = 'other', running = boardWithRuns) {
   const nextId = (kind: string) => `${kind}-${root.slice(-6)}-${count += 1}`
   const pickWhileStreaming = async () => {
     streamAnswer(' and more')
+    picked.whileOpen?.()
     await new Promise((resolve) => { setTimeout(resolve, 20) })
     return picked.path
   }
@@ -170,7 +171,10 @@ async function openEido(activeIdeaId = 'other', running = boardWithRuns) {
   useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
   await store().hydrate()
   return {
-    pick: (name?: string) => { picked.path = name && path.join(root, name) },
+    pick: (name?: string, whileOpen?: () => void) => {
+      picked.path = name && path.join(root, name)
+      picked.whileOpen = whileOpen
+    },
     makeEarlierCopy: async () => {
       expect(await owner.createRecoveryPoint()).toMatchObject({ ok: true })
       return (await store().listEarlierCopies())[0]!.id
@@ -230,12 +234,14 @@ it.each(Object.keys(restoreFrom))('restores %s while the Run of a closed Board s
   await expectSavingGoesOn(eido)
 })
 
-it.each<[string, string | undefined, () => Promise<boolean>]>([
+const refusedTransfers: [string, string | undefined, () => Promise<boolean>][] = [
   ['a cancelled import', undefined, () => store().importIdeaFromNative()],
   ['an import of a file that cannot be read', 'missing.zip', () => store().importIdeaFromNative()],
   ['a cancelled restore', undefined, () => store().restoreFullBackupFromNative()],
   ['a restore of a file that cannot be read', 'missing.zip', () => store().restoreFullBackupFromNative()],
-])('keeps the answer of a closed Board after %s', async (_name, file, transfer) => {
+]
+
+it.each(refusedTransfers)('keeps the answer of a closed Board after %s', async (_name, file, transfer) => {
   const eido = await openEido()
   eido.pick(file)
 
@@ -351,15 +357,24 @@ function heldAnswer() {
   let start!: () => void
   let end!: () => void
   let write!: (chunk: string) => void
+  let restart!: () => void
+  let signal!: AbortSignal
   const started = new Promise<void>((resolve) => { start = resolve })
   const ended = new Promise<void>((resolve) => { end = resolve })
-  const stream: ConversationStream = async (_instruction, { onChunk }) => {
-    write = onChunk
+  const stream: ConversationStream = async (_instruction, options) => {
+    write = options.onChunk
+    restart = options.onAnswerRestart!
+    signal = options.signal!
     start()
     await ended
     return 'Done'
   }
-  return { stream, started, write: (chunk: string) => write(chunk), end }
+  return {
+    stream, started, end,
+    write: (chunk: string) => write(chunk),
+    restart: () => restart(),
+    stopped: () => signal.aborted,
+  }
 }
 
 const answerWith = (text: string): ConversationStream => async (_instruction, { onChunk }) => {
@@ -453,4 +468,105 @@ it('does not name a restored Card for a conversation that began before the resto
   const board = await eido.savedBoard('running')
   expect(board.cards.map(({ title }) => title)).toEqual(conversationBoard('').cards.map(({ title }) => title))
   expect(board.runs).toEqual([])
+})
+
+it.each(refusedTransfers.flatMap(([name, file, transfer]) => [
+  { name, file, transfer, ends: 'while the dialog is open' },
+  { name, file, transfer, ends: 'later' },
+]))('keeps the whole conversation of the open Board after $name when the answer ends $ends', async ({ file, transfer, ends }) => {
+  const eido = await openConversation()
+  const answer = heldAnswer()
+  let turns = 0
+  const talking = talk({
+    stream: (...asked) => (turns++ ? answerWith('Second answer') : answer.stream)(...asked), rounds: 2,
+  })
+  await answer.started
+  answer.write('First')
+  eido.pick(file, () => {
+    answer.write(' answer')
+    if (ends !== 'later') answer.end()
+  })
+
+  expect(await transfer()).toBe(false)
+  if (ends === 'later') {
+    answer.write(' goes on')
+    answer.end()
+  }
+  expect(await talking).toMatchObject({ status: 'done' })
+  const board = await eido.savedBoard('running')
+  expect(conversationOn(board)).toEqual({
+    lines: [ends === 'later' ? 'First answer goes on' : 'First answer', 'Second answer'], status: 'done',
+  })
+  expect(board.outputs[0]!.versions[0]!.transcript!.map(({ streaming }) => streaming)).toEqual([false, false])
+  expect(board.runs[0]!.conversation!.turns).toHaveLength(2)
+  await expectSavingGoesOn(eido)
+})
+
+it('keeps only the new text of an answer that starts again while the import dialog is open', async () => {
+  const eido = await openConversation()
+  const answer = heldAnswer()
+  const talking = talk({ stream: answer.stream })
+  await answer.started
+  answer.write('Old')
+  eido.pick(undefined, () => {
+    answer.write(' text')
+    answer.restart()
+    answer.write('New')
+  })
+
+  expect(await store().importIdeaFromNative()).toBe(false)
+  answer.write(' text')
+  answer.end()
+  expect(await talking).toMatchObject({ status: 'done' })
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['New text'], status: 'done' })
+})
+
+it('names a speaker when the name arrives while the import dialog is open', async () => {
+  const eido = await openConversation('')
+  let named!: (name: string) => void
+  let talking!: ReturnType<typeof talk>
+  await new Promise<void>((begun) => {
+    talking = talk({
+      stream: answerWith('Answer'),
+      generateSpeakerName: () => new Promise((resolve) => { named = resolve; begun() }),
+    })
+  })
+  eido.pick(undefined, () => named('Ada'))
+
+  expect(await store().importIdeaFromNative()).toBe(false)
+  expect(await talking).toMatchObject({ status: 'done' })
+  const board = await eido.savedBoard('running')
+  expect(board.cards.find(({ id }) => id === 'speaker')).toMatchObject({ title: 'Ada' })
+  expect(board.runs[0]!.conversation!.participants).toMatchObject([{ name: 'Ada' }])
+  expect(conversationOn(board)).toEqual({ lines: ['Answer'], status: 'done' })
+})
+
+it('ends a conversation as canceled when a Board is imported before its answer is written', async () => {
+  const eido = await openConversation()
+  expect(await store().exportIdea('other')).toBe(true)
+  const answer = heldAnswer()
+  const talking = talk({ stream: answer.stream, rounds: 2 })
+  await answer.started
+  answer.write('Half')
+  eido.pick('board.zip', () => {
+    answer.write(' and more')
+    answer.end()
+  })
+
+  expect(await store().importIdeaFromNative()).toBe(true)
+  expect(await talking).toMatchObject({ status: 'canceled' })
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half'], status: 'canceled' })
+  await expectSavingGoesOn(eido)
+})
+
+it('leaves a finished conversation alone at a restore', async () => {
+  const eido = await openConversation()
+  const answer = heldAnswer()
+  const talking = talk({ stream: answer.stream })
+  await answer.started
+  answer.end()
+  expect(await talking).toMatchObject({ status: 'done' })
+
+  expect(await (await restoreFrom['a full backup']!(eido))()).toBe(true)
+  expect(answer.stopped()).toBe(false)
 })

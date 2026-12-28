@@ -16,6 +16,7 @@ import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { cloneForLog } from './cardHelpers'
+import type { ProfileAuthority } from './profileAuthority'
 import { cloneAiAccessPhases } from './runs'
 import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
@@ -47,6 +48,7 @@ export type ConversationRunActions = {
     mods?: Pick<RunRecord, 'modIds' | 'appliedMods'>,
     aiAccessPhase?: NonNullable<RunRecord['aiAccessPhases']>[number],
   ) => { runId: string; versionId: string }
+  waitForConversationBoard: (ideaId: string | null) => Promise<void>
   updateConversationProvenance: (runId: string, partial: Partial<ConversationProvenance>) => void
   appendTranscriptMessage: (versionId: string, message: TranscriptMessage) => void
   appendTranscriptChunk: (versionId: string, messageId: string, chunk: string) => void
@@ -63,12 +65,13 @@ export function createConversationRunActions(
   get: GetGraph,
   {
     profileMutationAdmitted,
+    waitForBoardReplacementsToSettle,
     writeBoardState,
     commit,
     visitOutputVersions,
     startRun,
     settleRun,
-  }: BoardSaving & BoardCommits & BackgroundWrites & RunSettlement & Pick<GraphCore, 'startRun'>,
+  }: BoardSaving & ProfileAuthority & BoardCommits & BackgroundWrites & RunSettlement & Pick<GraphCore, 'startRun'>,
 ): ConversationRunActions {
   return {
     beginConversationRun: (conversationCardId, init) =>
@@ -187,6 +190,10 @@ export function createConversationRunActions(
       )
 
       return { runId, versionId }
+    },
+
+    waitForConversationBoard: async (ideaId) => {
+      await waitForBoardReplacementsToSettle(ideaId, false)
     },
 
     updateConversationProvenance: (runId, partial) => {
