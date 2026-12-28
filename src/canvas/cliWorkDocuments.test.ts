@@ -30,6 +30,14 @@ describe('local work previews', () => {
     expect(isCliPreviewImage('data:image/svg+xml;base64,YQ==')).toBe(false)
   })
 
+  it('reads only fences at the start of a line, up to the size limit', () => {
+    const contents = (text: string) => cliWorkArtifacts(text).map(artifact => artifact.content)
+    expect(contents('  ```\nx\n```\n')).toEqual([])
+    expect(contents('```\na\n  ```\n```x\nb\n``` \t\n')).toEqual(['a\n  ```\n```x\nb\n'])
+    expect(contents('```a`b\nx\n```\ny\n```\n')).toEqual(['y\n'])
+    expect(contents(`${'x'.repeat(512_000)}\n\`\`\`\ny\n\`\`\`\n`)).toEqual([])
+  })
+
   it('uses a safe leaf name on both platforms and hides path controls', () => {
     expect(cliWorkFileName('C:\\Private\\drafts\\Board.md')).toBe('Board.md')
     expect(cliWorkFileName('/home/name/notes/paper\u202egnp.md')).toBe('papergnp.md')

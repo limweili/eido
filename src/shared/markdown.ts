@@ -8,17 +8,17 @@ function escapeHtml(s: string): string {
 
 function restoreEscapedMarkdownTransport(md: string): string {
   if (!/\\n|&#(?:x0*20|0*32);/i.test(md)) return md
-  if (!/\\+(?:#{1,6}|[*_`\[\]])/.test(md)) return md
+  if (!/\\[#*_`\[\]]/.test(md)) return md
 
   return md
     .replace(/\\n/g, '\n')
-    .replace(/\\+(?=#{1,6}|[*_`\[\]])/g, '')
+    .replace(/(?<!\\)\\+(?=[#*_`\[\]])/g, '')
 }
 
 function restoreEscapedListMarkers(md: string): string {
   return md
-    .replace(/(^|\n)(\s*)\\(?=[-*+]\s)/g, '$1$2')
-    .replace(/(^|\n)(\s*\d+)\\\.(?=\s)/g, '$1$2.')
+    .replace(/(^|\n)([^\S\n]*)\\(?=[-*+]\s)/g, '$1$2')
+    .replace(/(^|\n)([^\S\n]*\d+)\\\.(?=\s)/g, '$1$2.')
 }
 
 export function normalizeMarkdownTransport(md: string): string {
@@ -57,7 +57,7 @@ function anchor(href: string, text: string): string {
 }
 
 const safeMarkdownSchemes = new Set(['http', 'https', 'mailto', 'tel', 'sms', 'eido'])
-const markdownLinkPattern = /\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g
+const markdownLinkPattern = /\[([^\]\n]+)(?:\]\(((?:[^()\s]|\([^()\s]*\))+)\))?/g
 
 export function isSafeMarkdownHref(href: string): boolean {
   const trimmed = unescapeMarkdownPunctuation(href.trim())
@@ -79,7 +79,7 @@ export function isDirectMarkdownHref(href: string): boolean {
 }
 
 const localFileHref = '#ai-file='
-const localLinkPattern = /\[([^\]\n]+)\]\((?:<([^<>\n]+)>|((?:[^()\n]|\([^()\n]*\))+))\)/g
+const localLinkPattern = /\[([^\]\n]+)(?:\]\((?:<([^<>\n]+)>|((?:[^()\n]|\([^()\n]*\))+))\))?/g
 const readableFile = /\.(?:md|markdown|html?|txt|log|csv|tsv|json|ya?ml|toml|xml|jsx?|tsx?|s?css|py|rs|go|java|c|h|cpp|swift|kt|sh|sql|diff|patch|pdf|png|jpe?g|gif|webp)(?:#L?\d[\w-]*|(?::\d+){1,2})?$/i
 
 export function linkLocalFiles(markdown: string): string {
@@ -109,11 +109,11 @@ function neutralizeUnsafeLinksInProse(markdown: string): string {
     (
       source: string,
       _text: string,
-      href: string,
+      href: string | undefined,
       offset: number,
       completeMarkdown: string,
     ) => {
-      if (isSafeMarkdownHref(href)) return source
+      if (href === undefined || isSafeMarkdownHref(href)) return source
       let precedingBackslashes = 0
       for (let index = offset - 1; completeMarkdown[index] === '\\'; index -= 1) {
         precedingBackslashes += 1
@@ -121,6 +121,42 @@ function neutralizeUnsafeLinksInProse(markdown: string): string {
       return precedingBackslashes % 2 === 1 ? source : `\\${source}`
     },
   )
+}
+
+function replaceCodeSpans(line: string, replace: (source: string) => string): string {
+  const runs = [...line.matchAll(/`+|[\r\u2028\u2029]/g)].map(({ 0: text, index }) => ({
+    start: index,
+    end: index + text.length,
+    ticks: text.startsWith('`') ? text.length : 0,
+    longestLater: 0,
+  }))
+  let longest = 0
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    const { ticks } = runs[index]
+    runs[index].longestLater = longest
+    longest = ticks && Math.max(longest, ticks)
+  }
+
+  let result = ''
+  let copied = 0
+  for (let index = 0; index < runs.length; index += 1) {
+    let run = runs[index]
+    let start = run.start
+    while (run.ticks && start < run.end) {
+      const half = Math.floor((run.end - start) / 2)
+      const size = Math.max(half, Math.min(run.end - start, run.longestLater))
+      if (!size) break
+      let end = start + size * 2
+      if (size > half) {
+        do run = runs[++index]
+        while (run.ticks < size)
+        end = run.start + size
+      }
+      result += line.slice(copied, start) + replace(line.slice(start, end))
+      copied = start = end
+    }
+  }
+  return result + line.slice(copied)
 }
 
 export function rewriteMarkdownProse(
@@ -148,12 +184,12 @@ export function rewriteMarkdownProse(
     }
 
     const codeSpans: string[] = []
-    const prose = line.replace(/(`+)(.*?)\1/g, (source) => (
+    const prose = replaceCodeSpans(line, (source) => (
       `\u0000${codeSpans.push(source) - 1}\u0000`
     ))
     return rewrite(prose).replace(
       /\u0000(\d+)\u0000/g,
-      (_, index: string) => rewriteCode(codeSpans[Number(index)]),
+      (source: string, index: string) => rewriteCode(codeSpans[Number(index)] ?? source),
     )
   }).join('\n')
 }
@@ -190,14 +226,14 @@ function isEscaped(backslashes: string): boolean {
 
 export function neutralizeMarkdownAngles(markdown: string): string {
   return rewriteMarkdownProse(markdown, (prose) => prose.replace(
-    /(\\*)</g,
+    /(?<!\\)(\\*)</g,
     (source, backslashes: string) => (isEscaped(backslashes) ? source : `${backslashes}\\<`),
   ))
 }
 
 export function restoreMarkdownAngles(markdown: string): string {
   return rewriteMarkdownProse(markdown, (prose) => prose.replace(
-    /(\\*)</g,
+    /(?<!\\)(\\*)</g,
     (source, backslashes: string) => (
       isEscaped(backslashes) ? `${backslashes.slice(1)}<` : source
     ),
@@ -212,8 +248,8 @@ function inline(s: string): string {
     .replace(/`([^`]+)`/g, (_, code: string) => keep(`<code>${code}</code>`))
     .replace(
       markdownLinkPattern,
-      (markdown: string, text: string, href: string) => {
-        if (!isSafeMarkdownHref(href)) return markdown
+      (markdown: string, text: string, href: string | undefined) => {
+        if (href === undefined || !isSafeMarkdownHref(href)) return markdown
         const label = text.replace(/\\(.)/g, (escaped: string, punctuation: string) => (
           escapableMarkdownPunctuation.has(punctuation) ? keep(punctuation) : escaped
         ))
@@ -268,6 +304,8 @@ function parseTableSeparator(line: string): string[] | null {
   return cells.every((cell) => /^:?-{3,}:?$/.test(cell)) ? cells : null
 }
 
+const MAX_FILLED_CELLS = 20_000
+
 function tableRow(cells: string[], tag: 'td' | 'th', separators: string[]): string {
   const scope = tag === 'th' ? ' scope="col"' : ''
   return '<tr>' + separators.map((separator, i) => {
@@ -292,7 +330,7 @@ type MarkdownListGroup = {
 }
 
 function listMarker(line: string): MarkdownListMarker | null {
-  const match = /^([ \t]*)(?:(\d+)\.|([-*+]))\s+(.*)$/.exec(line)
+  const match = /^([ \t]*)(?:(\d+)\.|([-*+]))\s+(?!\s)(.*)$/.exec(line)
   if (!match) return null
   return {
     indent: match[1].replace(/\t/g, '  ').length,
@@ -328,7 +366,7 @@ function parseListGroup(
 }
 
 function renderListItem(item: MarkdownListItem): string[] {
-  const task = item.type === 'ul' ? /^\[([ xX])\]\s+(.*)$/.exec(item.text) : null
+  const task = item.type === 'ul' ? /^\[([ xX])\]\s+(?!\s)(.*)$/.exec(item.text) : null
   const content = task
     ? `<label><input type="checkbox"${task[1].toLowerCase() === 'x' ? ' checked' : ''} disabled />${inline(task[2])}</label>`
     : inline(item.text)
@@ -356,17 +394,18 @@ function renderListMarkers(markers: readonly MarkdownListMarker[]): string[] {
   let index = 0
   while (index < markers.length) {
     const parsed = parseListGroup(markers, index)
-    rendered.push(...renderListGroup(parsed.group))
+    rendered.push(renderListGroup(parsed.group).join('\n'))
     index = parsed.nextIndex
   }
   return rendered
 }
 
 export function renderMarkdown(md: string): string {
-  const escaped = escapeHtml(normalizeMarkdownTransport(md))
+  const escaped = escapeHtml(normalizeMarkdownTransport(md.replace(/\0/g, '\ufffd')))
   const lines = escaped.split('\n')
   const out: string[] = []
 
+  let filledCells = 0
   let inCode = false
   let codeBuf: string[] = []
   let paraBuf: Array<{ text: string; hardBreak: boolean }> = []
@@ -384,7 +423,7 @@ export function renderMarkdown(md: string): string {
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i]
-    const line = raw.replace(/\s+$/, '')
+    const line = raw.trimEnd()
 
     if (/^```/.test(line.trim())) {
       if (inCode) {
@@ -417,7 +456,7 @@ export function renderMarkdown(md: string): string {
     }
 
     const headerCells = parseTableRow(line)
-    const separatorCells = i + 1 < lines.length ? parseTableSeparator(lines[i + 1].replace(/\s+$/, '')) : null
+    const separatorCells = i + 1 < lines.length ? parseTableSeparator(lines[i + 1].trimEnd()) : null
     if (headerCells && separatorCells && headerCells.length === separatorCells.length) {
       flushPara()
 
@@ -427,10 +466,12 @@ export function renderMarkdown(md: string): string {
 
       let rowIndex = i + 2
       while (rowIndex < lines.length) {
-        const rowLine = lines[rowIndex].replace(/\s+$/, '')
+        const rowLine = lines[rowIndex].trimEnd()
         const rowCells = parseTableRow(rowLine)
         if (!rowCells || rowLine.trim() === '') break
-        out.push(tableRow(rowCells, 'td', separatorCells))
+        filledCells += Math.max(0, separatorCells.length - rowCells.length)
+        out.push(tableRow(rowCells, 'td', filledCells > MAX_FILLED_CELLS
+          ? separatorCells.slice(0, rowCells.length) : separatorCells))
         rowIndex += 1
       }
 
@@ -446,7 +487,7 @@ export function renderMarkdown(md: string): string {
       continue
     }
 
-    const h = /^(#{1,6})\s+(.*)$/.exec(line)
+    const h = /^(#{1,6})\s+(?!\s)(.*)$/.exec(line)
     if (h) {
       flushPara()
       const level = h[1].length
@@ -466,26 +507,28 @@ export function renderMarkdown(md: string): string {
       const markers: MarkdownListMarker[] = []
       let row = i
       for (; row < lines.length; row += 1) {
-        const candidate = lines[row].replace(/\s+$/, '')
+        const candidate = lines[row].trimEnd()
         if (candidate.trim() === '') {
-          const next = lines.slice(row + 1).findIndex((nextLine) => nextLine.trim() !== '')
-          if (next < 0 || !listMarker(lines[row + 1 + next].replace(/\s+$/, ''))) break
+          let next = row + 1
+          while (next < lines.length && lines[next].trim() === '') next += 1
+          if (next === lines.length || !listMarker(lines[next].trimEnd())) break
+          row = next - 1
           continue
         }
         const marker = listMarker(candidate)
         if (!marker) break
         markers.push(marker)
       }
-      out.push(...renderListMarkers(markers))
+      out.push(renderListMarkers(markers).join('\n'))
       i = row - 1
       continue
     }
 
-    const trailingSlashes = /\\+$/.exec(line)?.[0].length ?? 0
+    const trailingSlashes = /(?<!\\)\\+$/.exec(line)?.[0].length ?? 0
     const slashHardBreak = trailingSlashes % 2 === 1
     paraBuf.push({
       text: (slashHardBreak ? line.slice(0, -1) : line).trim(),
-      hardBreak: / {2,}$/.test(raw) || slashHardBreak,
+      hardBreak: raw.endsWith('  ') || slashHardBreak,
     })
   }
 

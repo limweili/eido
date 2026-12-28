@@ -8,6 +8,7 @@ import {
   normalizeMarkdownTransport,
   renderMarkdown,
   restoreMarkdownAngles,
+  rewriteMarkdownProse,
 } from './markdown'
 
 describe('renderMarkdown', () => {
@@ -434,5 +435,61 @@ describe('links to files on this computer', () => {
     expect(linkLocalFiles('[odd](\ud800.md)')).toBe('[odd](\ud800.md)')
     expect(localFileTarget('https://example.org')).toBeUndefined()
     expect(localFileTarget('#ai-file=%E0%A4%A')).toBeUndefined()
+  })
+})
+
+describe('long repeated text', () => {
+  const run = (text: string, length = 60_000) => text.repeat(length / text.length)
+
+  it.each<[string, (markdown: string) => string, string]>([
+    ['blank lines', renderMarkdown, `a${run('\n')}`],
+    ['backslashes beside an escaped line break', normalizeMarkdownTransport, `\\n&#32;${run('\\')}`],
+    ['backslashes beside an escaped star', normalizeMarkdownTransport, `\\n\\*${run('\\')}x`],
+    ['backslashes before text', renderMarkdown, `${run('\\')}x`],
+    ['spaces inside a paragraph', renderMarkdown, `a\na${run(' ')}x`],
+    ['spaces inside a list item', renderMarkdown, `- a${run(' ')}x`],
+    ['spaces inside a table cell', renderMarkdown, `a|b\n---|---\na|${run(' ')}b`],
+    ['spaces after a heading mark', renderMarkdown, `#${run(' ')}x\ry`],
+    ['spaces after a list mark', renderMarkdown, `-${run(' ')}x\ry`],
+    ['spaces after a task mark', renderMarkdown, `- [ ]${run(' ')}x\ry`],
+    ['opening brackets', renderMarkdown, run('[')],
+    ['opening brackets beside local files', linkLocalFiles, run('[')],
+    ['code marks before text', linkLocalFiles, `a${run('`', 10_000)}${run('x', 10_000)}`],
+    ['backslashes in the editor', neutralizeMarkdownAngles, run('\\')],
+    ['backslashes leaving the editor', restoreMarkdownAngles, run('\\')],
+    ['blank lines between list items', renderMarkdown, `- a${run('\n', 30_000)}- b`],
+    ['a wide table with short rows', renderMarkdown, `${run('a|', 4_000)}\n${run('---|', 8_000)}\n${run('a|b\n', 12_000)}`],
+  ])('reads %s without stalling', (_name, read, markdown) => {
+    const start = performance.now()
+    read(markdown)
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
+  it('fills short table rows until the empty cells outgrow the text', () => {
+    const cells = (rows: number) => renderMarkdown(`${run('a|', 400)}\n${run('---|', 800)}\n${run('a|b\n', rows * 4)}`).match(/<td>/g)?.length
+    expect(cells(3)).toBe(600)
+    expect(cells(1_000)).toBe(101 * 200 + 899 * 2)
+  })
+
+  it('renders a list too long to pass as arguments', () => {
+    expect(renderMarkdown(run('- a\n', 600_000)).match(/<li>/g)).toHaveLength(150_000)
+  })
+
+  it('pairs code marks as the longest run that closes', () => {
+    const lines = ['a']
+    for (let index = 0; index < 3 ** 7; index += 1) lines.push(...['`', 'x', '\r'].map(next => lines[index] + next))
+    for (const line of lines) {
+      expect(rewriteMarkdownProse(line, prose => prose, code => `<${code}>`)).toBe(line.replace(/(`+)(.*?)\1/g, '<$&>'))
+    }
+  })
+
+  it('finds a link after brackets that lead nowhere', () => {
+    expect(linkLocalFiles('[a [b] [c [d](e.md)')).toBe('[a [b] [c [d](#ai-file=e.md)')
+    expect(renderMarkdown('[a](b[c)[d](https://eido.test)')).toContain('>d</a>')
+  })
+
+  it('keeps stray null characters from repeating without end', () => {
+    expect(renderMarkdown('`\u00000\u0000`')).toBe('<p><code>\ufffd0\ufffd</code></p>')
+    expect(linkLocalFiles('\u00005\u0000')).toBe('\u00005\u0000')
   })
 })
