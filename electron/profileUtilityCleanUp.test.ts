@@ -50,7 +50,6 @@ describe('Profile utility client readiness timer', () => {
       kind: 'ready',
       route: 'active-owner',
       state: 'ready',
-      profileId: 'profile-default',
       revision: 0,
     })
 
