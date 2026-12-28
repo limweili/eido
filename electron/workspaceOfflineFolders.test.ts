@@ -164,10 +164,9 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
   it('says so when the chosen folder does not answer', async () => {
     const { instance } = await open({ local: [''] }, '\\\\nas\\share\\new')
     network.offline.add('nas')
-    const added = instance.addBoardFolder('local').catch(error => String(error.message))
+    const added = instance.addBoardFolder('local')
     await giveUpWaiting(1)
-    expect(await added).toBe('The network folder did not answer')
-    await expect(instance.boardFolders('local')).resolves.toMatchObject({ folders: [{ name: 'local-0' }] })
+    await expect(added).resolves.toMatchObject({ refused: 'silent', folders: [{ name: 'local-0' }] })
   })
 
   describe('with a protected folder on a computer that cannot be reached', () => {

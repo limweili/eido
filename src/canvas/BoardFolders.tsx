@@ -18,7 +18,9 @@ const REFUSALS: Record<FolderRefusal, string> = {
   'hidden-share': 'Eido can’t tell if a network folder overlaps a read-only folder. Remove any missing folder first, or choose the folder by its path on this computer.',
   network: 'AI tools can’t read a network folder as read-only. Copy it to this computer first.',
   protected: 'Choose a project folder, not your home folder, a whole drive or share, or Eido’s own data.',
-  unchecked: 'Eido couldn’t compare this folder with your home folder and its own data, so nothing changed. If your home folder is on a network computer, check that it is on. If the folder is on this computer, choose it by its path here.',
+  unchecked: 'Eido couldn’t compare this folder with your home folder and its own data, so nothing changed. Check that you can open the folders that contain it. If your home folder or Eido’s data is on a network computer, check that it is on. If the folder is on this computer, choose it by its path here.',
+  silent: 'The computer or drive of that folder didn’t answer, so nothing changed. Check that it is on and connected, then try again.',
+  unusable: 'Eido couldn’t use that folder, so nothing changed. Check that it still exists and that you can open it, or choose another one.',
 }
 
 function folderStatus({ unchecked, silent, unavailable, readOnly }: BoardFolders['folders'][number]): string {
@@ -131,7 +133,7 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
           : state.refused ? REFUSALS[state.refused]
           : missing ? 'Reconnect the drive or choose the missing folder again.'
           : unreachable ? 'Check that the computer or drive is on and connected, and that the folder is still shared.'
-          : silent ? 'Eido couldn’t compare a folder with your home folder and its own data, so agents can’t use it. If your home folder is on a network computer, check that it is on.'
+          : silent ? 'Eido couldn’t compare a folder with your home folder and its own data, so agents can’t use it. Check that you can open the folders that contain it. If your home folder or Eido’s data is on a network computer, check that it is on.'
           : folderAccess(editable, readOnly)}
       </div>
     </div>

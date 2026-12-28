@@ -627,6 +627,19 @@ describe('native workspace binding and preview', () => {
     }
   })
 
+  it('says so when the chosen folder cannot be used, and keeps the folders it had', async () => {
+    let selection = workspace
+    const instance = createWorkspaceService({ chooseDirectory: async () => selection, homeDirectory: path.join(root, 'home') })
+    const first = await instance.addBoardFolder('board-a')
+    await writeFile(path.join(root, 'notes.md'), 'made up')
+    const unusual = path.join(root, 'back\\slash')
+    if (process.platform !== 'win32') await mkdir(unusual)
+    for (selection of [path.join(root, 'gone'), path.join(root, 'notes.md'), ...(process.platform === 'win32' ? [] : [unusual])]) {
+      await expect(instance.addBoardFolder('board-a')).resolves.toEqual({ ...first, refused: 'unusable' })
+    }
+    await expect(instance.boardFolders('board-a')).resolves.toEqual(first)
+  })
+
   it('does not turn a canceled or closed picker into authority', async () => {
     let finish: (value: string | null) => void = () => undefined
     const picker = vi.fn(() => new Promise<string | null>((resolve) => { finish = resolve }))
