@@ -1,17 +1,25 @@
 import { memo, type CSSProperties } from 'react'
 import '../styles/128-cli-preview.css'
 
-export type TextPlace = Readonly<{ piece: number; offset: number; end: boolean }>
+export type TextPlace = Readonly<{ piece: number; offset: number; end: boolean; height: number }>
 
 function isPlain(text: string): boolean {
   return /^[\t\n\r -~]*$/.test(text)
     && !text.split('\n').some(line => line.length > 1_000 && line.split(/[\t\r]/).length > 1_000)
 }
 
+const COMPLEX = String.raw`\u0300-\u036f\u0590-\u1dff\u200b-\u200f\u202a-\u202e\u2066-\u2069\ua4d0-\uabff\ud800-\udfff\ufb00-\ufdff\ufe70-\ufefe`
+const EAST_ASIAN = String.raw`\u2e80-\ua4cf\uac00-\ud7ff\uff00-\uffef`
+const NOT_COMPLEX = new RegExp(`[^${COMPLEX}]+`, 'g')
+const SCRIPT_RUNS = new RegExp(`[${COMPLEX}]+|[${EAST_ASIAN}]+|[^\\0-\\u024f\\u1e00-\\u1eff${COMPLEX}${EAST_ASIAN}]+`, 'g')
+
 export function isSlowToDraw(text: string): boolean {
   const special = text.replace(/[\0-~]+/g, '')
-  const complex = special.replace(/[^\u0300-\u036f\u0590-\u1dff\u200b-\u200f\u202a-\u202e\u2066-\u2069\ua4d0-\uabff\ud800-\udbff\ufb00-\ufdff\ufe70-\ufefe]+/g, '')
-  return special.length > 100_000 || complex.length > 20_000 || new Set(special).size > 2_500 || text.split(/[\t\r\n]/).length > 200_000
+  return special.length > 200_000
+    || new Set(special).size > 2_500
+    || (text.match(SCRIPT_RUNS)?.length ?? 0) > 75_000
+    || (text.match(/[^\t\n\r ]{100,}/g) ?? []).join('').replace(NOT_COMPLEX, '').length > 20_000
+    || text.split(/[\t\r\n]/).length > 200_000
 }
 
 export function textPieces(text: string): string[] {
@@ -40,7 +48,7 @@ export function textPlace(body: HTMLElement): TextPlace | undefined {
   if (!pieces.length) return undefined
   const after = pieces.findIndex(piece => distance(body, piece) < 0)
   const piece = Math.max(0, (after < 0 ? pieces.length : after) - 1)
-  return { piece, offset: distance(body, pieces[piece]), end: body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 2 }
+  return { piece, offset: distance(body, pieces[piece]), end: body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 2, height: body.scrollHeight }
 }
 
 export function drawSelectedText(body: HTMLElement): void {

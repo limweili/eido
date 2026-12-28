@@ -317,7 +317,8 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
         const node = event.currentTarget
         if (showSource) place.sourceTop = node.scrollTop
         else place.previewTop = node.scrollTop
-        place.text = textPlace(node) ?? place.text
+        if (place.text && place.text.height !== node.scrollHeight) showTextPlace(node, place.text)
+        else place.text = textPlace(node) ?? place.text
         place.left = node.scrollLeft
       }}
     >

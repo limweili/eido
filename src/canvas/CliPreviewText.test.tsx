@@ -81,9 +81,12 @@ describe('text in the side preview', () => {
 
   it.each([
     ['code with accents', '  const café = 1 // é\n'.repeat(45_000)],
-    ['a book in Chinese', '这是一个段落。\n'.repeat(12_000)],
+    ['a book in Chinese', '这是一个段落。\n'.repeat(28_000)],
     ['a readme with emoji', '## 🚀 Getting started ✅ now\n'.repeat(4_000)],
-    ['a long letter in Hindi', 'हमें फिर से बात करनी चाहिए। '.repeat(900)],
+    ['a book in Hindi', 'यह एक साधारण हिन्दी वाक्य है\n'.repeat(8_000)],
+    ['a book in Hebrew on one line', 'זהו משפט רגיל בעברית עם word '.repeat(8_000)],
+    ['a book in Vietnamese', 'Chúng ta cần nói lại về kích thước. '.repeat(15_000)],
+    ['a chat with emoji', 'Done 🎉👍 '.repeat(20_000)],
     ['plain text', 'a'.repeat(1_000_000)],
   ])('draws all of %s', (_, text) => {
     expect(isSlowToDraw(text)).toBe(false)
@@ -91,8 +94,11 @@ describe('text in the side preview', () => {
   })
 
   it.each([
-    ['very much special text', 'é'.repeat(100_000), 'é'],
-    ['much text in a complex script', 'ब'.repeat(20_000), 'ब'],
+    ['very much special text', 'é'.repeat(200_000), 'é'],
+    ['text that changes script very often', 'яa'.repeat(75_000), 'я'],
+    ['complex text that changes script very often', '语ब '.repeat(37_500), 'ब'],
+    ...Object.entries({ letters: 'ब', 'rare letters': '\ua98f', 'letter pairs': '\ufb4f', accents: '\u0301', joiners: '\u200d', 'direction marks': '\u202b', 'direction isolates': '\u2067', emoji: '😀', 'joined letters': '\ufefb' })
+      .map(([name, unit]) => [`complex ${name} without a space`, unit.repeat(20_000 / unit.length), unit]),
     ['very many different characters', Array.from({ length: 2_500 }, (_, i) => String.fromCharCode(0x4e00 + i)).join(''), 'é'],
     ['very many lines and tabs', 'a\tb\n'.repeat(99_999) + '\t', '\n'],
   ])('leaves %s undrawn until it is near the reader', (_, text, more) => {

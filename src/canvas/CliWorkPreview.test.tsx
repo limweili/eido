@@ -186,7 +186,7 @@ describe('switching between previewed files', () => {
       const top = pieces.includes(this) ? pieces.indexOf(this) * height - screen.getByLabelText('File contents').scrollTop : 0
       return new DOMRect(0, top, 0, 0)
     })
-    await openPreview('long.html', { kind: 'html', name: 'long.html', content: '<p>बबबब</p>\n'.repeat(6_000) })
+    await openPreview('long.html', { kind: 'html', name: 'long.html', content: '<p>बबबब</p>\n'.repeat(6_000) + 'ब'.repeat(20_001) })
     fireEvent.click(screen.getByRole('button', { name: 'View code' }))
     const body = screen.getByLabelText('File contents')
     body.scrollTop = 1_250
