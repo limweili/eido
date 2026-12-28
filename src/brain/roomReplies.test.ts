@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RoomMessage } from './askMode'
-import { readingOrder, replyExcerpt, replySelection, roomThreads, withReplyContext } from './roomReplies'
+import { plainWords, readingOrder, replyExcerpt, replySelection, roomThreads, withReplyContext } from './roomReplies'
 
 const root: RoomMessage = { id: 'a', role: 'user', text: '@all Plan a show', createdAt: '' }
 const answer: RoomMessage = { id: 'b', role: 'speaker', text: 'A **good** time for the show.', createdAt: '', replyTo: { id: root.id } }
@@ -33,6 +33,25 @@ describe('flat thread references', () => {
     expect(replyExcerpt(long)).toContain('first: claude-5.6-reception-report.html')
     expect(replyExcerpt(long)).not.toMatch(/[[\]()]/)
     expect(replyExcerpt(long).length).toBeLessThanOrEqual(120)
+  })
+
+  it.each([
+    ['[a [b](c) ![d](e) [f] (g) [h](i', 'a [b d [f] (g) [h](i'],
+    ['[a](b\n[c](d)', '[a](b\nc'],
+    ['[a\n[b](c)', '[a\nb'],
+    ['one\n\n # two\n\n  three\n1. **four**', 'one\ntwo\n\n  three\nfour'],
+    ['[](a) [b]() ![c](d)', '[](a) b c'],
+    ['1.5 million\n#tag\n-1\n>no', '1.5 million\n#tag\n-1\n>no'],
+    ['> one\n- two\n* three\n+ four\n__five__ ~~six~~ `seven`', 'one\ntwo\nthree\nfour\nfive six seven'],
+  ])('removes only complete Markdown from %j', (text, plain) => {
+    expect(plainWords(text)).toBe(plain)
+  })
+
+  it.each(['[', '[a](', '\n', '\n '])('reads a long run of %j without stalling', mark => {
+    const text = mark.repeat(120_000 / mark.length)
+    const start = performance.now()
+    expect(plainWords(text)).toBe(text)
+    expect(performance.now() - start).toBeLessThan(1_000)
   })
 
   it('keeps broken, future, interrupted and private references out of the quote and thread', () => {

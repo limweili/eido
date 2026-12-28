@@ -21,7 +21,9 @@ export function replySelection(message: RoomMessage, selected: string): RoomRepl
 }
 
 export function plainWords(text: string) {
-  return text.replace(/!?\[([^\]\n]+)\]\([^)\n]*\)/g, '$1').replace(/\*\*|__|~~|`|^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+  return text
+    .replace(/!?\[([^\]\n]+)(?:\]\([^)\n]*(\))?)?/g, (match, label: string, closed?: string) => closed ? label : match)
+    .replace(/\*\*|__|~~|`|^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+|(^\s+)/gm, '$1')
 }
 
 export function replyExcerpt(parent: RoomMessage, link?: RoomReply) {

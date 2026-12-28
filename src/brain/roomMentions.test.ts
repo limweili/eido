@@ -90,4 +90,70 @@ describe('flat mentions', () => {
   ])('does not turn examples and quotations into requests (%s)', text => {
     expect(roomMentions(text, team).targets.size).toBe(0)
   })
+
+  it.each([
+    ['“one” “two @Codex', 'a'],
+    ['‘one’ ‘two @Codex', 'a'],
+    ['“ask @Codex now” @Claude “', 'b'],
+    ['‘ask @Codex now’ @Claude ‘', 'b'],
+    ['<b @Codex> @Claude <', 'b'],
+    ['<b\n@Codex > @Claude', 'ab'],
+    ['@Codex<> @Claude', 'b'],
+    ['x > <!-- @Codex', ''],
+    ['x <pre @Codex', 'a'],
+    ['x <pre>@Codex', ''],
+    ['[one] [two @Codex](three) @Claude', 'b'],
+    ['[one\n@Codex](two) @Claude', 'ab'],
+    ['[one @Codex] (two)', 'a'],
+    ['[one](two @Codex', 'a'],
+    ['[one](two\n@Codex)', 'a'],
+    ['x ``one @Codex `` @Claude', 'b'],
+    ['x ``one @Codex ` @Claude', 'ab'],
+    ['x ```one @Codex ` @Claude', 'b'],
+    ['“one” “ask @Codex now”', ''],
+    ['‘one’ ‘ask @Codex now’', ''],
+    ['“@Codex', ''],
+    ['<@Codex', ''],
+    ['x > y <pre>ask @Codex </pre>', ''],
+    ['“</pre>@Codex', 'a'],
+    ['“‘’@Codex', 'a'],
+    ['</pre>@Codex', 'a'],
+    ['[]()@Codex', 'a'],
+    ['[one <!-- @Codex -->] x', ''],
+    ['<a <!-- @Codex\n--> x', ''],
+    ['[a](b <!-- @Codex\n)', ''],
+    ['[<!--](x) @Codex', 'a'],
+    ['<x @Codex\ny>', 'a'],
+    ['[] @Codex](x)', 'a'],
+    ['http://a.test/x,@Codex', ''],
+    ['HTTPS://a.test/x,@Codex', ''],
+    ['`one\n@Codex ` x', ''],
+  ])('reads marks that close and marks that do not (%s)', (text, targets) => {
+    expect([...roomMentions(text, team).targets].join('')).toBe(targets)
+  })
+
+  it.each([
+    ['“', 30_000],
+    ['‘', 30_000],
+    ['[', 300_000],
+    ['<', 80_000],
+    ['<pre ', 120_000],
+    ['[a](', 120_000],
+    ['`', 240_000],
+  ])('reads a long run of %s without stalling', (mark, length) => {
+    const start = performance.now()
+    expect([...roomMentions(`@Codex ${mark.repeat(length / mark.length)}${'x'.repeat(length)}`, team).targets]).toEqual(['a'])
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
+  it.each(['“', '‘', '<'])('reads no name that runs into an unclosed %s', mark => {
+    expect([...roomMentions(`@Nobody${mark}`, team).unknown]).toEqual([])
+  })
+
+  it('reads many opening quotes of one kind before a closing quote of the other', () => {
+    const start = performance.now()
+    expect([...roomMentions(`@Codex ${'“'.repeat(30_000)}’ ${'‘'.repeat(30_000)}`, team).targets]).toEqual(['a'])
+    expect([...roomMentions(`@Codex ${'‘'.repeat(30_000)}” ${'“'.repeat(30_000)}`, team).targets]).toEqual(['a'])
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
 })

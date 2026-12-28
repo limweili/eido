@@ -37,3 +37,11 @@ it('keeps every character of the message', () => {
   const html = renderMarkdown(text)
   expect(markMentions(html, tags(text)).replace(/<\/?span[^>]*>/g, '')).toBe(html.replace(/<\/?span[^>]*>/g, ''))
 })
+
+it.each(['“', '‘'])('marks tags beside a long run of %s without stalling', quote => {
+  const start = performance.now()
+  const text = `${quote}@Claude${quote === '“' ? '”' : '’'} ${quote.repeat(30_000)} @Claude`
+  const { parts } = splitMentions(text, 'Claude=0')
+  expect([parts.length, parts[1], parts.join('') === text]).toEqual([3, '@Claude', true])
+  expect(performance.now() - start).toBeLessThan(1_000)
+})
