@@ -257,8 +257,8 @@ export function createBoardCommits(
             redoStack: [],
           }
           : {
-              undoStack: rebaseUndoStackForAuthoritativeUpdate(s.undoStack, base, next),
-              redoStack: rebaseUndoStackForAuthoritativeUpdate(s.redoStack, base, next),
+              undoStack: rebaseUndoStackForAuthoritativeUpdate(s.undoStack, 'undo', base, next),
+              redoStack: rebaseUndoStackForAuthoritativeUpdate(s.redoStack, 'redo', base, next),
             }
         : null),
     }))
