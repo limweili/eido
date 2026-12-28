@@ -585,6 +585,25 @@ function buildGuiBoardDelta(base: SavedBoard, next: SavedBoard): GuiBoardDelta |
   }
 }
 
+function withOriginsOfKeptMods(
+  merged: ReturnType<typeof mergeLiveProfileAuthority>,
+  savedOrigins: Readonly<Record<string, GuiNewModOrigin>>,
+  knownOrigins: Readonly<Record<string, GuiNewModOrigin>>,
+): ReturnType<typeof mergeLiveProfileAuthority> {
+  const keptOrigins = Object.values(merged.boards).flatMap((board) => board.cards.flatMap((card) => {
+    const origin = card.modV2 && !savedOrigins[card.id] ? knownOrigins[card.id] : undefined
+    return origin ? [[card.id, origin] as const] : []
+  }))
+  if (keptOrigins.length === 0) return merged
+  return Object.freeze({
+    ...merged,
+    projection: captureProfileGuiInertJson({
+      ...merged.projection,
+      newModOrigins: { ...Object.fromEntries(keptOrigins), ...merged.projection.newModOrigins },
+    }, '$rendererProfileProjection'),
+  })
+}
+
 function captureChangedParts(base: SavedBoard, edited: SavedBoard): SavedBoard {
   return Object.freeze(Object.fromEntries(Object.entries(edited).map(([part, value]) => [
     part,
@@ -2082,10 +2101,14 @@ export function createProfileRendererPersistence(
             previousAuthority.projection,
             previousAuthority.boards,
           )
-          mergedLiveState = mergeLiveProfileAuthority(
-            base,
-            held ?? base,
-            Object.freeze({ projection: candidate.projection, boards: candidate.boards }),
+          mergedLiveState = withOriginsOfKeptMods(
+            mergeLiveProfileAuthority(
+              base,
+              held ?? base,
+              Object.freeze({ projection: candidate.projection, boards: candidate.boards }),
+            ),
+            candidate.modOrigins,
+            nativeModOrigins!,
           )
           nextHydration = hydrationFromState(
             mergedLiveState.projection,
