@@ -154,6 +154,11 @@ function isAvoidedMod(context: InputContext, card: Card): boolean {
   return routes.length > 0 && routes.every(Boolean)
 }
 
+function someGroupWasCut({ graph, run }: InputContext): boolean {
+  const cut = [...(run.contextBudget?.compactedCardIds ?? []), ...(run.contextBudget?.droppedCardIds ?? [])]
+  return cut.some((id) => (graph.cardById(id)?.kind ?? 'group') === 'group')
+}
+
 function isCoveredByGroup(context: InputContext, card: Card): boolean {
   const group = card.groupId && card.kind !== 'mod' && context.connections.has(card.groupId)
     ? context.graph.cardById(card.groupId) : undefined
@@ -191,7 +196,8 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const sawOriginal = originallySelected && !originallyDropped
   const originalMatches = sawOriginal && (original ? original.hash === sourceHash : assets.length === 0)
   const originalFull = originalMatches && links.length === 0
-    && ((groupId !== undefined && original?.label === cardLabel(card) && !originallySummarized)
+    && ((groupId !== undefined && original?.label === cardLabel(card) && !originallySummarized
+      && !someGroupWasCut(context))
       || originalContains(context, card, entry, body, role))
   const onlyMods = groupMods !== '' && !groupContentMembers(context.graph.membersOf(card.id)).length
   const needsSummary = groupMode === 'compress' && !isGroupDigestCurrent(context.board, card)

@@ -269,6 +269,69 @@ describe('explicit follow-up context snapshots', () => {
       expect(suggested({ ...before, runs: [run], connections: [] })).toEqual([])
     })
 
+    describe('when the first answer did not get a Group in full', () => {
+      const second = card('second', '', { kind: 'group' })
+      const resident = card('resident', 'Other fact', { groupId: 'second' })
+      const cut = (list: 'compactedCardIds' | 'droppedCardIds', links: Connection[]) => {
+        const before = frozenBoard([group, member, second, resident], links)
+        const run = { ...before.runs[0], contextBudget: { compactedCardIds: [], droppedCardIds: [], [list]: ['group'] } as unknown as RunRecord['contextBudget'] }
+        return { ...before, runs: [run] }
+      }
+      const drop = (board: SavedBoard) => materializeFollowUpInput(board, 'version', 'member')
+
+      it.each(['compactedCardIds', 'droppedCardIds'] as const)('offer a Card that moved to a Group without a Connection (%s)', (list) => {
+        const moved = swap(cut(list, [connection('group')]), { ...member, groupId: 'second' })
+        expect(suggested(moved)).toContain('member')
+        expect(drop(moved)).toMatchObject({ ok: true })
+      })
+
+      it.each(['compactedCardIds', 'droppedCardIds'] as const)('accept a Card that moved to another used Group (%s)', (list) => {
+        const moved = swap(cut(list, [connection('group'), connection('second')]), { ...member, groupId: 'second' })
+        expect(suggested(moved)).toContain('second')
+        expect(drop(moved)).toMatchObject({ ok: true })
+      })
+
+      it('accept a moved Card after its old Group is deleted', () => {
+        const moved = swap(cut('compactedCardIds', [connection('group')]), { ...member, groupId: 'second' })
+        expect(drop({ ...moved, cards: moved.cards.filter(({ id }) => id !== 'group'), connections: [] })).toMatchObject({ ok: true })
+      })
+
+      it('keep a moved Card quiet if only a single Card was shortened', () => {
+        const before = frozenBoard([group, member, second, card('note', 'Note')], [connection('group'), connection('note')])
+        const run = { ...before.runs[0], contextBudget: { compactedCardIds: ['note'], droppedCardIds: [] } as unknown as RunRecord['contextBudget'] }
+        const moved = swap({ ...before, runs: [run] }, { ...member, groupId: 'second' })
+        expect(state(moved, 'member')?.state).toBe('already-included')
+      })
+    })
+
+    it('can be added in full after they were shortened alone and then moved into a Group', () => {
+      const before = frozenBoard([group, card('member', 'Fact')], [connection('member')])
+      const run = { ...before.runs[0], compiledInstruction: 'A short form', contextBudget: { compactedCardIds: ['member'], droppedCardIds: [] } as unknown as RunRecord['contextBudget'] }
+      const live = { ...swap({ ...before, runs: [run] }, member), connections: [connection('group')] }
+      expect(state(live, 'member')?.state).toBe('summarized')
+    })
+
+    it('keep the meaning of their own Connection inside a Group', () => {
+      const board = frozenBoard([group, member], [connection('group'), connection('member', 'ask', { polarity: 'pushesAgainst', reason: 'Too costly' })])
+      const input = materializeFollowUpInput(board, 'version', 'member', { resend: true })
+      expect(state(board, 'member')?.role).toBe('avoid')
+      expect(input).toMatchObject({ ok: true, input: { text: expect.stringContaining('explored dead ends') } })
+      expect(input).toMatchObject({ ok: true, input: { text: expect.stringContaining('Too costly') } })
+    })
+
+    it('are suggested after a change when their Group has no Connection any more', () => {
+      const before = { ...frozenBoard([group, member], [connection('group')]), connections: [] }
+      expect(suggested(swap(before, { ...member, blocks: [{ id: 'new', text: 'New fact' }] }))).toContain('member')
+    })
+
+    it('are not suggested when they are new in a Group that is too large', () => {
+      const huge = card('huge', 'x'.repeat(FOLLOW_UP_INPUT_LIMITS.maxTextLength), { groupId: 'group' })
+      const before = frozenBoard([group, member, huge], [connection('group')])
+      const live = { ...before, cards: [...before.cards, card('fresh', 'Fresh', { groupId: 'group' })] }
+      expect(suggested(live)).toEqual([])
+      expect(state(live, 'fresh')).toMatchObject({ state: 'available', suggested: false })
+    })
+
     it('take the strength of their Group when a person adds one', () => {
       const board = frozenBoard([group, member], [connection('group', 'ask', { strength: 'weak' })])
       expect(state(board, 'member')?.role).toBe('light')
