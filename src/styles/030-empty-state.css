@@ -40,8 +40,12 @@
   min-width: 0;
   justify-content: space-between;
 }
-.make-room-name {
+.make-room-board {
+  display: grid;
   min-width: 0;
+  text-align: start;
+}
+.make-room-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

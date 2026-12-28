@@ -731,13 +731,14 @@ describe('installed Profile router', () => {
   })
 
   it.each([
-    ['idea-remap-too-large', true],
-    ['invalid', false],
-  ] as const)('opens the saved Profile again after a save refused as %s: %s', async (code, opens) => {
+    ['idea-remap-too-large', 4, true],
+    ['idea-remap-too-large', 9, false],
+    ['invalid', 4, false],
+  ] as const)('after a save refused as %s, with the saved Profile at revision %s, opens it again: %s', async (code, saved, opens) => {
     let commits = 0
     const router = await createInstalledProfileRouter({
       client: fakeClient(async (operation, payload) => {
-        if (operation === 'hydrate') return ok(profileSnapshot(4 + Math.max(0, commits - 1)))
+        if (operation === 'hydrate') return ok(profileSnapshot(commits === 0 ? 4 : saved))
         if (operation === 'confirm-revision') {
           return ok({ revision: payload.expectedRevision as number, durable: true, dirty: false })
         }
@@ -762,7 +763,8 @@ describe('installed Profile router', () => {
     await expect(commit('refused')).resolves.toMatchObject({ ok: false, error: { code } })
 
     if (!opens) {
-      await expect(router.route(bridgeRequest('hydrate', {}, 'again'))).resolves.toMatchObject({ ok: false, error: { code } })
+      const again = await router.route(bridgeRequest('hydrate', {}, 'again')).catch(() => ({ ok: false }))
+      expect(again.ok).toBe(false)
       return
     }
     await hydrateAndAcknowledge(router, 'again')

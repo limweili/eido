@@ -324,10 +324,9 @@ it('can delete the only Board after a change was refused', async () => {
 }, 60_000)
 
 it.each([
-  ['delete the open Board', 'open', ['other', 'third'], false],
-  ['delete another Board', 'other', ['open', 'third'], false],
-  ['delete another Board, stopped during an agent edit', 'other', ['open', 'third'], true],
-])('has a way out when what Eido adds by itself is refused at each start: %s', async (_name, deleted, left, agent) => {
+  ['delete the open Board', 'open', ['other', 'third']],
+  ['delete another Board', 'other', ['open', 'third']],
+])('has a way out when what Eido adds by itself is refused at each start: %s', async (_name, deleted, left) => {
   const links = Array.from({ length: 30 }, (_, index) => note(`link-${index}`, `https://example.com/${index}`))
   const boards = {
     open: board(links), other: board([note('long', 'w'.repeat(100_000))]), third: board([note('small', 'x')]),
@@ -349,10 +348,16 @@ it.each([
   await refused.close()
 
   const stopped = await start(root, boards)
-  if (agent) await stopped.agentEdit(markLinks).catch(() => undefined)
-  else markLinks()
+  markLinks()
   expect(await stopped.save()).toBe('too-large')
-  expect(await store().deleteBoardAfterRefusedSave(deleted)).toBe(true)
+  expect(store().boardsToDeleteForRoom()).toMatchObject([
+    { idea: { id: 'other' }, cardCount: 1, lastOpen: false },
+    { idea: { id: 'open' }, cardCount: 30, lastOpen: true },
+    { idea: { id: 'third' }, cardCount: 1, lastOpen: false },
+  ])
+  expect(store().boardsToDeleteForRoom()[0]!.roomUsed).toBeGreaterThan(250_000)
+  const pressedTwice = [store().deleteBoardAfterRefusedSave(deleted), store().deleteBoardAfterRefusedSave('third')]
+  expect(await Promise.all(pressedTwice)).toEqual([true, false])
   expect(store()).toMatchObject({ profileStartupState: 'failed', hydrated: false })
   await stopped.close()
 

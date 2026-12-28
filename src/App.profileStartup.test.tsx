@@ -36,8 +36,9 @@ describe('installed Profile startup surfaces', () => {
   ])('deletes a Board only after a yes when a change had no room: %s', async (_name, works, title, hint) => {
     const user = userEvent.setup()
     const at = '2026-07-19T02:30:00.000Z'
-    const ideas = ['Plan', 'Photos'].map((name) => ({
-      id: name.toLowerCase(), name, createdAt: at, updatedAt: at, lastOpenedAt: at,
+    const boardsToDeleteForRoom = () => [['photos', 12, 40, false], ['plan', 1, 0, true]].map(([id, cardCount, size, lastOpen]) => ({
+      idea: { id: id as string, name: 'Untitled idea', createdAt: at, updatedAt: at, lastOpenedAt: at },
+      cardCount: cardCount as number, roomUsed: (size as number) * 1024 * 1024, lastOpen: lastOpen as boolean,
     }))
     let finish = (_deleted: boolean) => {}
     const deleteBoardAfterRefusedSave = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve }))
@@ -47,11 +48,15 @@ describe('installed Profile startup surfaces', () => {
       .mockResolvedValueOnce({ missingFiles: 0 })
       .mockResolvedValueOnce({ missingFiles: 2 })
     const before = useGraph.getState()
-    useGraph.setState({ profileStartupErrorKind: 'too-large', ideas, deleteBoardAfterRefusedSave, backUpAfterRefusedSave })
+    useGraph.setState({ profileStartupErrorKind: 'too-large', boardsToDeleteForRoom, deleteBoardAfterRefusedSave, backUpAfterRefusedSave })
     render(<OverlayProvider><ProfileStartupSurface state="failed" /></OverlayProvider>)
     const answer = async (name: string) => {
-      await user.click(screen.getByRole('button', { name: 'Delete Photos' }))
-      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name }))
+      await user.click(screen.getByRole('button', { name: /^Delete Untitled idea, .* 12 cards · about 40 MB$/ }))
+      const question = await screen.findByRole('dialog')
+      expect(question).toHaveTextContent('Delete "Untitled idea"?')
+      expect(question).toHaveTextContent('12 cards · about 40 MB.')
+      expect(question).toHaveTextContent(words.boardDeleteForRoomConsequence)
+      await user.click(within(question).getByRole('button', { name }))
     }
 
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeTitle)
@@ -69,7 +74,7 @@ describe('installed Profile startup surfaces', () => {
 
     await answer(words.deleteIdea)
     expect(await screen.findByText(words.deletingBoardForRoom)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete Plan' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /1 card · less than 1 MB · last open$/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: words.backupAllBoards })).toBeDisabled()
     await act(async () => finish(works))
     expect(screen.getByRole('alert')).toHaveTextContent(title)
@@ -77,7 +82,7 @@ describe('installed Profile startup surfaces', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
     expect(deleteBoardAfterRefusedSave.mock.calls).toEqual([['photos']])
     useGraph.setState({
-      profileStartupErrorKind: null, ideas: before.ideas,
+      profileStartupErrorKind: null, boardsToDeleteForRoom: before.boardsToDeleteForRoom,
       deleteBoardAfterRefusedSave: before.deleteBoardAfterRefusedSave,
       backUpAfterRefusedSave: before.backUpAfterRefusedSave,
     })

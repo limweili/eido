@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useGraph } from '../graph/store'
-import type { IdeaSummary } from '../graph/types'
-import { filesMissingFromExportMessage, words } from '../shared/words'
+import { boardForRoomDetails, filesMissingFromExportMessage, words } from '../shared/words'
 import { useDialogs } from '../ui/overlays'
 import { Button, StateWord } from '../ui/primitives'
+import { formatCondensedDate } from './BoardsPopover'
 
 const messages = {
   refused: { title: words.profileChangeTooLargeTitle, hint: words.profileChangeTooLargeHint },
@@ -12,7 +12,12 @@ const messages = {
 }
 
 export function MakeRoom() {
-  const boards = useGraph((store) => store.ideas)
+  const listBoards = useGraph((store) => store.boardsToDeleteForRoom)
+  const boards = useMemo(() => listBoards().map(({ idea, cardCount, roomUsed, lastOpen }) => ({
+    id: idea.id,
+    name: idea.name,
+    details: boardForRoomDetails(formatCondensedDate(idea.updatedAt), cardCount, roomUsed, lastOpen),
+  })), [listBoards])
   const deleteBoard = useGraph((store) => store.deleteBoardAfterRefusedSave)
   const backUp = useGraph((store) => store.backUpAfterRefusedSave)
   const dialogs = useDialogs()
@@ -35,10 +40,10 @@ export function MakeRoom() {
     } else setBackupResult(words.backupForRoomSaved)
   }
 
-  const confirmDelete = async (board: IdeaSummary) => {
+  const confirmDelete = async (board: typeof boards[number]) => {
     const confirmed = await dialogs.confirm({
       title: `${words.deleteIdea} "${board.name}"?`,
-      message: words.boardDeleteForRoomConsequence,
+      message: `${board.details}. ${words.boardDeleteForRoomConsequence}`,
       confirmLabel: words.deleteIdea,
       tone: 'danger',
     })
@@ -65,12 +70,15 @@ export function MakeRoom() {
               <p className="t-hint" role="status">{backupResult}</p>
               {boards.map((board) => (
                 <div key={board.id} className="idea-row">
-                  <span className="make-room-name t-value">{board.name}</span>
+                  <span className="make-room-board">
+                    <span className="make-room-name t-ui" title={board.name}>{board.name}</span>
+                    <span className="t-value">{board.details}</span>
+                  </span>
                   {deletingId === board.id ? (
                     <StateWord tone="running">{words.deletingBoardForRoom}</StateWord>
                   ) : (
                     <Button
-                      aria-label={`${words.deleteIdea} ${board.name}`}
+                      aria-label={`${words.deleteIdea} ${board.name}, ${board.details}`}
                       disabled={busy}
                       onClick={() => void confirmDelete(board)}
                     >

@@ -1,5 +1,8 @@
 import { newId } from '../../shared/ids'
 import { saveIdeaBoard } from '../save'
+import { profileRoomUsed } from '../../persistence/profileRoom'
+import type { ProfileRendererPersistence } from '../profileRendererPersistence'
+import type { IdeaSummary } from '../types'
 import type { SetGraph, GetGraph } from './types'
 import { packagedDeletingIds, sessionModOrigins, stagedModOrigins, shared } from './sharedState'
 import type { BoardSaving } from './boardSaving'
@@ -9,10 +12,18 @@ import { flushDeferredPackagedProfileState, schedulePackagedProfileState } from 
 import { packagedProfilePersistence } from './profileSession'
 import { trackActiveProfileTransition } from './profileTransitions'
 
+export type BoardToDeleteForRoom = Readonly<{
+  idea: IdeaSummary
+  cardCount: number
+  roomUsed: number
+  lastOpen: boolean
+}>
+
 export type SaveRecoveryActions = {
   retrySave: () => Promise<void>
   restoreProfileRecovery: (candidateId: string) => Promise<void>
   startFreshProfile: () => Promise<void>
+  boardsToDeleteForRoom: () => readonly BoardToDeleteForRoom[]
   deleteBoardAfterRefusedSave: (id: string) => Promise<boolean>
   backUpAfterRefusedSave: () => Promise<Readonly<{ missingFiles: number }> | 'cancelled' | 'failed'>
 }
@@ -28,6 +39,20 @@ export function createSaveRecoveryActions(
     reconcilePackagedProfileAuthority,
   }: BoardSaving & FollowUpDestinations & ProfileAuthority,
 ): SaveRecoveryActions {
+  let savedProfileIsOpen = false
+  const withSavedProfile = async <Result>(use: (saved: ProfileRendererPersistence) => Promise<Result>): Promise<Result | null> => {
+    if (savedProfileIsOpen) return null
+    savedProfileIsOpen = true
+    try {
+      const saved = await packagedProfilePersistence()?.openSavedProfileAfterRefusedSave?.()
+      return saved ? await use(saved) : null
+    } catch {
+      return null
+    } finally {
+      savedProfileIsOpen = false
+    }
+  }
+
   return {
     retrySave: async () => {
       const profilePersistence = packagedProfilePersistence()
@@ -102,14 +127,20 @@ export function createSaveRecoveryActions(
       }, { replacesActiveBoard: true })
     },
 
+    boardsToDeleteForRoom: () => {
+      const boards = packagedProfilePersistence()?.getCachedBoards?.() ?? {}
+      const { ideas, currentIdeaId } = get()
+      return ideas.map((idea) => ({
+        idea,
+        cardCount: boards[idea.id]?.cards.length ?? 0,
+        roomUsed: profileRoomUsed(boards[idea.id]),
+        lastOpen: idea.id === currentIdeaId,
+      })).sort((left, right) => right.roomUsed - left.roomUsed)
+    },
+
     deleteBoardAfterRefusedSave: async (id) => {
-      try {
-        const saved = await packagedProfilePersistence()?.openSavedProfileAfterRefusedSave?.()
-        if (!saved) return false
-        await saved.deleteIdea(id, { inOneSave: true })
-      } catch {
-        return false
-      }
+      const hydration = await withSavedProfile((saved) => saved.deleteIdea(id, { inOneSave: true }))
+      if (!hydration) return false
       if (typeof window !== 'undefined') {
         void window.eidoWorkspaces?.forgetBoardFolders?.(id).catch(() => undefined)
       }
@@ -117,14 +148,9 @@ export function createSaveRecoveryActions(
     },
 
     backUpAfterRefusedSave: async () => {
-      try {
-        const saved = await packagedProfilePersistence()?.openSavedProfileAfterRefusedSave?.()
-        if (!saved) return 'failed'
-        const result = await saved.exportPortable({ operationId: newId('profile-export') })
-        return 'cancelled' in result ? 'cancelled' : { missingFiles: result.missingFiles }
-      } catch {
-        return 'failed'
-      }
+      const result = await withSavedProfile((saved) => saved.exportPortable({ operationId: newId('profile-export') }))
+      if (!result) return 'failed'
+      return 'cancelled' in result ? 'cancelled' : { missingFiles: result.missingFiles }
     },
 
     startFreshProfile: async () => {

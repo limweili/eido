@@ -1191,6 +1191,19 @@ describe('Profile renderer persistence', () => {
     )
   })
 
+  it.each([['idea-remap-too-large', 2], ['busy', 1]] as const)('opens the saved Profile again only after a save without room: %s', async (code, hydrations) => {
+    const bridge = bridgeWith(profileSnapshot(), { commitGuiProjection: vi.fn(async () => profileServiceFailure(code)) })
+    const persistence = connectStateSink(selectProfileRendererPersistence({ eidoDesktop: true, eidoProfile: bridge }))
+    await persistence.hydrate()
+    persistence.schedule({
+      activeIdeaId: 'idea-one', ideas: profileSnapshot().ideas, userModTemplates: [USER_MOD], newModOrigins: {},
+      board: { ...BOARD, updatedAt: '2026-07-19T00:20:00.000Z' },
+    })
+    await expect(persistence.flush()).rejects.toThrow()
+    await persistence.openSavedProfileAfterRefusedSave!().catch(() => undefined)
+    expect(bridge.hydrate).toHaveBeenCalledTimes(hydrations)
+  })
+
   it('blocks all recovery IPC after renderer persistence enters a terminal state', async () => {
     const inspectRecovery = vi.fn(async () => {
       throw new Error('must not be called')

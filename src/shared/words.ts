@@ -865,6 +865,16 @@ export function boardCreateFromSearchLabel(name: string) {
   return `Create "${name}"`
 }
 
+export function boardForRoomDetails(when: string, cardCount: number, bytes: number, lastOpen: boolean) {
+  const megabytes = Math.round(bytes / (1024 * 1024))
+  return [
+    when,
+    ideaCardCountLabel(cardCount),
+    megabytes < 1 ? 'less than 1 MB' : `about ${megabytes} MB`,
+    lastOpen && 'last open',
+  ].filter(Boolean).join(' · ')
+}
+
 export function boardWindowCountLabel(boardCount: number, cardCount: number) {
   const boardWord = boardCount === 1 ? 'board' : 'boards'
   const cardWord = cardCount === 1 ? words.groupItemSingular : words.groupItemPlural

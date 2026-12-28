@@ -70,7 +70,7 @@ function isSavedBoard(value: unknown): value is SavedBoard {
   )
 }
 
-function formatCondensedDate(value: string): string {
+export function formatCondensedDate(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
   const startOfDay = (of: Date) => new Date(of.getFullYear(), of.getMonth(), of.getDate()).getTime()
