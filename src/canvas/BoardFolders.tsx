@@ -15,6 +15,7 @@ const FolderTrigger = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef<typ
 const REFUSALS: Record<FolderRefusal, string> = {
   overlap: 'A read-only folder can’t be inside an editable folder, or contain one.',
   'other-drive': 'A read-only folder can’t have the same path as an editable folder on another drive.',
+  'hidden-share': 'Eido can’t tell if a network folder overlaps a read-only folder. Remove any missing folder first, or choose the folder by its path on this computer.',
   network: 'AI tools can’t read a network folder as read-only. Copy it to this computer first.',
 }
 

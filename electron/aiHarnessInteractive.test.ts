@@ -110,7 +110,7 @@ describe('interactive CLI transport', () => {
   })
 
   it.each([
-    ['eido/0.161.0 (Windows)', false], ['eido/unknown', false], ['', false], ['eido/0.162.0 (Windows)', true], ['eido/1.0.0', true],
+    ['eido/0.161.0 (Windows)', false], ['eido/0.99.0 (Windows)', false], ['eido/unknown', false], ['', false], ['eido/0.162.0 (Windows)', true], ['eido/1.0.0', true],
   ])('sends nothing to a Codex too old to protect a read-only folder on Windows (%s)', async (userAgent, starts) => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     onTestFinished(() => { Object.defineProperty(process, 'platform', platform) })
