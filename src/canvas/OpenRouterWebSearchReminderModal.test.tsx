@@ -3,11 +3,12 @@
 import '@testing-library/jest-dom/vitest'
 import { ReactFlowProvider } from '@xyflow/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { useGraph } from '../graph/store'
 import { words } from '../shared/words'
-import { OverlayProvider } from '../ui/overlays'
+import { OverlayProvider, useHasOpenModal } from '../ui/overlays'
 import { Board } from './Board'
 import { OpenRouterWebSearchReminderModal } from './OpenRouterWebSearchReminderModal'
 
@@ -38,6 +39,12 @@ function renderReminder() {
   )
   const { rerender } = render(modal(true))
   return { ...callbacks, close: () => rerender(modal(false)) }
+}
+
+function OpenModalProbe({ onCommit }: { onCommit: (hasOpenModal: boolean) => void }) {
+  const hasOpenModal = useHasOpenModal()
+  useEffect(() => onCommit(hasOpenModal), [hasOpenModal, onCommit])
+  return null
 }
 
 describe('OpenRouterWebSearchReminderModal', () => {
@@ -97,10 +104,12 @@ describe('OpenRouterWebSearchReminderModal', () => {
     })
 
     const callbacks = { onConfirm: vi.fn(), onOpenSettings: vi.fn(), onClose: vi.fn() }
+    const onOpenModalCommit = vi.fn()
     const tree = (open: boolean) => (
       <OverlayProvider>
         <ReactFlowProvider>
           <Board theme="light" reducedMotion />
+          <OpenModalProbe onCommit={onOpenModalCommit} />
           <OpenRouterWebSearchReminderModal open={open} {...callbacks} />
         </ReactFlowProvider>
       </OverlayProvider>
@@ -129,6 +138,7 @@ describe('OpenRouterWebSearchReminderModal', () => {
 
     rerender(tree(false))
     await waitFor(() => expect(document.querySelector('.e-overlay-backdrop')).toBeNull())
+    await waitFor(() => expect(onOpenModalCommit).toHaveBeenLastCalledWith(false))
     fireEvent.keyDown(window, { key: 'Delete' })
     await waitFor(() => {
       expect(useGraph.getState().cards.some((card) => card.id === cardId)).toBe(false)

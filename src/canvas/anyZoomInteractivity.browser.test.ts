@@ -72,10 +72,6 @@ async function seedMapBoard(page: Page) {
     })
   }, FAR_CARD)
 
-  await page.waitForFunction(() => {
-    const layer = document.querySelector<HTMLElement>('[data-board-overview-layer]')
-    return Number(layer?.dataset.renderedCardCount ?? 0) > 0
-  })
   for (let pin = 0; pin < 2; pin += 1) {
     await page.evaluate((zoom) => {
       const devWindow = window as unknown as DevWindow
@@ -83,7 +79,12 @@ async function seedMapBoard(page: Page) {
     }, MAP_ZOOM)
     await page.waitForTimeout(350)
   }
-  await page.evaluate(() => (window as unknown as DevWindow).__EIDO_FORCE_OVERVIEW_DRAW__?.())
+  await page.waitForFunction(() => {
+    const devWindow = window as unknown as DevWindow & { __eido: EidoDevStore }
+    devWindow.__EIDO_FORCE_OVERVIEW_DRAW__?.()
+    const layer = document.querySelector<HTMLElement>('[data-board-overview-layer]')
+    return Number(layer?.dataset.renderedCardCount ?? 0) === devWindow.__eido.getState().cards.length
+  })
 }
 
 function cardCentreOnScreen(card: { x: number; y: number }) {

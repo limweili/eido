@@ -17,6 +17,7 @@ import {
 } from './updateBridgeContract'
 import type { RendererBridgeEvent } from './security'
 import { UPDATE_ATTEMPT_FILE_NAME, UPDATE_FRESHNESS_FILE_NAME } from './updateDeviceState'
+import { UPDATE_FEED_TIMEOUT_MS } from './updateEndpoints'
 import { UpdateInstallerNotStarted } from './updateInstall'
 
 const ORIGIN = 'https://updates.eido.so/'
@@ -158,8 +159,20 @@ const start = (changes: Partial<Parameters<typeof startInstalledUpdater>[0]> = {
   updater = startInstalledUpdater({ ...world.options, ...changes })
   return updater!
 }
-const until = (check: () => void) => vi.waitFor(check, { timeout: 5_000, interval: 5 })
-const untilShown = (kind: UpdateSurface['kind']) => until(() => expect(world.last()?.kind).toBe(kind))
+const FIRST_WAIT_LIMIT_MS = UPDATE_FEED_TIMEOUT_MS + 5_000
+const WAIT_LIMIT_AFTER_A_HANG_MS = 1_000
+let waitLimitMs = FIRST_WAIT_LIMIT_MS
+const until = async (check: () => void) => {
+  try {
+    await vi.waitFor(check, { timeout: waitLimitMs, interval: 5 })
+  } catch (error) {
+    waitLimitMs = WAIT_LIMIT_AFTER_A_HANG_MS
+    throw error
+  }
+}
+const untilShown = (kind: UpdateSurface['kind']) => until(() => {
+  expect(world.last(), JSON.stringify(world.last())).toMatchObject({ kind })
+})
 const logText = () => readFileSync(path.join(root, 'eido-update.log'), 'utf8')
 const untilLogged = (text: string) => until(() => expect(logText()).toContain(text))
 const stagedFolders = () => readdirSync(root).filter((name) => name.startsWith('pending-update'))
