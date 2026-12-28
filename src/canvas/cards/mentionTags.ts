@@ -1,4 +1,4 @@
-import { roomMentions } from '../../brain/roomMentions'
+import { ignoreUnclosedQuotes, roomMentions } from '../../brain/roomMentions'
 
 const MENTION = /`[^`]*`|“[^”]*”|(?:"|&quot;).*?(?:"|&quot;)|‘[^’]*’|(?<![^\s([,;:!?*])@([\p{L}\p{N}_-]+)(?=$|[\s)\]},:;!?*…]|\.(?![\p{L}\p{N}_-]))/gu
 
@@ -18,7 +18,7 @@ export function splitMentions(text: string, tags: string) {
   const parts: string[] = []
   const colors: (string | undefined)[] = []
   let end = 0
-  for (const match of seats.size ? text.matchAll(MENTION) : []) {
+  for (const match of seats.size ? ignoreUnclosedQuotes(text).matchAll(MENTION) : []) {
     const seat = seats.get(match[1]?.toLowerCase())
     if (seat === undefined) continue
     parts.push(text.slice(end, match.index), match[0])

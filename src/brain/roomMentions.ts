@@ -160,9 +160,58 @@ export function renameMentions(text: string, from: readonly string[], to: readon
     (token, name: string) => names.has(name.toLowerCase()) ? '@' + names.get(name.toLowerCase()) : token) : text
 }
 
+export function ignoreUnclosedQuotes(text: string): string {
+  const lastDouble = text.lastIndexOf('”')
+  const lastSingle = text.lastIndexOf('’')
+  return text.replace(/[“‘]/g, (quote, at: number) => at > (quote === '“' ? lastDouble : lastSingle) ? '\ufffd' : quote)
+}
+
+function ignoreUnclosedTags(text: string): string {
+  const lastEnd = text.lastIndexOf('>')
+  return text.replace(/<(?!!--)/g, (opening, at: number) => at > lastEnd ? '\ufffd' : opening)
+}
+
+function nextMatch(text: string, pattern: RegExp): (from: number) => number {
+  let found = -1
+  return from => {
+    if (found < from) {
+      pattern.lastIndex = from
+      found = pattern.exec(text)?.index ?? text.length
+    }
+    return found
+  }
+}
+
+function blankMarkup(text: string): string {
+  const tagEnd = nextMatch(text, /[>\n]/g)
+  const labelEnd = nextMatch(text, /[\]\n]/g)
+  const targetEnd = nextMatch(text, /[)\n]/g)
+  const start = /<!--[\s\S]*?(?:-->|$)|https?:\/\/\S+|[<[]/gi
+  let result = ''
+  let copied = 0
+  let match: RegExpExecArray | null
+  while ((match = start.exec(text))) {
+    let end = start.lastIndex
+    if (match[0] === '<') {
+      const close = tagEnd(end)
+      if (text[close] !== '>' || close === end) continue
+      end = close + 1
+    } else if (match[0] === '[') {
+      const label = labelEnd(end)
+      if (!text.startsWith('](', label)) continue
+      const close = targetEnd(label + 2)
+      if (text[close] !== ')') continue
+      end = close + 1
+    }
+    result += text.slice(copied, match.index) + ' '
+    copied = start.lastIndex = end
+  }
+  return result + text.slice(copied)
+}
+
 function authoredLines(text: string) {
   let fence = ''
-  return text.split(/\r?\n/).map(line => {
+  const lines = text.split(/\r?\n/).map(line => {
     if (fence) {
       const end = line.trim()
       if (end.length >= fence.length && [...end].every(ch => ch === fence[0])) fence = ''
@@ -173,9 +222,10 @@ function authoredLines(text: string) {
     if (/^\s*>|^(?: {4}|\t)/.test(line)) return ''
     return line
   }).join('\n')
-    .replace(/<(blockquote|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
-    .replace(/<!--[\s\S]*?(?:-->|$)|<[^>\n]+>|\[[^\]\n]*\]\([^\n)]*\)|https?:\/\/\S+/gi, ' ')
-    .replace(/(\x60+)[^\x60]*?\1|“[^”]*”|"[^"\n]*"|‘[^’]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu, ' ')
+  const prose = blankMarkup(ignoreUnclosedTags(lines)
+    .replace(/<(blockquote|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' '))
+  return ignoreUnclosedQuotes(prose)
+    .replace(/(\x60+)(?!\x60)[^\x60]*\1|(?:\x60\x60)+|“[^”]*”|"[^"\n]*"|‘[^’]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu, ' ')
 }
 
 export function roomMentions(text: string, roster: readonly RoomAddress[], senderId?: string) {
