@@ -1,3 +1,4 @@
+import { membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, SavedBoard } from '../graph/types'
 import type { DebateParticipant } from './askMode'
 import { isV2ModCard } from '../mods/card'
@@ -180,7 +181,10 @@ export function debateSpeakerSeat(
   const othersRead = new Set(participants
     .filter((other) => other.id !== participant.id)
     .flatMap((other) => [...seatReading(other, board, participants).read]))
-  const hidden = (card: Card) => !read.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
+  const ownMembers = new Set(note?.kind === 'group'
+    ? membersOf(board, note.id).map((card) => card.id).filter((id) => !blocked.has(id))
+    : [])
+  const hidden = (card: Card) => !read.has(card.id) && !ownMembers.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
     || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId)))
   const hiddenIds = new Set(board.cards.filter(hidden).map((card) => card.id))
   if (!note) return { note, privateNotes, mods: [], readableIds: read, hiddenIds }
