@@ -183,7 +183,7 @@ export function debateSpeakerSeat(
   const hidden = (card: Card) => !read.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
     || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId)))
   const hiddenIds = new Set(board.cards.filter(hidden).map((card) => card.id))
-  if (!read.size) return { note, privateNotes, mods: [], readableIds: read, hiddenIds }
+  if (!note) return { note, privateNotes, mods: [], readableIds: read, hiddenIds }
 
   const visible = board.cards.filter((card) => card.kind !== 'askAi' && card.kind !== 'result' && !hiddenIds.has(card.id))
   const inReach = (ids: (id: string) => boolean) => visible
@@ -205,6 +205,8 @@ export function debateSpeakerSeat(
       .map((wire) => wire.to.cardId))
     const targets = board.cards.filter((target) => targetIds.has(target.id))
     if (openToAll(card, targets)) return false
+    const reachesAll = targets.some(sentToAll) || (card.groupId !== undefined && shared(card.groupId) && helpsAsk.has(card.groupId))
+    if (reachesAll && targets.some((target) => target.id === note.id || (read.has(target.id) && owned(target.id)))) return true
     return targets.some((target) => tuned.has(target.id)) || (card.groupId !== undefined && read.has(card.groupId)
       && !(shared(card.groupId) && helpsAsk.has(card.groupId)) && !targets.some((target) => hiddenIds.has(target.id)))
   })

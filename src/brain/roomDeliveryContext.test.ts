@@ -396,6 +396,37 @@ describe('Native room privacy', () => {
       expect(receipt.sourceIds).not.toContain('right-tuning')
     })
 
+    it('restarts the session when a Card in a Group this AI reads becomes private to another AI', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), card('proof', 'Proof', { groupId: 'files' }), card('right', 'Right only')]
+      const before = scene([...base, ...cards], [...board.connections, feed('files', 'left'), { ...feed('files', 'right'), id: 'w-files-right' }])
+      const first = turn(before, [], seats, left)
+      expect(first.current.lead).toContain('Proof')
+      const next = turn({ ...before, connections: [...before.connections, feed('proof', 'right')] }, [answer(first.receipt, left)], seats, left)
+      expect(next.reset).toBe(true)
+      expect(text(next.current)).not.toContain('Proof')
+      expect(turn(before, [answer(first.receipt, left)], seats, left).reset).toBe(false)
+    })
+
+    for (const kind of ['result', 'askAi'] as const) {
+      it(`keeps a Mod with the AI it sits on when that AI speaks from a ${kind} Card`, () => {
+        const cards = [files, card('fact', 'Fact', { groupId: 'files' }), card('right', 'Right only', { kind }),
+          tone('pack-mod', 'files'), tone('split'), tone('alone')]
+        const wires = [{ ...feed('files'), id: 'w-files-ask' }, feed('pack-mod', 'right', { role: 'modifies' }),
+          feed('split', 'right', { role: 'modifies' }), { ...feed('split', 'common', { role: 'modifies' }), id: 'w-split-common' },
+          feed('alone', 'right', { role: 'modifies' })]
+        expect(headings(cards, wires, left)).toEqual([])
+        expect(headings(cards, wires, right)).toEqual(['### pack-mod', '### split'])
+      })
+    }
+
+    it('keeps a Mod with the AI whose private Result Card it sits on', () => {
+      const cards = [files, card('fact', 'Fact', { groupId: 'files' }), card('right', 'Right only'),
+        card('reply', 'Private answer', { kind: 'result', title: 'SECRET ANSWER' }), tone('pack-mod', 'files')]
+      const wires = [{ ...feed('files'), id: 'w-files-ask' }, feed('reply', 'right'), feed('pack-mod', 'reply', { role: 'modifies' })]
+      expect(headings(cards, wires, left)).toEqual([])
+      expect(headings(cards, wires, right)).toEqual(['### pack-mod (only for how you use "files")'])
+    })
+
     it('names a shared Card that another AI also reads', () => {
       const cards = [card('right', 'Right only'), tone('two')]
       const wires = [{ ...feed('common', 'right'), id: 'w-common-right' }, feed('two', 'upstream', { role: 'modifies' }),

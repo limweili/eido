@@ -50,7 +50,7 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
   if (note) {
     for (const upstream of privateNotes) sources.add(upstream.id)
     const own = debateSeatBoard(board, participants, speaker, cardId)
-    if (note.kind === 'group') trackMembers(own, note)
+    for (const source of [note, ...privateNotes]) if (source.kind === 'group') trackMembers(own, source)
     const compact = note.kind === 'group'
       && own.connections.some(c => 'wire:' + c.id === speaker.id && c.meta?.groupMode === 'compress')
     track(note.id, compact
