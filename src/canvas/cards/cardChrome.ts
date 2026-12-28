@@ -8,6 +8,7 @@ export function provisionalReasonLabel(reason?: 'canceled' | 'failed'): string {
 }
 
 const RUN_FAILURE_KEYS = [
+  'errGeneric',
   'errTooLong',
   'errCouldNotReach',
   'errNoConnection',
