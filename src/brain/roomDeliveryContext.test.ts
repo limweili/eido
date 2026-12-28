@@ -992,6 +992,26 @@ describe('Native room privacy', () => {
       expect(turn(crew('AAAA'), [answer(added.receipt, lead)], [lead, right], lead).delta.assets).toEqual([])
     })
 
+    it('is sent again when its bytes change under the same id, even next to a shared copy', () => {
+      const scenario = room(item => item.id === 'common' ? { assets: [picture('same')] } : item.id === 'left' ? { assets: [picture('same', 'BBBB')] } : {})
+      expect(turn(scenario, [], seats, left).current.assets.map(a => a.dataUrl.slice(-4))).toEqual(['AAAA', 'BBBB'])
+    })
+
+    it('carries no text of an answer that this AI does not get, and is not sent again when that answer changes', () => {
+      const scenario = (reply: string): SavedBoard => ({
+        ...scene([card('left', 'Left only'), card('right', 'Right only'), card('pack', '', { kind: 'group' }),
+          card('question', '', { kind: 'askAi', title: undefined, assets: [picture('question')] }),
+          card('reply', '', { kind: 'result', title: undefined, groupId: 'pack' })],
+        [feed('left'), feed('right'), feed('pack', 'left'), { ...feed('pack', 'right'), id: 'w-pack-right' }, feed('question', 'left'),
+          { ...feed('question', 'reply'), id: 'w-question-reply' }, feed('reply', 'right')]),
+        outputs: [{ id: 'out', resultCardId: 'reply', chosenVersionId: 'v', versions: [{ id: 'v', number: 1, text: reply, createdAt, fromRunId: 'run' }] }],
+      })
+      const first = turn(scenario('HIDDEN-ONE'), [], seats, left)
+      expect(names(first.current.assets)).toEqual(['question.png'])
+      expect(JSON.stringify(first.current)).not.toContain('HIDDEN-ONE')
+      expect(turn(scenario('HIDDEN-TWO'), [answer(first.receipt, left)], seats, left).changedIds).toEqual([])
+    })
+
     it('adds nothing to a chat with one AI', () => {
       const scenario = room(on('left', 'upstream', 'common'))
       const { current } = turn(scenario, [], [left], left)

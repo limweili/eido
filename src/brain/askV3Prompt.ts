@@ -22,7 +22,7 @@ import {
   publicDebateMessages,
 } from './askOutput'
 import { renderCard, renderCardsBlock } from './cardBlock'
-import { contextEntryForCard, contextLabel, renderTask, type CompiledAsset, type CompiledInstruction } from './compiler'
+import { contextEntryForCard, renderTask, type CompiledAsset, type CompiledInstruction } from './compiler'
 import { gatherConnectedThoughtWithCachedSummaries } from './contextCompaction'
 import { askAiSettingsForBoard } from './cardAiSettings'
 import { withoutUnsettledGroupDigests } from './groupDigestFreshness'
@@ -269,7 +269,7 @@ export function privateAssets(
   if (!('outputs' in board) || !holders.some((holder) => holder.assets?.length)) return []
   const saved = board as SavedBoard
   const assets = card.kind === 'group' ? privateEntry(saved, card, participants, owner).assets : sendableAssets(card)
-  return assets.map((asset) => ({ ...asset, cardId: card.id, cardLabel: contextLabel(saved, card) }))
+  return assets.map((asset) => ({ ...asset, cardId: card.id, cardLabel: cardLabel(card) }))
 }
 
 export function debateSpeakerAssets(

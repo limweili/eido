@@ -2,6 +2,7 @@ import { gatherContext } from '../graph/contextQuery'
 import { membersOf, resultCardFor } from '../graph/graphHelpers'
 import type { Card, Connection, SavedBoard } from '../graph/types'
 import type { DebateParticipant } from './askMode'
+import { resolvedAskAnswerInfo } from './askOutput'
 import { buildGroupDigestInstruction } from './groupDigestFreshness'
 import { isV2ModCard } from '../mods/card'
 
@@ -178,7 +179,7 @@ export type DebateSpeakerSeat = Readonly<{
 
 export function debateHeldBackCards(
   participant: DebateParticipant,
-  board: SeatBoard,
+  board: SeatBoard & Pick<SavedBoard, 'outputs'>,
   participants: readonly DebateParticipant[],
 ): Map<string, Card[]> {
   const { note, privateNotes, hiddenIds } = debateSpeakerSeat(participant, board, participants)
@@ -189,7 +190,7 @@ export function debateHeldBackCards(
     const ids = new Set(members.map((member) => member.id))
     for (const source of [holder, ...members.filter((member) => !hiddenIds.has(member.id))]) {
       if (source.kind === 'askAi') {
-        const reply = resultCardFor(board, source.id)
+        const reply = resolvedAskAnswerInfo(board, source)?.source === 'result' && resultCardFor(board, source.id)
         if (reply) ids.add(reply.id)
       } else if (source.kind !== 'result' && (source === holder || holder === note)) {
         for (const wire of board.connections) {

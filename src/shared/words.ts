@@ -459,6 +459,7 @@ export const words = {
   peekStatusCompacted: 'Compacted',
   peekStatusPending: 'Pending',
   peekStatusOmitted: 'Omitted',
+  peekStatusPartial: 'Partial',
 
   whatWillRun: 'What will run',
   chainReasonNeverRan: 'No answer yet',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Card, Connection } from '../graph/types'
-import type { DebateParticipant } from './askMode'
+import type { Card, Connection, Output } from '../graph/types'
+import { ASK_V3_META_KEY, type DebateParticipant } from './askMode'
 import { debateHeldBackCards } from './roomPrivacy'
 
 function card(id: string, extra: Partial<Card> = {}): Card {
@@ -18,10 +18,17 @@ const left: DebateParticipant = { id: 'wire:w-left-ask', noteId: 'left', provide
 const right: DebateParticipant = { ...left, id: 'wire:w-right-ask', noteId: 'right' }
 const inPack = (id: string, extra: Partial<Card> = {}) => card(id, { groupId: 'pack', ...extra })
 
+const createdAt = '2026-01-01T00:00:00.000Z'
+const outputs: Output[] = [{
+  id: 'out', resultCardId: 'answer', chosenVersionId: 'v',
+  versions: [{ id: 'v', number: 1, text: 'Result text', createdAt, fromRunId: 'run' }],
+}]
+
 function heldBack(cards: Card[], connections: Connection[], participant = left) {
   const board = {
     cards: [card('ask', { kind: 'askAi' }), card('left'), card('right'), ...cards],
     connections: [feed('left'), feed('right'), ...connections],
+    outputs,
   }
   return Object.fromEntries([...debateHeldBackCards(participant, board, [left, right])]
     .map(([holder, held]) => [holder, held.map((item) => item.id)]))
@@ -51,6 +58,15 @@ describe('debateHeldBackCards', () => {
       .toEqual({ pack: ['answer'], question: ['answer'] })
   })
 
+  it('does not name a Result Card under a question that sends its own newer answer', () => {
+    const question = card('question', { kind: 'askAi', meta: { [ASK_V3_META_KEY]: { mode: 'answer', answerVersions: [
+      { id: 'i', number: 1, prompt: 'Why?', text: 'Inline text', model: 'default', createdAt: '2026-02-01T00:00:00.000Z' },
+    ] } } })
+    expect(heldBack([pack, question, inPack('answer', { kind: 'result' })],
+      [...bothRead, feed('question', 'left'), feed('question', 'answer'), feed('answer', 'right')]))
+      .toEqual({ pack: ['answer'] })
+  })
+
   it('names the own Card of another AI where it feeds this AI', () => {
     expect(heldBack([], [feed('right', 'left')])).toEqual({ left: ['right'] })
     expect(heldBack([card('upstream')], [feed('upstream', 'left'), feed('right', 'upstream')])).toEqual({ upstream: ['right'] })
@@ -70,6 +86,7 @@ describe('debateHeldBackCards', () => {
     const board = (wires: Connection[]) => ({
       cards: [card('ask', { kind: 'askAi' }), card('left'), card('right'), pack, inPack('fact')],
       connections: [feed('right'), feed('right', 'fact'), ...wires],
+      outputs,
     })
     const held = (participant: DebateParticipant, wires: Connection[]) =>
       [...debateHeldBackCards(participant, board(wires), [participant, right])].map(([holder, cards]) => [holder, cards.map((item) => item.id)])
@@ -83,6 +100,7 @@ describe('debateHeldBackCards', () => {
     const board = {
       cards: [card('ask', { kind: 'askAi' }), inPack('right'), card('third'), pack, inPack('answer', { kind: 'result' })],
       connections: [feed('pack'), feed('right'), feed('third'), feed('third', 'right'), feed('third', 'answer')],
+      outputs,
     }
     expect([...debateHeldBackCards(crew, board, [crew, right, third])].map(([holder, cards]) => [holder, cards.map((item) => item.id)]))
       .toEqual([['pack', ['right']]])

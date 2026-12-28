@@ -742,20 +742,40 @@ describe('Debate mode', () => {
     )
     openAsk()
     const crew = row('private:seat-a:crew')
-    expect(within(crew).getByText(words.partlyLeftOutOfContext)).toBeVisible()
-    expect(within(row('private:seat-b:crew')).queryByText(words.partlyLeftOutOfContext)).toBeNull()
+    expect(within(crew).getByText(words.peekStatusPartial)).toBeVisible()
+    expect(within(row('private:seat-b:crew')).queryByText(words.peekStatusPartial)).toBeNull()
     await user.click(disclosure(crew))
     expect(crew).toHaveTextContent('Crew fact text.')
     expect(crew).not.toHaveTextContent('Proof text.')
     expect(crew).toHaveTextContent(contextHeldBackLine(['Quality proof']))
     const lead = row('speaker:seat-a')
-    expect(within(lead).getByText(words.partlyLeftOutOfContext)).toBeVisible()
+    expect(within(lead).getByText(words.peekStatusPartial)).toBeVisible()
     await user.click(disclosure(lead))
     expect(lead).toHaveTextContent(contextHeldBackLine(['Quality note']))
     expect(lead).toHaveTextContent('image: plan.png')
     await showPrompt(user)
     expect(rawText()).not.toContain('Held back')
     expect(rawText()).not.toMatch(/Quality proof|Quality note/)
+    expectNoAiWork()
+  })
+
+  it('lists a Card that feeds a Card inside an AI\'s own Group, with its image and what is held back there', async () => {
+    const user = userEvent.setup()
+    const picture = { id: 'pic', kind: 'image' as const, name: 'source.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }
+    seed(
+      [
+        ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'crew'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
+        card('crew', 'group', '', { title: 'Launch crew' }), note('fact', 'Crew fact', 'Crew fact text.', { groupId: 'crew' }),
+        note('source', 'Source note', 'Source text.', { assets: [picture] }), note('quality', 'Quality note', 'Doubts.'),
+      ],
+      [feed('w-crew', 'crew', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-source', 'source', 'fact'), feed('w-quality-source', 'quality', 'source')],
+    )
+    openAsk()
+    const source = row('private:seat-a:source')
+    expect(within(source).getByText(words.peekStatusPartial)).toBeVisible()
+    await user.click(disclosure(source))
+    expect(source).toHaveTextContent('image: source.png')
+    expect(source).toHaveTextContent(contextHeldBackLine(['Quality note']))
     expectNoAiWork()
   })
 

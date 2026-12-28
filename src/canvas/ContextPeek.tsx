@@ -35,7 +35,7 @@ import {
   debateSpeakerSeat,
 } from '../brain/askV3Prompt'
 import { useOpenRouterCatalog } from '../brain/openRouterCatalog'
-import { cardLabel } from '../graph/graphHelpers'
+import { cardLabel, membersOf } from '../graph/graphHelpers'
 import { useGraph } from '../graph/store'
 import type {
   Card,
@@ -499,7 +499,7 @@ function PrivateBody({ read }: { read: () => PrivateReading }) {
 
 function heldBackChip(cards: readonly Card[]) {
   return cards.length > 0
-    ? <Chip tone="attention" className="context-item__budget-chip">{words.partlyLeftOutOfContext}</Chip>
+    ? <Chip tone="attention" className="context-item__budget-chip">{words.peekStatusPartial}</Chip>
     : undefined
 }
 
@@ -608,9 +608,9 @@ function childrenFromDrafts(
 function buildPrivateNoteTree(
   read: (card: Card) => PrivateReading,
   heldBack: ReadonlyMap<string, readonly Card[]>,
-  seatNoteId: string,
+  seat: Card,
   privateNotes: readonly Card[],
-  connections: readonly Connection[],
+  { cards, connections }: Pick<SavedBoard, 'cards' | 'connections'>,
   participantId: string,
   usedKeys: Set<string>,
 ): ContextChildItem[] {
@@ -625,10 +625,11 @@ function buildPrivateNoteTree(
     if (list) list.push(conn)
     else incomingByTarget.set(conn.to.cardId, [conn])
   }
-  const visited = new Set<string>([seatNoteId])
+  const visited = new Set<string>([seat.id])
+  const entrances = [seat, ...(seat.kind === 'group' ? membersOf({ cards }, seat.id) : [])]
   const out: ContextChildItem[] = []
   const stack: Array<{ conns: readonly Connection[]; index: number; target: ContextChildItem[] }> = [
-    { conns: incomingByTarget.get(seatNoteId) ?? [], index: 0, target: out },
+    { conns: entrances.flatMap((card) => incomingByTarget.get(card.id) ?? []), index: 0, target: out },
   ]
 
   while (stack.length > 0) {
@@ -815,7 +816,7 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     return children.length ? { ...root.item, children } : root.item
   }
 
-  const seatBoard = live?.board ?? { cards: [], connections: [] }
+  const seatBoard = live?.board ?? { cards: [], connections: [], outputs: [] }
   const assignedNoteIds = new Set(
     participants.map((participant) => participant.noteId).filter((id): id is string => Boolean(id)),
   )
@@ -881,9 +882,9 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     const children = unread.concat(buildPrivateNoteTree(
       read,
       heldBack,
-      note.id,
+      note,
       privateNotes,
-      seatBoard.connections,
+      seatBoard,
       participant.id,
       usedKeys,
     ).concat(debateSpeakerMods({ board: seatBoard, participants, participant }).flatMap((context, modIndex) => {
