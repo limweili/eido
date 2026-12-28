@@ -9,7 +9,8 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs, runRejectingUntagged } from '../src/shared/promiseBoundary'
 import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type FolderRefusal, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceRoots, type WorkspaceSkill } from './workspaceBridgeContract'
 import { discoverWorkspaceSkills } from './workspaceSkillCatalog'
-import { resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
+import { resolveWorkspaceAssetPath, resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
+import type { ReportAsset, ReportPageSource } from './reportPageAssets'
 
 const MAX_TEXT_BYTES = 1024 * 1024
 const MAX_BINARY_BYTES = 8 * 1024 * 1024
@@ -80,7 +81,7 @@ export function createWorkspaceService(options: Readonly<{
   confirmEditing?(folder: string): Promise<boolean>
   beforeFolderChange?(ideaId: string, deleting: boolean): void | Promise<unknown>
   openFile?(file: string, mode: WorkspaceOpenMode): void | Promise<void>
-  renderPage?(html: string): Promise<string | undefined>
+  renderPage?(html: string, source?: ReportPageSource): Promise<string | undefined>
   homeDirectory?: string
   protectedDirectories?: readonly string[]
 }>): WorkspaceService {
@@ -155,11 +156,18 @@ export function createWorkspaceService(options: Readonly<{
     return path.join(options.filesRoot, `board-${createHash('sha256').update(ideaId).digest('hex').slice(0, 12)}`)
   }
 
-  const drawn = Effect.fnUntraced(function* (preview: WorkspacePreview | null) {
+  const drawn = Effect.fnUntraced(function* (preview: WorkspacePreview | null, root: string, file: string, ideaId: string) {
     const { renderPage } = options
-    if (preview?.kind !== 'html' || !renderPage || !/<script\b/i.test(preview.content)) return preview
-    const rendered = yield* Effect.orElseSucceed(host(() => renderPage(preview.content)), () => undefined)
-    return rendered ? { ...preview, rendered } : preview
+    const page = resolveWorkspacePreviewPath(root, file)
+    if (preview?.kind !== 'html' || !page || !renderPage || !needsDrawing(preview.content)) return preview
+    yield* load
+    const allowed = boards.get(ideaId)
+    const current = () => !closed && boards.get(ideaId) === allowed
+    const roots = [root, ...(yield* boardRoots(ideaId)).map((entry) => entry.root)]
+    const read = async (asset: string, limit: number) => current()
+      ? runRejectingUntagged(Effect.orElseSucceed(readAsset(roots, asset, limit), () => null)) : null
+    const rendered = yield* Effect.orElseSucceed(host(() => renderPage(preview.content, { path: page.absolute, read })), () => undefined)
+    return rendered && current() ? { ...preview, rendered } : preview
   })
 
   const existingBoardFiles = Effect.fnUntraced(function* (ideaId: string) {
@@ -167,6 +175,18 @@ export function createWorkspaceService(options: Readonly<{
     if (!directory) return undefined
     const info = yield* Effect.orElseSucceed(files(() => lstat(directory)), () => undefined)
     return info?.isDirectory() ? yield* files(() => realpath(directory)) : undefined
+  })
+
+  const boardRoots = Effect.fnUntraced(function* (ideaId: string) {
+    yield* load
+    const roots: { id: string; root: string }[] = []
+    for (const binding of boards.get(ideaId)?.folders ?? []) {
+      const root = yield* Effect.orElseSucceed(resolveBinding(binding), () => undefined)
+      if (root) roots.push({ id: binding.id, root })
+    }
+    const own = yield* existingBoardFiles(ideaId)
+    if (own) roots.push({ id: BOARD_FILES_ID, root: own })
+    return roots
   })
 
   const boardFolders = Effect.fnUntraced(function* (ideaId: string): Effect.fn.Return<BoardFolders, WorkspaceFailure> {
@@ -289,10 +309,10 @@ export function createWorkspaceService(options: Readonly<{
     yield* load
     const selected = sets.get(id)
     const folder = selected?.folders.find(binding => binding.id === folderId)
-    if (closed || !folder) return null
+    if (closed || !selected || !folder) return null
     const root = yield* resolveBinding(folder)
     if (closed || sets.get(id) !== selected) return null
-    const result = yield* drawn(yield* previewFile(root, file))
+    const result = yield* drawn(yield* previewFile(root, file), root, file, selected.ideaId)
     return !closed && sets.get(id) === selected ? result : null
   })
 
@@ -305,20 +325,13 @@ export function createWorkspaceService(options: Readonly<{
 
   const previewBoardFile = Effect.fnUntraced(function* (ideaId: string, file: string) {
     const root = yield* existingBoardFiles(ideaId)
-    return root ? yield* drawn(yield* previewFile(root, file)) : null
+    return root ? yield* drawn(yield* previewFile(root, file), root, file, ideaId) : null
   })
 
   const locate = Effect.fnUntraced(function* (ideaId: string, target: string) {
     const file = linkedFile(target)
     if (closed || !file || !validWorkspaceBoardId(ideaId)) return null
-    yield* load
-    const roots: { id: string; root: string }[] = []
-    for (const binding of boards.get(ideaId)?.folders ?? []) {
-      const root = yield* Effect.orElseSucceed(resolveBinding(binding), () => undefined)
-      if (root) roots.push({ id: binding.id, root })
-    }
-    const own = yield* existingBoardFiles(ideaId)
-    if (own) roots.push({ id: BOARD_FILES_ID, root: own })
+    const roots = yield* boardRoots(ideaId)
     const requested = path.isAbsolute(file) ? yield* files(() => realpath(file)) : file
     for (const { id, root } of roots) {
       const match = resolveWorkspacePreviewPath(root, requested)
@@ -495,8 +508,11 @@ function validBinding(value: unknown): value is Binding {
 
 const containedFile = Effect.fnUntraced(function* (root: string, requested: string) {
   const resolved = resolveWorkspacePreviewPath(root, requested)
-  if (!resolved) return null
-  const { absolute, parts } = resolved
+  return resolved && (yield* ordinaryFile(root, resolved.absolute))
+})
+
+const ordinaryFile = Effect.fnUntraced(function* (root: string, absolute: string) {
+  const parts = path.relative(root, absolute).split(path.sep)
   let candidate = root
   for (const [index, part] of parts.entries()) {
     candidate = path.join(candidate, part)
@@ -504,6 +520,23 @@ const containedFile = Effect.fnUntraced(function* (root: string, requested: stri
     if (!(index < parts.length - 1 ? info.isDirectory() : info.isFile())) return null
   }
   return sameWorkspacePath(yield* files(() => realpath(absolute)), absolute) ? absolute : null
+})
+
+const readAsset = Effect.fnUntraced(function* (roots: readonly string[], requested: string, limit: number): Effect.fn.Return<ReportAsset | null, WorkspaceFilesFailed> {
+  const mime = ASSET_MIMES[path.extname(requested).toLowerCase()]
+  if (!mime) return null
+  for (const root of roots) {
+    const resolved = resolveWorkspaceAssetPath(root, requested)
+    const absolute = resolved && (yield* Effect.orElseSucceed(ordinaryFile(root, resolved), () => null))
+    if (!absolute) continue
+    const bytes = yield* Effect.acquireUseRelease(
+      files(() => open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))),
+      (handle) => readOrdinaryFile(handle, absolute, Math.min(limit, MAX_BINARY_BYTES)),
+      (handle) => files(() => handle.close()),
+    )
+    return bytes && { mime, bytes }
+  }
+  return null
 })
 
 const previewFile = Effect.fnUntraced(function* (root: string, requested: string) {
@@ -517,12 +550,11 @@ const previewFile = Effect.fnUntraced(function* (root: string, requested: string
   )
 })
 
-const readPreview = Effect.fnUntraced(function* (
-  handle: FileHandle, absolute: string, format: PreviewFormat,
-): Effect.fn.Return<WorkspacePreview | null, WorkspaceFilesFailed> {
+const readOrdinaryFile = Effect.fnUntraced(function* (
+  handle: FileHandle, absolute: string, limit: number,
+): Effect.fn.Return<Buffer | null, WorkspaceFilesFailed> {
   const info = yield* files(() => handle.stat())
-  const binary = format.kind === 'image' || format.kind === 'pdf'
-  if (!info.isFile() || info.size > (binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES)) return null
+  if (!info.isFile() || info.size > limit) return null
   const bytes = Buffer.alloc(info.size + 1)
   let length = 0
   while (length < bytes.length) {
@@ -531,7 +563,15 @@ const readPreview = Effect.fnUntraced(function* (
     length += read.bytesRead
   }
   if (length > info.size || !sameWorkspacePath(yield* files(() => realpath(absolute)), absolute)) return null
-  const content = bytes.subarray(0, length)
+  return bytes.subarray(0, length)
+})
+
+const readPreview = Effect.fnUntraced(function* (
+  handle: FileHandle, absolute: string, format: PreviewFormat,
+): Effect.fn.Return<WorkspacePreview | null, WorkspaceFilesFailed> {
+  const binary = format.kind === 'image' || format.kind === 'pdf'
+  const content = yield* readOrdinaryFile(handle, absolute, binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES)
+  if (!content) return null
   const name = path.basename(absolute)
   if (binary) {
     if (!hasMagic(content, format.mime)) return null
@@ -544,6 +584,18 @@ const readPreview = Effect.fnUntraced(function* (
   })
   return { kind: format.kind, content: text, name }
 })
+
+const ASSET_MIMES: Readonly<Record<string, string>> = {
+  '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.avif': 'image/avif', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
+}
+
+function needsDrawing(html: string): boolean {
+  return /<script\b|<link\b|@import\b|\burl\(\s*["']?(?!data:|#|["')\s])/i.test(html)
+    || (/<(?:img|image)\b/i.test(html) && /[\s"'](?:src|srcset|href)\s*=\s*["']?(?!data:|#|["'>\s])/i.test(html))
+}
 
 type PreviewFormat = Readonly<{ kind: WorkspacePreview['kind']; mime: string }>
 

@@ -85,7 +85,29 @@ export function saveCliWorkDocument(artifact: CliWorkDocument): void {
 }
 
 export function cliPreviewNeedsBrowser({ kind, content, rendered }: CliWorkDocument): boolean {
-  return kind === 'html' && (rendered ? /<script\b[^>]*\ssrc\s*=/i : /<script\b/i).test(content)
+  if (kind !== 'html') return false
+  const page = new DOMParser().parseFromString(rendered ?? content, 'text/html')
+  const pictures = [...page.querySelectorAll('img[src]')].map(image => image.getAttribute('src'))
+  const drawings = [...page.querySelectorAll('svg image')].map(image => image.getAttribute('href') ?? image.getAttribute('xlink:href'))
+  return page.querySelector(rendered ? 'script[src]' : 'script') !== null
+    || [...pictures, ...drawings].some(source => source && !DATA_IMAGE.test(source))
+}
+
+const DATA_IMAGE = /^data:image\/[a-z\d.+-]+[;,]/i
+const SVG = 'http://www.w3.org/2000/svg'
+const SVG_REFERENCES = /^(?:use|linearGradient|radialGradient|pattern|textPath)$/
+const MAX_COPIED_SHAPES = 20_000
+
+function limitCopiedShapes(document: Document): void {
+  let left = MAX_COPIED_SHAPES
+  for (const use of document.querySelectorAll('use')) {
+    const reference = use.getAttribute('href') ?? use.getAttribute('xlink:href')
+    const target = left > 0 && reference && /^#[^%\s\u0000-\u001f\u007f]+$/.test(reference) ? document.getElementById(reference.slice(1)) : null
+    if (target) left -= target.getElementsByTagName('*').length + 1
+    if (target && left >= 0 && target.localName !== 'use' && !target.querySelector('use')) continue
+    use.removeAttribute('href')
+    use.removeAttribute('xlink:href')
+  }
 }
 
 export function cliPreviewHtml(content: string): string {
@@ -94,13 +116,16 @@ export function cliPreviewHtml(content: string): string {
   document.querySelectorAll('*').forEach(element => {
     for (const attribute of [...element.attributes]) {
       const name = attribute.name.toLowerCase()
+      if (/^(?:xlink:)?href$/.test(name) && element.namespaceURI === SVG
+        && (element.localName === 'image' ? DATA_IMAGE.test(attribute.value) : SVG_REFERENCES.test(element.localName) && attribute.value.startsWith('#'))) continue
       if (name.startsWith('on') || /^(srcdoc|srcset|href|xlink:href|action|formaction|ping|poster|data|target|autofocus|tabindex|contenteditable|accesskey|controls|autoplay|popover|popovertarget|download|usemap|draggable)$/.test(name)) {
         element.removeAttribute(attribute.name)
-      } else if (name === 'src' && !(element.tagName === 'IMG' && isCliPreviewImage(attribute.value))) {
+      } else if (name === 'src' && !(element.tagName === 'IMG' && DATA_IMAGE.test(attribute.value))) {
         element.removeAttribute(attribute.name)
       }
     }
   })
+  limitCopiedShapes(document)
   document.querySelectorAll('button,input,select,textarea,fieldset').forEach(element => element.setAttribute('disabled', ''))
   document.querySelectorAll('details').forEach(element => element.setAttribute('open', ''))
   const policy = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"

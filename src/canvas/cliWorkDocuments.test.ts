@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { cliPreviewHtml, cliPreviewState, cliWorkFileName, cliWorkAnswerName, cliWorkArtifacts, cliWorkDownloadName, isCliPreviewImage } from './cliWorkDocuments'
+import { cliPreviewHtml, cliPreviewNeedsBrowser, cliPreviewState, cliWorkFileName, cliWorkAnswerName, cliWorkArtifacts, cliWorkDownloadName, isCliPreviewImage } from './cliWorkDocuments'
 
 describe('local work previews', () => {
   it('extracts completed fenced artifacts while leaving unfinished streaming code alone', () => {
@@ -50,6 +50,35 @@ describe('local work previews', () => {
     expect(doc.querySelector('[contenteditable],[tabindex],[autofocus],[onclick],[action],script')).toBeNull()
     expect(doc.querySelectorAll(':disabled')).toHaveLength(2)
     expect(doc.querySelector('details')?.open).toBe(true)
+  })
+
+  it('shows pictures held in the page and shapes that point at each other', () => {
+    const doc = new DOMParser().parseFromString(cliPreviewHtml('<img src="data:image/svg+xml;base64,YQ=="><img src="data:text/html,x"><img src="logo.png"><svg><symbol id="i"></symbol><use href="#i"></use><use xlink:href="#i"></use><use href="https://example.test/a.svg#i"></use><a href="#i"></a></svg><a href="#i">Jump</a>'), 'text/html')
+    expect([...doc.querySelectorAll('img')].map(image => image.hasAttribute('src'))).toEqual([true, false, false])
+    expect([...doc.querySelectorAll('use')].map(use => use.attributes.length)).toEqual([1, 1, 0])
+    expect(doc.querySelector('a[href]')).toBeNull()
+    const drawn = new DOMParser().parseFromString(cliPreviewHtml('<svg><image href="data:image/png;base64,YQ=="/><image href="https://example.test/a.png"/></svg>'), 'text/html')
+    expect([...drawn.querySelectorAll('image')].map(image => image.hasAttribute('href'))).toEqual([true, false])
+  })
+
+  it('drops shapes that copy each other or copy too much', () => {
+    const uses = (content: string) => [...new DOMParser().parseFromString(cliPreviewHtml(content), 'text/html').querySelectorAll('use')]
+      .map(use => use.attributes.length)
+    expect(uses('<svg><g id="a"><path/></g><g id="b"><use href="#a"/><use href="#a"/></g><use href="#b"/><use id="c" href="#a"/><use xlink:href="#c"/><path id="%61"/><use href="#%61"/><path id="a&#9;5"/><use href="#a&#9;5"/><path id="a&#1;5"/><use href="#a&#1;5"/><use href="#gone"/></svg>'))
+      .toEqual([1, 1, 0, 2, 0, 0, 0, 0, 0])
+    const kept = uses(`<svg><g id="a">${'<path/>'.repeat(999)}</g>${'<use href="#a"/>'.repeat(30)}</svg>`)
+    expect(kept.filter(Boolean)).toHaveLength(20)
+    expect(cliPreviewHtml('<svg><filter><feImage href="#a"/></filter></svg>')).not.toContain('href')
+  })
+
+  it('says when a picture or script could not come along', () => {
+    const page = { kind: 'html', name: 'a.html', content: '<img src="logo.png"><script src="app.js"></script>' } as const
+    expect(cliPreviewNeedsBrowser(page)).toBe(true)
+    expect(cliPreviewNeedsBrowser({ ...page, content: '<img src="https://example.test/a.png">' })).toBe(true)
+    expect(cliPreviewNeedsBrowser({ ...page, rendered: '<img alt="" src="logo.png">' })).toBe(true)
+    expect(cliPreviewNeedsBrowser({ ...page, rendered: '<svg><image href="logo.png"/></svg>' })).toBe(true)
+    expect(cliPreviewNeedsBrowser({ ...page, rendered: '<script async src="https://example.test/a.js"></script>' })).toBe(true)
+    expect(cliPreviewNeedsBrowser({ ...page, rendered: '<img alt="" src="data:image/png;base64,YQ=="><script>done()</script>' })).toBe(false)
   })
 
   it('uses the answer title and preserves file extensions when saving', () => {

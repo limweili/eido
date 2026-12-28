@@ -19,6 +19,13 @@ describe('how the desktop app starts', () => {
     expect(rules[0]![2]).toMatch(/callback\(\{ cancel: !isEidoProviderRequest\(url, method\) \}\)$/)
   })
 
+  it('stops pages from looking up the names in their links before the app is ready', () => {
+    expect(main).toMatch(/function configurePrimaryBeforeReady\(\): void \{[^}]*forbidPageNameLookups\(\(name, value\) => app\.commandLine\.appendSwitch\(name, value\)\) \}/)
+    expect(main.match(/configurePrimaryBeforeReady\(\)(?!:)/g)).toHaveLength(1)
+    expect(main.indexOf('} else { configurePrimaryBeforeReady()')).toBeGreaterThan(0)
+    expect(main.indexOf('} else { configurePrimaryBeforeReady()')).toBeLessThan(main.indexOf('runRejectingUntagged(startApplication('))
+  })
+
   it('never lets the spelling checker download a dictionary', () => {
     expect(main.match(/setSpellCheckerEnabled\([^)]*\)/g)).toEqual(['setSpellCheckerEnabled(false)'])
     expect(main).toContain("if (process.platform !== 'darwin') session.defaultSession.setSpellCheckerEnabled(false)")

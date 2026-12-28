@@ -4,7 +4,10 @@ import { createPortal } from 'react-dom'
 import { Check, ChevronLeft, ChevronRight, CodeXml, Copy, Download, FileText, FolderOpen, ImageOff, Minus, Plus, X } from 'lucide-react'
 import { writeTextToClipboard } from '../shared/clipboardText'
 import { useOverlayContract } from '../ui/overlays'
+import { words } from '../shared/words'
+import { PaneResizeHandle } from '../ui/PaneResizeHandle'
 import { Button, IconButton, Tooltip } from '../ui/primitives'
+import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
 import {
   cliPreviewHtml,
@@ -14,6 +17,7 @@ import {
   saveCliWorkDocument,
   type CliWorkDocument,
 } from './cliWorkDocuments'
+import { loadSidePreviewWidth, maximumSidePreviewWidth, saveSidePreviewWidth, sidePreviewWidth } from './sidePreviewWidth'
 import type { WorkspaceOpenMode } from '../../electron/workspaceBridgeContract'
 import '../styles/128-cli-preview.css'
 
@@ -57,16 +61,19 @@ function KeepSourceVisible({ node }: { node: Element }) {
       const card = node.getBoundingClientRect()
       const area = board.getBoundingClientRect()
       if (area.width <= 40 || !card.width) return
-      const scale = Math.min(1, (area.width - 40) / card.width)
-      const left = card.left - area.left
-      const x = Math.max(20, Math.min(left, area.width - 20 - card.width * scale))
-      if (scale === 1 && Math.abs(x - left) < 0.5) return
-      const center = card.top - area.top + card.height / 2
-      applied = {
-        zoom: applied.zoom * scale,
-        x: x - (left - applied.x) * scale,
-        y: center - (center - applied.y) * scale,
+      const undo = initial.zoom / applied.zoom
+      const width = card.width * undo
+      const left = initial.x + (card.left - area.left - applied.x) * undo
+      const center = initial.y + (card.top - area.top + card.height / 2 - applied.y) * undo
+      const scale = Math.min(1, (area.width - 40) / width)
+      const x = Math.max(20, Math.min(left, area.width - 20 - width * scale))
+      const next = scale === 1 && Math.abs(x - left) < 0.5 ? initial : {
+        zoom: initial.zoom * scale,
+        x: x - (left - initial.x) * scale,
+        y: center - (center - initial.y) * scale,
       }
+      if (Math.abs(next.x - applied.x) < 0.5 && Math.abs(next.y - applied.y) < 0.5 && Math.abs(next.zoom - applied.zoom) < 0.0001) return
+      applied = next
       void setViewport(applied)
     }
     const observer = new ResizeObserver(adjust)
@@ -77,6 +84,32 @@ function KeepSourceVisible({ node }: { node: Element }) {
     }
   }, [node, getViewport, setViewport])
   return null
+}
+
+function PreviewResizeHandle() {
+  const [chosen, setChosen] = useState(loadSidePreviewWidth)
+  const [viewport, setViewport] = useState(() => window.innerWidth)
+  const latest = useRef(chosen)
+  useEffect(() => {
+    const update = () => setViewport(window.innerWidth)
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  useLayoutEffect(() => {
+    const { style } = window.document.documentElement
+    if (chosen === null) style.removeProperty('--e-side-preview-chosen')
+    else style.setProperty('--e-side-preview-chosen', chosen + 'px')
+  }, [chosen])
+  const choose = (width: number | null) => {
+    latest.current = width
+    setChosen(width)
+  }
+  return <PaneResizeHandle
+    className="cli-preview__resize" label={words.sidePreviewResize}
+    width={sidePreviewWidth(chosen, viewport)}
+    minimum={SIDE_PREVIEW_METRICS.minWidth} maximum={maximumSidePreviewWidth(viewport)} step={SIDE_PREVIEW_METRICS.keyboardStep}
+    onResize={choose} onReset={() => choose(null)} onResizeEnd={() => saveSidePreviewWidth(latest.current)}
+  />
 }
 
 function FileTabs({ choices, activeId, onSelect, panelId }: {
@@ -181,6 +214,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   const image = kind === 'image'
   const empty = !content.trim()
   const code = showSource || /^Code \d+$/.test(name) || /\.(?:[cm]?[jt]sx?|json|css|scss|py|rb|rs|go|sh|sql|ya?ml|toml|xml)$/i.test(name)
+  const needsBrowser = useMemo(() => cliPreviewNeedsBrowser(file), [file])
   const html = useMemo(() => kind === 'html' && !empty ? cliPreviewHtml(rendered ?? content) : '', [kind, empty, content, rendered])
 
   useLayoutEffect(() => {
@@ -271,7 +305,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
         : null}
       {html && <iframe className="cli-preview__frame" title={name} tabIndex={-1} hidden={showSource} sandbox="" referrerPolicy="no-referrer" srcDoc={html} />}
     </div>
-    {html && !showSource && !actionErrors[action] && cliPreviewNeedsBrowser(file) && <p className="cli-preview__notice t-hint" role="status">
+    {html && !showSource && !actionErrors[action] && needsBrowser && <p className="cli-preview__notice t-hint" role="status">
       Parts of this page only show in a browser.{onOpenFile ? '' : ' Save it, then open it there.'}
     </p>}
     {actionErrors[action] && <p className="cli-preview__notice t-hint" role="alert">{actionErrors[action]}</p>}
@@ -389,6 +423,7 @@ export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, 
         onPointerUp={event => event.stopPropagation()}
         onClick={event => event.stopPropagation()}
       >
+        {!narrow && <PreviewResizeHandle />}
         <header className="cli-preview__header">
           {heading || <Tooltip content={label}><h2 className="t-title">{label}</h2></Tooltip>}
           <IconButton ref={closeRef} variant="ghost" size="compact" label={thread ? 'Close thread' : 'Close preview'}

@@ -73,6 +73,64 @@ describe('opening a previewed file outside Eido', () => {
   })
 })
 
+describe('resizing the side panel', () => {
+  const chosen = () => document.documentElement.style.getPropertyValue('--e-side-preview-chosen')
+
+  const leave = () => { cleanup(); document.body.replaceChildren() }
+
+  it('keeps the chosen width for the next file until it is reset', async () => {
+    localStorage.clear()
+    vi.stubGlobal('innerWidth', 1400)
+    await openPreview('plan.md', { kind: 'markdown', name: 'plan.md', content: '# Plan' })
+    const handle = () => screen.getByRole('separator', { name: 'Resize side panel' })
+    expect(chosen()).toBe('')
+    expect(handle()).toHaveAttribute('aria-valuenow', '588')
+    fireEvent.keyDown(handle(), { key: 'ArrowLeft' })
+    expect(chosen()).toBe('604px')
+    fireEvent.keyDown(handle(), { key: 'End' })
+    expect(handle()).toHaveAttribute('aria-valuenow', '1016')
+    leave()
+
+    document.documentElement.removeAttribute('style')
+    await openPreview('next.md', { kind: 'markdown', name: 'next.md', content: '# Next' })
+    expect(chosen()).toBe('1016px')
+    fireEvent.doubleClick(handle())
+    expect(chosen()).toBe('')
+    expect(handle()).toHaveAttribute('aria-valuenow', '588')
+    leave()
+
+    await openPreview('last.md', { kind: 'markdown', name: 'last.md', content: '# Last' })
+    expect(handle()).toHaveAttribute('aria-valuenow', '588')
+  })
+
+  it('saves the width when a drag ends, and ignores a saved width it cannot use', async () => {
+    localStorage.clear()
+    vi.stubGlobal('innerWidth', 1400)
+    HTMLElement.prototype.setPointerCapture ??= () => {}
+    await openPreview('plan.md', { kind: 'markdown', name: 'plan.md', content: '# Plan' })
+    const handle = () => screen.getByRole('separator', { name: 'Resize side panel' })
+    fireEvent.pointerDown(handle(), { button: 0, pointerId: 1, clientX: 800 })
+    fireEvent.pointerMove(handle(), { pointerId: 1, clientX: 700 })
+    expect(localStorage.getItem('eido-side-preview-width')).toBeNull()
+    fireEvent.pointerUp(handle(), { pointerId: 1 })
+    expect(localStorage.getItem('eido-side-preview-width')).toBe('688')
+    for (const saved of ['12', 'wide', 'Infinity']) {
+      leave()
+      document.documentElement.removeAttribute('style')
+      localStorage.setItem('eido-side-preview-width', saved)
+      await openPreview('next.md', { kind: 'markdown', name: 'next.md', content: '# Next' })
+      expect(chosen(), saved).toBe('')
+    }
+    localStorage.clear()
+  })
+
+  it('has no resize edge as a full sheet', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+    await openPreview('plan.md', { kind: 'markdown', name: 'plan.md', content: '# Plan' })
+    expect(screen.queryByRole('separator')).toBeNull()
+  })
+})
+
 describe('switching between previewed files', () => {
   it('keeps the code view with the page it was opened on', async () => {
     const text = '```html\n<h1>First</h1>\n```\n\n```html\n<h1>Second</h1>\n```'

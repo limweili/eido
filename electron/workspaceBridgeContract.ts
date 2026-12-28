@@ -3,6 +3,7 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 export const WORKSPACE_BRIDGE_CHANNEL = 'eido:workspaces:v1' as const
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export const BOARD_FILES_ID = '00000000-0000-4000-8000-000000000000' as const
+export const MAX_RENDERED_PAGE = 24 * 1024 * 1024
 export type WorkspaceDescription = Readonly<{ id: string; name: string; readOnly?: true }>
 const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network'] as const
 export type FolderRefusal = typeof FOLDER_REFUSALS[number]
@@ -134,7 +135,7 @@ function filePreview(value: unknown): WorkspacePreview | null {
   if (!record(value) || !exact(value, ['kind', 'content', 'name', ...(value.rendered === undefined ? [] : ['rendered'])])
     || !['text', 'markdown', 'html', 'image', 'pdf'].includes(value.kind as string)
     || typeof value.content !== 'string' || value.content.length > 12 * 1024 * 1024
-    || (value.rendered !== undefined && (value.kind !== 'html' || typeof value.rendered !== 'string' || value.rendered.length > 4 * 1024 * 1024))
+    || (value.rendered !== undefined && (value.kind !== 'html' || typeof value.rendered !== 'string' || value.rendered.length > MAX_RENDERED_PAGE))
     || !validName(value.name)) return denied()
   return value as WorkspacePreview
 }

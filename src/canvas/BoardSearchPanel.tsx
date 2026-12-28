@@ -5,8 +5,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import {
   createBoardSearchIndex,
@@ -23,6 +21,7 @@ import {
   Segmented,
   type SegmentedOption,
 } from '../ui/primitives'
+import { PaneResizeHandle } from '../ui/PaneResizeHandle'
 import { BOARD_SEARCH_PANEL_METRICS } from '../ui/tokens'
 
 export const BOARD_SEARCH_PAGE_SIZE = 24
@@ -35,12 +34,6 @@ const CREATOR_FILTER_OPTIONS: readonly SegmentedOption<CardCreatorFilter>[] = [
 
 type BoardSearchPanelStyle = CSSProperties & {
   '--e-board-search-panel-width': string
-}
-
-type ResizeSession = {
-  pointerId: number
-  startX: number
-  startWidth: number
 }
 
 function maximumBoardSearchWidth(viewportWidth: number) {
@@ -81,7 +74,6 @@ export function BoardSearchPanel({
       : window.innerWidth
   ))
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const resizeSessionRef = useRef<ResizeSession | null>(null)
   const searchIndex = useMemo(() => createBoardSearchIndex(board), [board])
   useEffect(() => {
     if (!open || typeof window.requestIdleCallback !== 'function') return
@@ -123,35 +115,6 @@ export function BoardSearchPanel({
   const maximumWidth = maximumBoardSearchWidth(viewportWidth)
   const displayedWidth = clampBoardSearchWidth(panelWidth, viewportWidth)
 
-  const resizePanelFromPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const session = resizeSessionRef.current
-    if (!session || session.pointerId !== event.pointerId) return
-    setPanelWidth(clampBoardSearchWidth(
-      session.startWidth + session.startX - event.clientX,
-      viewportWidth,
-    ))
-  }
-
-  const finishPanelResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (resizeSessionRef.current?.pointerId !== event.pointerId) return
-    resizeSessionRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-  }
-
-  const resizePanelFromKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = BOARD_SEARCH_PANEL_METRICS.keyboardStep
-    let nextWidth: number | null = null
-    if (event.key === 'ArrowLeft') nextWidth = displayedWidth + step
-    else if (event.key === 'ArrowRight') nextWidth = displayedWidth - step
-    else if (event.key === 'Home') nextWidth = BOARD_SEARCH_PANEL_METRICS.defaultWidth
-    else if (event.key === 'End') nextWidth = maximumWidth
-    if (nextWidth === null) return
-    event.preventDefault()
-    setPanelWidth(clampBoardSearchWidth(nextWidth, viewportWidth))
-  }
-
   return (
     <aside
       className="highlights-panel board-search-panel"
@@ -164,34 +127,15 @@ export function BoardSearchPanel({
         onClose()
       }}
     >
-      <div
+      <PaneResizeHandle
         className="board-search-resize-handle"
-        role="separator"
-        aria-label={words.boardSearchResize}
-        aria-orientation="vertical"
-        aria-valuemin={BOARD_SEARCH_PANEL_METRICS.minWidth}
-        aria-valuemax={maximumWidth}
-        aria-valuenow={Math.round(displayedWidth)}
-        tabIndex={0}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return
-          event.preventDefault()
-          event.stopPropagation()
-          resizeSessionRef.current = {
-            pointerId: event.pointerId,
-            startX: event.clientX,
-            startWidth: displayedWidth,
-          }
-          event.currentTarget.setPointerCapture(event.pointerId)
-        }}
-        onPointerMove={resizePanelFromPointer}
-        onPointerUp={finishPanelResize}
-        onPointerCancel={finishPanelResize}
-        onLostPointerCapture={(event) => {
-          if (resizeSessionRef.current?.pointerId === event.pointerId) resizeSessionRef.current = null
-        }}
-        onKeyDown={resizePanelFromKeyboard}
-        onDoubleClick={() => setPanelWidth(BOARD_SEARCH_PANEL_METRICS.defaultWidth)}
+        label={words.boardSearchResize}
+        width={displayedWidth}
+        minimum={BOARD_SEARCH_PANEL_METRICS.minWidth}
+        maximum={maximumWidth}
+        step={BOARD_SEARCH_PANEL_METRICS.keyboardStep}
+        onResize={setPanelWidth}
+        onReset={() => setPanelWidth(BOARD_SEARCH_PANEL_METRICS.defaultWidth)}
       />
       <div className="highlights-head">
         <h2 className="t-title">{words.boardSearch}</h2>

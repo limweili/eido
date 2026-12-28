@@ -177,6 +177,7 @@ export const words = {
   boardSearchResults: 'Board search results',
   boardSearchPages: 'Board search pages',
   boardSearchResize: 'Resize Search panel',
+  sidePreviewResize: 'Resize side panel',
   boardSearchEmptyTitle: 'Nothing found.',
   boardSearchEmptyHint: 'Try fewer words or a different phrase.',
   previousResults: 'Previous',
