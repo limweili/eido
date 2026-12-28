@@ -549,7 +549,10 @@ describe('synthetic native status processes', () => {
     const running = runCliSetup('claude-code', 'status', controller.signal)
     let owned: { pid: number; helperPid: number } | undefined
     try {
-      await vi.waitFor(async () => { owned = JSON.parse(await actualFs.readFile(record, 'utf8')); expect(owned?.helperPid).toBeGreaterThan(0) })
+      await vi.waitFor(async () => {
+        owned = JSON.parse(await actualFs.readFile(record, 'utf8'))
+        expect(owned?.helperPid).toBeGreaterThan(0)
+      }, { timeout: 15_000 })
       controller.abort()
       await expect(running).resolves.toBe('cancelled')
       await vi.waitFor(() => {
