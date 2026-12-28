@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, type FileHand
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
-import { Data, Effect, Semaphore } from 'effect'
+import { Data, Effect, Option, Semaphore } from 'effect'
 import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs, runRejectingUntagged } from '../src/shared/promiseBoundary'
 import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type FolderRefusal, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceRoots, type WorkspaceSkill } from './workspaceBridgeContract'
@@ -12,10 +12,12 @@ import { discoverWorkspaceSkills } from './workspaceSkillCatalog'
 import { resolveWorkspaceAssetPath, resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
 import type { ReportAsset, ReportPageSource } from './reportPageAssets'
 
+const DISK_LOOKUP_MS = 3_000
 const MAX_TEXT_BYTES = 1024 * 1024
 const MAX_BINARY_BYTES = 8 * 1024 * 1024
 type Binding = WorkspaceDescription & Readonly<{ path: string; device: string; inode: string; birthtime: string }>
 type FolderAccess = Pick<Binding, 'path' | 'device' | 'inode' | 'readOnly'>
+type DiskEntry = Pick<Binding, 'device' | 'inode'>
 type FolderChange = (folders: readonly Binding[]) => readonly Binding[] | WorkspaceFolderRefused
 type BoardBinding = Readonly<{ ideaId: string; workspaceId: string; folders: readonly Binding[] }>
 
@@ -206,16 +208,23 @@ export function createWorkspaceService(options: Readonly<{
     ideaId: string,
     change: FolderChange,
     deleting = false,
-  ) {
+  ): Effect.fn.Return<{ stopped: Promise<unknown> | void | undefined; current: BoardFolders }, WorkspaceFailure | WorkspaceFolderRefused> {
     if (closed || !validWorkspaceBoardId(ideaId)) return yield* new WorkspaceBoardUnavailable()
+    yield* changes.withPermit(load)
+    const checked = boards.get(ideaId)
+    const existing = checked?.folders ?? []
+    const proposed = change(existing)
+    const refused = proposed instanceof WorkspaceFolderRefused ? undefined
+      : yield* refusalOnDisk(proposed.filter(folder => !existing.includes(folder)), proposed)
     const stopping = yield* changes.withPermit(Effect.gen(function* () {
-      yield* load
       if (closed) return yield* new WorkspaceBoardUnavailable()
       const previous = boards.get(ideaId)
+      if (previous !== checked) return undefined
       const before = previous?.folders ?? []
       const folders = change(before)
       if (folders instanceof WorkspaceFolderRefused) return yield* folders
       if (folders === before && !deleting) return { stopped: undefined }
+      if (refused && folders !== before) return yield* new WorkspaceFolderRefused({ reason: refused })
       const stopping = yield* Effect.try({
         try: () => ({ stopped: options.beforeFolderChange?.(ideaId, deleting) }),
         catch: (cause) => new WorkspaceHostFailed({ cause }),
@@ -231,6 +240,7 @@ export function createWorkspaceService(options: Readonly<{
       else boards.delete(ideaId)
       return stopping
     }))
+    if (!stopping) return yield* changeBoard(ideaId, change, deleting)
     return { ...stopping, current: yield* boardFolders(ideaId) }
   })
 
@@ -264,7 +274,7 @@ export function createWorkspaceService(options: Readonly<{
     const added = yield* Effect.gen(function* () {
       const change = yield* ask
       if (!change || choosing.canceled) return undefined
-      return yield* changeBoard(ideaId, change)
+      return yield* changeBoard(ideaId, folders => choosing.canceled ? folders : change(folders))
     }).pipe(
       Effect.catchTag('WorkspaceFolderRefused', ({ reason }) => Effect.succeed(reason)),
       Effect.ensuring(Effect.sync(() => { chooser = undefined })),
@@ -465,6 +475,45 @@ export function folderRefusal(
   if (platform === 'win32' && opposite.some(other => overlaps(withoutDrive(other.path), withoutDrive(folder.path)))) return 'other-drive'
   return undefined
 }
+
+export function mayShareDisk(
+  left: Pick<Binding, 'path' | 'device'>, right: Pick<Binding, 'path' | 'device'>, platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32' && left.device === right.device && [left, right].some(folder => folder.path.startsWith('\\\\'))
+}
+
+export function diskRefusal(left: readonly DiskEntry[], right: readonly DiskEntry[]): FolderRefusal | undefined {
+  if (left.some(entry => sameEntry(entry, right[0]!)) || right.some(entry => sameEntry(entry, left[0]!))) return 'overlap'
+  const highest = (lineage: readonly DiskEntry[]) => lineage.filter(entry => entry.device === lineage[0]!.device).at(-1)!
+  return sameEntry(highest(left), highest(right)) ? undefined : 'hidden-share'
+}
+
+const sameEntry = (one: DiskEntry, other: DiskEntry) => one.device === other.device && one.inode === other.inode
+
+const lineageOnDisk = Effect.fnUntraced(function* (folder: Binding): Effect.fn.Return<DiskEntry[] | undefined> {
+  const lineage: DiskEntry[] = []
+  let next: string | undefined = folder.path
+  while (next) {
+    const target: string = next
+    const answer = yield* Effect.option(files(() => stat(target, { bigint: true }))).pipe(Effect.timeoutOption(DISK_LOOKUP_MS))
+    const info = Option.getOrUndefined(Option.flatten(answer))
+    if (!info) return undefined
+    lineage.push({ device: String(info.dev), inode: String(info.ino) })
+    next = path.dirname(target) === target ? undefined : path.dirname(target)
+  }
+  return sameEntry(lineage[0]!, folder) ? lineage : undefined
+})
+
+const refusalOnDisk = Effect.fnUntraced(function* (added: readonly Binding[], folders: readonly Binding[]) {
+  for (const folder of added) {
+    for (const opposite of folders.filter(other => other.readOnly !== folder.readOnly && mayShareDisk(folder, other))) {
+      const [left, right] = [yield* lineageOnDisk(folder), yield* lineageOnDisk(opposite)]
+      const refused = left && right ? diskRefusal(left, right) : 'hidden-share'
+      if (refused) return refused
+    }
+  }
+  return undefined
+})
 
 export function isProtectedWorkspacePath(
   folder: string, home: string, protectedDirectories: readonly string[], platform: NodeJS.Platform = process.platform,

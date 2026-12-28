@@ -5,7 +5,7 @@ export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f
 export const BOARD_FILES_ID = '00000000-0000-4000-8000-000000000000' as const
 export const MAX_RENDERED_PAGE = 24 * 1024 * 1024
 export type WorkspaceDescription = Readonly<{ id: string; name: string; readOnly?: true }>
-const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network'] as const
+const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network', 'hidden-share'] as const
 export type FolderRefusal = typeof FOLDER_REFUSALS[number]
 export type BoardFolders = Readonly<{
   workspaceId?: string

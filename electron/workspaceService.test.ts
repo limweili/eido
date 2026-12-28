@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOARD_FILES_ID } from './workspaceBridgeContract'
 import type { ReportPageSource } from './reportPageAssets'
-import { createWorkspaceService, folderRefusal, isProtectedWorkspacePath } from './workspaceService'
+import { createWorkspaceService, diskRefusal, folderRefusal, isProtectedWorkspacePath, mayShareDisk } from './workspaceService'
 
 describe('native workspace binding and preview', () => {
   let root: string
@@ -18,6 +18,13 @@ describe('native workspace binding and preview', () => {
   afterEach(async () => { await rm(root, { recursive: true, force: true }) })
   function service() {
     return createWorkspaceService({ root: path.join(root, 'device-cache'), chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home') })
+  }
+
+  const shared = (directory: string) => `\\\\localhost\\${directory.replace(':', '$')}`
+  async function sharesThisComputer() {
+    const reachable = Boolean(await stat(shared(await realpath(root))).catch(() => undefined))
+    if (process.env.CI) expect(reachable).toBe(true)
+    return reachable
   }
 
   it('grants only picker-selected folders, persists opaque identity and reopens it', async () => {
@@ -217,6 +224,86 @@ describe('native workspace binding and preview', () => {
     if (answer !== 'network') expect(folderRefusal(work, [folder(reference, '2', true)], platform)).toBe(answer)
     expect(folderRefusal(folder(reference, '2'), [work], platform)).toBeUndefined()
     expect(folderRefusal(folder('/elsewhere', '1', true), [work], platform)).toBe('overlap')
+  })
+
+  it.runIf(process.platform === 'win32').for([true, false])('refuses an editable folder that reaches a read-only one through a network share of this computer (read-only inside: %s)', async (inside, context) => {
+    const instance = service()
+    const parent = await realpath(workspace)
+    const child = path.join(parent, 'inside')
+    await mkdir(child)
+    if (!await sharesThisComputer()) return context.skip()
+    workspace = inside ? child : parent
+    const first = await instance.addBoardFolder('board-a', true)
+    workspace = shared(inside ? parent : child)
+    await expect(instance.addBoardFolder('board-a')).resolves.toEqual({ ...first, refused: 'overlap' })
+    workspace = shared(path.join(root, 'elsewhere'))
+    await mkdir(workspace)
+    await expect(instance.addBoardFolder('board-a')).resolves.toMatchObject({ folders: [{ name: 'elsewhere' }, { id: first.folders[0]!.id }] })
+  })
+
+  it.each([
+    ['the same folder', ['5', '1'], ['5', '1'], 'overlap'],
+    ['a share of a parent folder', ['7', '5', '1'], ['5'], 'overlap'],
+    ['a share that starts inside', ['5', '1'], ['7'], 'hidden-share'],
+    ['a separate folder in a share of the whole drive', ['5', '1'], ['9', '1'], undefined],
+  ])('finds overlaps by what is on the disk: %s', (_name, reference, work, answer) => {
+    const lineage = (ids: string[]) => ids.map(inode => ({ device: '1', inode }))
+    expect(diskRefusal(lineage(reference), lineage(work))).toBe(answer)
+    expect(diskRefusal(lineage(work), lineage(reference))).toBe(answer)
+  })
+
+  it('compares a share with a folder on a mounted volume by the top of that volume', () => {
+    const mounted = [{ device: '2', inode: '5' }, { device: '2', inode: '1' }, { device: '1', inode: '1' }]
+    expect(diskRefusal(mounted, [{ device: '2', inode: '9' }, { device: '2', inode: '1' }])).toBeUndefined()
+  })
+
+  it.each([
+    ['win32', 'C:\\docs', '1', '\\\\pc\\c\\work', '1', true],
+    ['win32', 'C:\\docs', '1', '\\\\nas\\work', '2', false],
+    ['win32', 'C:\\docs', '1', 'C:\\work', '1', false],
+    ['darwin', '/Users/ada', '1', '/Applications/tools', '1', false],
+  ] as const)('on %s, looks at the disk only for a share on the same disk (%s on %s, %s on %s)', (platform, left, leftDevice, right, rightDevice, answer) => {
+    const [one, other] = [{ path: left, device: leftDevice }, { path: right, device: rightDevice }]
+    expect(mayShareDisk(one, other, platform)).toBe(answer)
+    expect(mayShareDisk(other, one, platform)).toBe(answer)
+  })
+
+  it.runIf(process.platform === 'win32')('refuses to switch a folder to read-only while a share of its parent is editable, whichever folder it is', async (context) => {
+    if (!await sharesThisComputer()) return context.skip()
+    const instance = service()
+    const parent = await realpath(workspace)
+    for (const name of ['first', 'group/second']) await mkdir(path.join(parent, name), { recursive: true })
+    workspace = shared(path.join(parent, 'first'))
+    await instance.addBoardFolder('board-a')
+    workspace = shared(path.join(parent, 'group'))
+    await instance.addBoardFolder('board-a')
+    workspace = path.join(parent, 'group', 'second')
+    const board = await instance.addBoardFolder('board-a')
+    expect(board.folders).toHaveLength(3)
+    await expect(instance.setBoardFolderAccess('board-a', board.folders[2]!.id, true)).resolves.toEqual({ ...board, refused: 'overlap' })
+  })
+
+  it.runIf(process.platform === 'win32')('still removes a folder from a saved Board that already has an overlap', async (context) => {
+    const parent = await realpath(workspace)
+    if (!await sharesThisComputer()) return context.skip()
+    const info = await stat(shared(parent), { bigint: true })
+    const open = () => createWorkspaceService({ root: path.join(root, 'device-cache'), homeDirectory: path.join(root, 'home'), chooseDirectory: async () => workspace })
+    const instance = open()
+    for (const [name, readOnly] of [['chosen-project/inside', true], ['other', false], ['spare', false]] as const) {
+      workspace = path.join(root, name)
+      await mkdir(workspace)
+      await instance.addBoardFolder('board-a', readOnly)
+    }
+    instance.close()
+    const file = path.join(root, 'device-cache', 'boards.json')
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    const other = saved.boards[0].folders.find((folder: SavedFolder) => folder.name === 'other')
+    Object.assign(other, { path: shared(parent), device: String(info.dev), inode: String(info.ino), birthtime: String(info.birthtimeNs) })
+    await writeFile(file, JSON.stringify(saved))
+    const reopened = open()
+    const spare = (await reopened.boardFolders('board-a')).folders.find(folder => folder.name === 'spare')!
+    await expect(reopened.removeBoardFolder('board-a', spare.id)).resolves.toMatchObject({ folders: [{ name: 'other' }, { name: 'inside', readOnly: true }] })
+    reopened.close()
   })
 
   type SavedFolder = Record<string, unknown>
