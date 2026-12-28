@@ -35,6 +35,7 @@ import {
   debateSpeakerAssets,
   debateSpeakerMods,
   debateSpeakerSeat,
+  withOwnAssets,
 } from '../brain/askV3Prompt'
 import { imagesNotSent, withoutImagesNotSent } from '../brain/imageInput'
 import { useOpenRouterCatalog } from '../brain/openRouterCatalog'
@@ -506,7 +507,7 @@ function imagesNotSentTo(participant: DebateParticipant, live: LiveAskContext | 
   const provider = participant.provider ?? live?.board.aiSettings?.provider ?? 'openrouter'
   const images = imagesNotSent(assets, provider, participant.model)
   return images.length
-    ? contextImagesNotSentLine(roomModelLabel(provider, participant.model), images.map((image) => image.name))
+    ? contextImagesNotSentLine(roomModelLabel(provider, participant.model), [...new Set(images.map((image) => image.name))])
     : undefined
 }
 
@@ -859,8 +860,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     const key = uniqueKey(usedKeys, `speaker:${participant.id}`, `speaker:${participant.id}:${index}`)
     const turn = group?.turn(participant)
     const secondary = group && !turn ? 'Not mentioned' : undefined
-    const own = live ? debateSpeakerAssets({ participant, participants, board: live.board }, compiled.assets) : []
-    const notSent = imagesNotSentTo(participant, live, [...own, ...compiled.assets])
+    const own = live ? debateSpeakerAssets({ participant, participants, board: live.board }) : []
+    const notSent = imagesNotSentTo(participant, live, withOwnAssets(own, compiled.assets))
     const unread = unreadItems(turn, key, seatBoard.cards, group?.roster)
     if (!note) {
       const { name, model } = standaloneName(participant, group?.roster)

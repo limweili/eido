@@ -17,6 +17,7 @@ import { AiError, ContextOverflowError } from './openRouter'
 import { cancelAiRun, runGroupCompression, type CompletionStream } from './runEngine'
 import { planConversationRun } from './executionPlan'
 import * as runLifecycle from './runLifecycle'
+import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from './openRouterCatalog'
 import { userMessage } from './transcript'
 
 const realAccess = aiAccess.resolveEngineAiAccess
@@ -130,6 +131,32 @@ describe('runConversation - normal cycle', () => {
     const result = useGraph.getState().cards.find((c) => c.kind === 'result')
     expect(result).toBeTruthy()
     expect(version.text).toContain('Pro: reply 1')
+  })
+
+  it('keeps Card images from a participant whose model reads only text', async () => {
+    seedOpenRouterCatalogForTests([{
+      id: 'maker/text', name: 'Text', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
+      supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+    }])
+    const photo = { id: 'photo', kind: 'image' as const, name: 'photo.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA', size: 3, createdAt: '' }
+    useGraph.setState({
+      cards: [
+        card('conv', 'conversation', { conversationStyle: 'debate', conversationTurns: 1 }),
+        card('pro', 'askAi', { title: 'Pro', model: 'maker/text', blocks: [{ id: 'p', text: 'For.' }] }),
+        card('con', 'askAi', { title: 'Con', model: 'maker/other', blocks: [{ id: 'c', text: 'Against.' }] }),
+        card('open', 'note', { blocks: [{ id: 'o', text: 'Open.' }], assets: [photo] }),
+      ],
+      connections: [feed('c-pro', 'pro', 'conv'), feed('c-con', 'con', 'conv'), feed('c-open', 'open', 'conv')],
+    })
+    const sent: unknown[] = []
+    const stream: ConversationStream = async (instruction, opts) => {
+      sent.push([opts.model, opts.assets?.length, instruction.includes('cannot read pictures: "photo.png"')])
+      opts.onChunk('Reply')
+      return 'Reply'
+    }
+    expect(await runConversation('conv', { stream })).toMatchObject({ ok: true })
+    resetOpenRouterCatalogForTests()
+    expect(sent).toEqual([['maker/text', 0, true], ['maker/other', 1, false]])
   })
 
   it('runs a single participant and uses the default model when the card has none', async () => {

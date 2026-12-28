@@ -1005,7 +1005,7 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
     seedScenario({})
     const calls = await groupParity('@all Should we ship Friday?', speakers, speakerTab)
     expect(calls.map((call) => call.assetNames)).toEqual([[], ['pass-rate.png'], ['pass-rate.png']])
-    expect(calls.map((call) => call.instruction.includes('cannot read pictures: "private.png", "a-up.png", "pass-rate.png"')))
+    expect(calls.map((call) => call.instruction.includes('cannot read pictures: "private.png", "a-up.png" and "pass-rate.png"')))
       .toEqual([true, false, false])
     resetOpenRouterCatalogForTests()
   })

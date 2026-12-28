@@ -53,6 +53,7 @@ import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes
 import { conversationProviders } from './conversationProviderIdentity'
 import { resolveCardAiSettings } from './cardAiSettings'
 import { groupDigestCacheKey, groupDigestInput } from './groupDigestFreshness'
+import { withoutImagesNotSent } from './imageInput'
 import { words } from '../shared/words'
 
 export type ConversationStream = (
@@ -947,16 +948,19 @@ async function runConversationVariation(
       const providerModelId = resolveProfileReviewModel(
         participant.model || defaultModel,
       )
+      const sent = withoutImagesNotSent({
+        instruction, assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
+      }, participant.provider ?? currentProvider, providerModelId)
       try {
         await executionBatch.runProvider(
           {
             callClass: 'visible-reply', providerModelId,
             ...providerIdentity(participant.provider ?? currentProvider),
           },
-          () => stream(instruction, {
+          () => stream(sent.instruction, {
             model: providerModelId,
             provider: participant.provider ?? currentProvider,
-            assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
+            assets: sent.assets,
             variationNote: opts.variationNote,
             temperature: opts.temperature,
             signal: controller.signal,

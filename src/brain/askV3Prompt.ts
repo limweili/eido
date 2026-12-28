@@ -274,16 +274,19 @@ export function privateAssets(
   return assets.map((asset) => ({ ...asset, cardId: card.id, cardLabel: cardLabel(card) }))
 }
 
-export function debateSpeakerAssets(
-  { participant, participants, board }: SpeakerBrief,
-  shared: readonly CompiledAsset[],
-): CompiledAsset[] {
+const assetKey = (asset: CompiledAsset) => `${asset.id}\n${asset.dataUrl}`
+
+export function withOwnAssets(own: readonly CompiledAsset[], shared: readonly CompiledAsset[]): CompiledAsset[] {
+  const keys = new Set(own.map(assetKey))
+  return [...own, ...shared.filter((asset) => !keys.has(assetKey(asset)))]
+}
+
+export function debateSpeakerAssets({ participant, participants, board }: SpeakerBrief): CompiledAsset[] {
   const { note, privateNotes } = debateSpeakerSeat(participant, board, participants)
-  const key = (asset: CompiledAsset) => `${asset.id}\n${asset.dataUrl}`
-  const seen = new Set(shared.map(key))
+  const seen = new Set<string>()
   return [...(note ? [note] : []), ...privateNotes]
     .flatMap((card) => privateAssets(board, card, participants, participant))
-    .filter((asset) => !seen.has(key(asset)) && seen.add(key(asset)))
+    .filter((asset) => !seen.has(assetKey(asset)) && seen.add(assetKey(asset)))
 }
 
 type SpeakerBrief = Readonly<{
@@ -335,6 +338,6 @@ export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
       mods: renderModsBlock([...shared.sections.mods, ...debateSpeakerMods(input)]),
       task: DEBATE_TURN_DIRECTIVE,
     }),
-    assets: [...debateSpeakerAssets(input, shared.assets), ...shared.assets],
+    assets: withOwnAssets(debateSpeakerAssets(input), shared.assets),
   }
 }

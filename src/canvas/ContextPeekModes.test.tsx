@@ -764,10 +764,11 @@ describe('Debate mode', () => {
   it('says which images an AI that reads only text does not get, for each AI and for a chat with one AI', async () => {
     const user = userEvent.setup()
     const picture = (name: string) => ({ id: name, kind: 'image' as const, name, mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' })
-    seedOpenRouterCatalogForTests([{
+    const textOnly = {
       id: 'maker/text', name: 'Texty', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
       supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
-    }])
+    }
+    seedOpenRouterCatalogForTests([textOnly])
     const cards = [note('growth', 'Growth note', 'Position.', { assets: [picture('own.png')] }), note('quality', 'Quality note', 'Doubts.', { assets: [picture('theirs.png')] }),
       note('facts', 'Facts', 'Facts.', { assets: [picture('open.png')] })]
     const wires = [feed('w-growth', 'growth', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-facts', 'facts', 'ask')]
@@ -790,6 +791,18 @@ describe('Debate mode', () => {
     expect(rawText()).toContain('cannot read pictures: "open.png"')
     closeAll()
 
+    seed([ask({ mode: 'chat', chatMessages: [chatMessage('m1', 'user', 'First')] }, '', { model: 'maker/text' }), cards[2]!], [wires[2]!])
+    openAsk()
+    await showPrompt(user)
+    expect(rawText()).toContain('cannot read pictures: "open.png"')
+    act(() => seedOpenRouterCatalogForTests([]))
+    expect(rawText()).not.toContain('cannot read pictures')
+    await showOverview(user)
+    expect(dialog()).not.toHaveTextContent('Not sent')
+    act(() => seedOpenRouterCatalogForTests([textOnly]))
+    expect(within(dialog()).getByText(contextImagesNotSentLine('Texty', ['open.png']))).toBeVisible()
+    closeAll()
+
     seed([ask({ mode: 'answer' }, '', { model: 'openai/gpt-5' }), cards[2]!], [wires[2]!])
     openAsk()
     expect(dialog()).not.toHaveTextContent('Not sent')
@@ -809,6 +822,18 @@ describe('Debate mode', () => {
     await user.click(disclosure(crew))
     expect(crew).toHaveTextContent('image: tone.png')
     expect(crew).not.toHaveTextContent('Plain Mod')
+    closeAll()
+
+    useGraph.setState(({ cards, connections }) => ({
+      cards: [ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'growth'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
+        note('growth', 'Growth note', 'Position.'), note('quality', 'Quality note', 'Doubts.'), ...cards.filter((item) => item.id !== 'ask')],
+      connections: [...connections, feed('w-growth', 'growth', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-tone', 'tone', 'quality', { role: 'modifies' })],
+    }))
+    openAsk()
+    const shared = row('wire:w-crew')
+    await user.click(disclosure(shared))
+    expect(shared).toHaveTextContent('Crew fact text.')
+    expect(shared).not.toHaveTextContent('tone.png')
     expectNoAiWork()
   })
 

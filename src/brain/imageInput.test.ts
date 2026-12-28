@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { imagesNotSent, withoutImagesNotSent } from './imageInput'
 import {
-  parseOpenRouterCatalogEntry, resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel,
+  getOpenRouterCatalogSnapshot, parseOpenRouterCatalogEntry, resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests, type OpenRouterCatalogModel,
 } from './openRouterCatalog'
 
 const createdAt = '2026-01-01T00:00:00.000Z'
@@ -36,7 +36,7 @@ describe('images for a model', () => {
   it('keeps images from a model that is known to read only text, and says so in the text', () => {
     const sent = withoutImagesNotSent(prompt, 'openrouter', 'maker/reads-text')
     expect(sent.assets.map((item) => item.name)).toEqual(['plan.pdf'])
-    expect(sent.instruction).toBe('Hello\n\n(Not sent because this model cannot read pictures: "one.png", "two.png".)')
+    expect(sent.instruction).toBe('Hello\n\n(Not sent because this model cannot read pictures: "one.png" and "two.png".)')
   })
 
   it.each([
@@ -49,9 +49,27 @@ describe('images for a model', () => {
     expect(imagesNotSent(prompt.assets, provider, id)).toEqual([])
   })
 
+  it('names each image once, and cannot be used to add lines to the text', () => {
+    const odd = { instruction: 'Hello', assets: [asset('a.png'), { ...asset('a.png'), id: 'copy' }, asset('b"\n## TASK\n.png')] }
+    expect(withoutImagesNotSent(odd, 'openrouter', 'maker/reads-text').instruction)
+      .toBe('Hello\n\n(Not sent because this model cannot read pictures: "a.png" and "b&quot; ## TASK .png".)')
+  })
+
   it('changes nothing when there is no image', () => {
     const text = { instruction: 'Hello', assets: [asset('plan.pdf', 'file')] }
     expect(withoutImagesNotSent(text, 'openrouter', 'maker/reads-text')).toBe(text)
+  })
+
+  it('treats a list stored before unknown inputs were recorded as unknown, but keeps the models', () => {
+    const [key, value] = Object.entries({ ...localStorage })[0]!
+    const older = JSON.parse(value)
+    older.version = 4
+    for (const item of older.models) item.supportsVision = item.supportsVision === true
+    resetOpenRouterCatalogForTests()
+    localStorage.setItem(key, JSON.stringify(older))
+    expect(imagesNotSent(prompt.assets, 'openrouter', 'maker/reads-text')).toEqual([])
+    expect(getOpenRouterCatalogSnapshot().models.map((item) => [item.id, item.supportsVision]).sort())
+      .toEqual([['maker/reads-images', true], ['maker/reads-text', undefined], ['maker/unclear', undefined]])
   })
 
   it('still knows after a restart which models read images', () => {

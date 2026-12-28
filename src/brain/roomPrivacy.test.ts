@@ -75,6 +75,15 @@ describe('debateHeldBackCards', () => {
     expect(heldBack(cards, [...bothRead, tone('right')], right)).toEqual({})
     expect(heldBack(cards, [...bothRead, feed('theirs', 'right'), tone('theirs')])).toEqual({ pack: ['tone'] })
     for (const target of ['left', 'fact', 'pack', 'ask']) expect(heldBack(cards, [...bothRead, tone(target)])).toEqual({})
+    expect(heldBack(cards, [...bothRead, feed('pack'), tone('right')])).toEqual({ pack: ['tone'] })
+    for (const target of ['left', 'fact', 'pack', 'ask']) expect(heldBack(cards, [...bothRead, feed('pack'), tone(target)])).toEqual({})
+  })
+
+  it('does not name a Mod that says nothing', () => {
+    const mod = createSeedMod('switch')
+    const silent = { ...mod, state: { ...mod.state, items: mod.state.items.map((item) => ({ ...item, on: false })) } }
+    const cards = [pack, inPack('fact'), inPack('tone', { kind: 'mod', modV2: silent })]
+    expect(heldBack(cards, [...bothRead, feed('tone', 'right', { role: 'modifies' })])).toEqual({})
   })
 
   it('names the own Card of another AI where it feeds this AI', () => {

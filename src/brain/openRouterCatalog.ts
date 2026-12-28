@@ -79,13 +79,14 @@ export type OpenRouterCatalogSnapshot = Readonly<{
 }>
 
 type StoredCatalog = {
-  version: 4
+  version: typeof CATALOG_CACHE_VERSION
   fetchedAt: number
   attemptedAt: number
   models: OpenRouterCatalogModel[]
 }
 
-const CATALOG_CACHE_VERSION = 4
+const CATALOG_CACHE_VERSION = 5
+const CATALOG_VERSION_WITHOUT_UNKNOWN_IMAGE_INPUT = 4
 
 let cache: StoredCatalog | null = null
 let status: OpenRouterCatalogStatus = 'idle'
@@ -554,7 +555,8 @@ function readCache(): StoredCatalog {
     const raw = storage.getItem(OPENROUTER_CATALOG_STORAGE_KEY)
     if (!raw) return cache
     const parsed = JSON.parse(raw) as Record<string, unknown> | null
-    if (!parsed || typeof parsed !== 'object' || parsed.version !== CATALOG_CACHE_VERSION) {
+    const older = parsed?.version === CATALOG_VERSION_WITHOUT_UNKNOWN_IMAGE_INPUT
+    if (!parsed || typeof parsed !== 'object' || (parsed.version !== CATALOG_CACHE_VERSION && !older)) {
       return cache
     }
     const fetchedAt = typeof parsed.fetchedAt === 'number' && Number.isFinite(parsed.fetchedAt)
@@ -567,6 +569,7 @@ function readCache(): StoredCatalog {
       ? parsed.models
           .map(sanitizeStoredModel)
           .filter((item): item is OpenRouterCatalogModel => item !== null)
+          .map((item) => older && !item.supportsVision ? { ...item, supportsVision: undefined } : item)
       : []
     models.sort(compareByPopularity)
     cache = { version: CATALOG_CACHE_VERSION, fetchedAt, attemptedAt, models }

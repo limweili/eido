@@ -965,6 +965,21 @@ describe('Native room privacy', () => {
       expect(current.assets).toHaveLength(4)
     })
 
+    it('keeps the order of the names when a Card is both own and shared, and still comes when only the shared part is sent', () => {
+      const scenario = scene([card('left', 'Left only'), card('right', 'Right only'),
+        ...['chart', 'photo', 'logo'].map(id => card(id, id, { assets: [picture(id)] }))],
+      [feed('left'), feed('right'), feed('chart', 'left'), feed('photo', 'left'), { ...feed('chart'), id: 'w-chart-ask' }, feed('logo')])
+      const named = (prompt: RoomContextPrompt) => [...new Set([...text(prompt).matchAll(/\[image: ([^\]]+)\]/g)].map(match => match[1]))]
+      const first = turn(scenario, [], seats, left)
+      expect(names(first.current.assets)).toEqual(['chart.png', 'photo.png', 'logo.png'])
+      expect(named(first.current)).toEqual(names(first.current.assets))
+      expect(names(turn(scenario, [], seats, right).current.assets)).toEqual(['chart.png', 'logo.png'])
+      const opened = { ...scenario, connections: [...scenario.connections, { ...feed('photo'), id: 'w-photo-ask' }] }
+      const { delta } = turn(opened, [answer(first.receipt, left)], seats, left)
+      expect(names(delta.assets)).toEqual(['photo.png'])
+      expect(named(delta)).toEqual(['photo.png'])
+    })
+
     it('is sent once when the Card is shared too', () => {
       const scenario = room(on('upstream'), [{ ...feed('upstream'), id: 'w-upstream-ask' }])
       for (const speaker of seats) expect(names(turn(scenario, [], seats, speaker).current.assets)).toEqual(['upstream.png'])

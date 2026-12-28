@@ -2046,6 +2046,28 @@ describe('Board folders and the current message', () => {
     })
   }
 
+  it('keeps Card images from a text-only model in a Group summary and in a run of a Card', async () => {
+    const textOnly = {
+      id: 'maker/text', name: 'Text', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
+      supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+    }
+    const sent = async (supportsVision: boolean) => {
+      seedOpenRouterCatalogForTests([{ ...textOnly, supportsVision }])
+      streamMock.mockClear()
+      useGraph.setState({
+        cards: [card('ask', 'askAi', 'Question', { model: 'maker/text' }), card('crew', 'group', '', { model: 'maker/text' }),
+          card('fact', 'note', 'Fact', { groupId: 'crew', assets: [image] }), card('open', 'note', 'Open', { assets: [image] })],
+        connections: [feed('open', 'open', 'ask')], outputs: [], runs: [],
+      })
+      await runGroupCompression('crew')
+      expect((await runCard('ask')).ok).toBe(true)
+      return streamMock.mock.calls.map(([instruction, opts]) => [opts.assets?.length ?? 0, instruction.includes('cannot read pictures: "draft.png"')])
+    }
+    expect(await sent(false)).toEqual([[0, true], [0, true]])
+    expect(await sent(true)).toEqual([[1, false], [1, false]])
+    resetOpenRouterCatalogForTests()
+  })
+
   it('keeps a missing folder out of direct sends and chains before any messages or requests are created', async () => {
     const meta = { aiProvider: 'codex', cliWorkspaceId: boardFolder }
     useGraph.setState({

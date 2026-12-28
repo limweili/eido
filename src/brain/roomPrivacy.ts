@@ -6,6 +6,8 @@ import type { DebateParticipant } from './askMode'
 import { resolvedAskAnswerInfo } from './askOutput'
 import { buildGroupDigestInstruction } from './groupDigestFreshness'
 import { isV2ModCard } from '../mods/card'
+import { readModContext } from '../mods/prompt'
+import { renderModBlockEntry } from './modBlock'
 
 export function assignedSeatNoteIds(participants: readonly DebateParticipant[]): Set<string> {
   return new Set(
@@ -301,9 +303,9 @@ export function debateSpeakerSeat(
     const inReachedGroup = card.groupId !== undefined && reached.has(card.groupId)
     if ((inReachedGroup || targets.some(sentToAll)) && targets.some(mine)) return true
     if (targets.some((target) => tuned.has(target.id))) return true
-    if (card.groupId === undefined || !read.has(card.groupId) || inReachedGroup) return false
-    if (!targets.some((target) => hiddenIds.has(target.id))) return true
-    heldBackMods.push(card)
+    if (card.groupId === undefined || !read.has(card.groupId)) return false
+    if (!targets.some((target) => hiddenIds.has(target.id))) return !inReachedGroup
+    if (renderModBlockEntry(readModContext(card.modV2))) heldBackMods.push(card)
     return false
   })
   return {

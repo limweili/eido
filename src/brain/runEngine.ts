@@ -67,6 +67,7 @@ import {
   resumeResearchJob,
   WEB_TOOL_PROMPT_RESERVE_TOKENS,
 } from './webTools'
+import { withoutImagesNotSent } from './imageInput'
 import {
   createSourceContextSnapshot,
   sourceRefsForCompiled,
@@ -694,18 +695,19 @@ async function runCardWithAccess(
     toolSteps: () => recordedToolSteps,
   })
 
+  const sent = withoutImagesNotSent({ instruction: compiled.text, assets: compiled.assets }, provider, model)
   const visibleReply = (): Promise<string> => executionBatch.runProvider(
     providerOccurrence('visible-reply', model, provider),
-    () => stream(compiled.text, {
+    () => stream(sent.instruction, {
       model,
       provider,
-      conversation: { key: JSON.stringify([initialIdeaId, runId, versionId]), history: [], message: compiled.text },
+      conversation: { key: JSON.stringify([initialIdeaId, runId, versionId]), history: [], message: sent.instruction },
       ...(provider === 'openrouter' ? {} : {
         cli: { workKey: versionId, ...(interactiveBoard ? { ideaId: interactiveBoard, cardId: resultCardId, workspaceId } : {}), task: compiled.sections.task },
       }),
       reasoningEffort,
       systemPrompt,
-      assets: compiled.assets,
+      assets: sent.assets,
       variationNote: opts.variationNote,
       temperature: opts.temperature,
       signal: controller.signal,
@@ -1404,15 +1406,16 @@ async function createGroupDigestVersion(
       toolSteps: () => [],
     })
     throwIfCanceled(opts.controller.signal)
+    const sent = withoutImagesNotSent({ instruction, assets: assetsForCards(content) }, settings.provider, model)
     const replyText = await opts.executionBatch.runProvider(
       providerOccurrence('group-digest', model, settings.provider),
-      () => opts.stream(instruction, {
+      () => opts.stream(sent.instruction, {
         model,
         provider: settings.provider,
         reasoningEffort: settings.reasoningEffort,
         systemPrompt: '',
         purpose: 'summary',
-        assets: assetsForCards(content),
+        assets: sent.assets,
         temperature: 0.2,
         signal: opts.controller.signal,
         onAnswerRestart: () => {
