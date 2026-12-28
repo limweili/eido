@@ -50,6 +50,7 @@ export const shared = {
   queuedCandidateCommitCount: 0,
   activeCandidateCommitCount: 0,
   deferredLivePersistWhileCandidateActive: false,
+  authoritativeUpdateCount: 0,
   candidateCommitQueue: Promise.resolve() as Promise<void>,
 }
 

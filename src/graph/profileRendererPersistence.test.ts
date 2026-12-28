@@ -310,6 +310,51 @@ describe('Profile renderer persistence', () => {
     expect(commitGuiProjection).not.toHaveBeenCalled()
   })
 
+  it('saves an edit made while the last save of an Agent edit settles', async () => {
+    const snapshot = profileSnapshot()
+    const settling = deferred<void>()
+    const applyTerminalFailure = vi.fn()
+    let saved = { generation: 0, revision: snapshot.revision }
+    const commitGuiProjection = vi.fn(async () => {
+      saved = { generation: saved.generation + 1, revision: saved.revision + 1 }
+      return { ok: true as const, value: { ...saved, durable: true as const, dirty: false as const } }
+    })
+    const flush = vi.fn(async () => ({ ok: true as const, value: saved }))
+    const persistence = connectStateSink(
+      selectProfileRendererPersistence({
+        eidoDesktop: true,
+        eidoProfile: bridgeWith(snapshot, { commitGuiProjection, flush }),
+      }),
+      stateSink({ applyTerminalFailure }),
+    )
+    await persistence.hydrate()
+    const state = {
+      activeIdeaId: snapshot.activeIdeaId,
+      ideas: snapshot.ideas,
+      board: BOARD,
+      userModTemplates: [USER_MOD],
+      newModOrigins: {},
+    }
+    await persistence.beginAuthoritativeMutation(state)
+    flush.mockImplementationOnce(async () => {
+      const value = saved
+      await settling.promise
+      return { ok: true, value }
+    })
+
+    const finished = persistence.finishAuthoritativeMutation()
+    await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(2))
+    persistence.schedule({
+      ...state,
+      board: { ...BOARD, cards: BOARD.cards.slice(1), updatedAt: '2026-07-22T00:00:00.000Z' },
+    })
+    settling.resolve()
+
+    await expect(finished).resolves.toMatchObject({ nativeGeneration: 1 })
+    expect(commitGuiProjection).toHaveBeenCalledTimes(1)
+    expect(applyTerminalFailure).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['missing', undefined],
     ['empty', ''],

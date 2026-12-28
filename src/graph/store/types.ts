@@ -151,6 +151,7 @@ export type GraphCore = {
     stamped: IntentLogEvent[],
     insertAt?: number,
   ) => Pick<GraphState, 'intentLog'> | null
+  eventsAfterAuthoritativeUpdate: (stamped: readonly IntentLogEvent[]) => IntentLogEvent[]
   startRun: (
     sourceCardId: string,
     kind: RunRecord['kind'],

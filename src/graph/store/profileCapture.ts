@@ -456,6 +456,7 @@ export function resetGraphPersistenceForTests(): void {
   shared.queuedCandidateCommitCount = 0
   shared.activeCandidateCommitCount = 0
   shared.deferredLivePersistWhileCandidateActive = false
+  shared.authoritativeUpdateCount = 0
   shared.candidateCommitQueue = Promise.resolve()
   pendingBackgroundVersionChunks.clear()
   for (const timer of backgroundChunkFlushTimers.values()) clearTimeout(timer)
