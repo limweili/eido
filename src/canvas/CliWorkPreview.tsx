@@ -10,6 +10,7 @@ import { Button, IconButton, Tooltip } from '../ui/primitives'
 import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
 import { cleanCliPage } from './cleanCliPage'
+import { CliPreviewText, drawSelectedText, showTextPlace, textPlace, type TextPlace } from './CliPreviewText'
 import {
   cliPreviewState,
   cliWorkFileName,
@@ -40,6 +41,7 @@ type ReadingPosition = {
   zoom: number
   previewTop: number
   sourceTop: number
+  text?: TextPlace
   left: number
 }
 
@@ -228,8 +230,28 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
     positions.set(fileId, place)
     place.source = showSource
     node.scrollTop = showSource ? place.sourceTop : place.previewTop
+    if (place.text) showTextPlace(node, place.text)
     node.scrollLeft = place.left
   }, [fileId, place, positions, showSource])
+
+  useLayoutEffect(() => {
+    if (place.text) place.text = { ...place.text, end: false }
+    const node = body.current
+    const text = node?.querySelector('.cli-preview__text--long')
+    if (!node || !text) return
+    const drawn = new ResizeObserver(() => {
+      if (place.text?.end) node.scrollTop = node.scrollHeight
+      else if (place.text) showTextPlace(node, place.text)
+      place.text = textPlace(node)
+    })
+    drawn.observe(text)
+    const drawSelected = () => drawSelectedText(node)
+    document.addEventListener('selectionchange', drawSelected)
+    return () => {
+      drawn.disconnect()
+      document.removeEventListener('selectionchange', drawSelected)
+    }
+  }, [content, place, showSource])
 
   useLayoutEffect(() => {
     const node = body.current
@@ -284,15 +306,23 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
       ref={body}
       className={'cli-preview__body' + (image ? ' is-image' : '') + (html && !showSource ? ' is-page' : '')}
       tabIndex={0} aria-label="File contents"
+      onKeyDown={event => {
+        const node = event.currentTarget
+        const toEnd = event.key === 'End' || (event.metaKey && event.key === 'ArrowDown')
+        if (!toEnd || event.shiftKey || event.altKey || !node.querySelector('.cli-preview__text--long')) return
+        event.preventDefault()
+        node.scrollTop = node.scrollHeight
+      }}
       onScroll={event => {
         const node = event.currentTarget
         if (showSource) place.sourceTop = node.scrollTop
         else place.previewTop = node.scrollTop
+        place.text = textPlace(node) ?? place.text
         place.left = node.scrollLeft
       }}
     >
       {empty ? <p className="cli-preview__empty t-prose-s">This file is empty.</p>
-        : showSource || kind === 'text' ? <pre className={'cli-preview__text t-prose-s' + (code ? ' cli-preview__text--code' : '')}>{content}</pre>
+        : showSource || kind === 'text' ? <CliPreviewText text={content} code={code} />
         : kind === 'markdown' ? <MarkdownPreview text={content} emptyText="This file is empty." />
         : image ? (
           <div className="cli-preview__canvas" style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}>

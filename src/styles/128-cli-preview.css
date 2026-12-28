@@ -145,6 +145,8 @@
 .cli-preview__body > .markdown > :first-child { margin-top: 0; }
 .cli-preview__text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .cli-preview__text--code { font-family: var(--e-mono); }
+.cli-preview__text > span { display: inline-block; width: 100%; vertical-align: top; }
+.cli-preview__text--long > span { content-visibility: auto; }
 
 .cli-preview__body.is-page,
 .cli-preview__body.is-image { padding: 0; }
