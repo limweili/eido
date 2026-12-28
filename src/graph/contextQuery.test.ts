@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CONNECTED_THOUGHT_POLICY, deepThoughtPolicy, gatherContext } from './contextQuery'
+import { CONNECTED_THOUGHT_POLICY, deepThoughtPolicy, gatherContext, strongChainCardIds } from './contextQuery'
 import type { Card, Connection, SavedBoard } from './types'
 
 function card(id: string, kind: Card['kind'], text = ''): Card {
@@ -33,6 +33,48 @@ function board(cards: Card[], connections: Connection[]): SavedBoard {
     updatedAt: '',
   }
 }
+
+describe('strongChainCardIds', () => {
+  const chain = (first: Connection['strength'], extra: Connection[] = [], cards: Card[] = []) => board(
+    [card('ask', 'askAi', 'task'), card('near', 'note'), card('far', 'note'), card('farthest', 'note'), ...cards],
+    [conn('c1', 'near', 'ask', { strength: first }), conn('c2', 'far', 'near'), conn('c3', 'farthest', 'far'), ...extra],
+  )
+  const strongIn = (saved: SavedBoard, policy = CONNECTED_THOUGHT_POLICY) => (
+    [...strongChainCardIds(saved, gatherContext(saved, 'ask', policy))].sort()
+  )
+
+  it('keeps a chain Strong only while every link in it is Strong', () => {
+    expect(strongIn(chain('strong'))).toEqual(['far', 'farthest'])
+    expect(strongIn(chain('weak'))).toEqual([])
+    const broken = chain('strong')
+    const weakMiddle = { ...broken, connections: broken.connections.map((wire) => wire.id === 'c2' ? { ...wire, strength: 'weak' as const } : wire) }
+    expect(strongIn(weakMiddle, deepThoughtPolicy(3, true))).toEqual([])
+  })
+
+  it('counts a fully Strong path even when a Light path reaches the Card first', () => {
+    const saved = chain('weak', [conn('c4', 'second', 'ask'), conn('c5', 'far', 'second')], [card('second', 'note')])
+    expect(strongIn(saved)).toEqual(['far', 'farthest'])
+  })
+
+  it('does not count a path through an answer, whose own sources are not read', () => {
+    const saved = chain('weak', [conn('c6', 'answer', 'ask'), conn('c7', 'far', 'answer')], [card('answer', 'result')])
+    expect(strongIn(saved)).toEqual([])
+  })
+
+  it('does not count a path into a Group whose own sources are not read', () => {
+    const cards = [card('pack', 'group'), { ...card('inside', 'note'), groupId: 'pack' }]
+    const saved = (meta?: Connection['meta']) => chain('weak', [conn('c8', 'pack', 'ask', { meta }), conn('c9', 'far', 'pack')], cards)
+    expect(strongIn(saved())).toEqual([])
+    expect(strongIn(saved({ aiParticipant: true } as never))).toEqual(['far', 'farthest'])
+    const member = chain('weak', [conn('c8', 'pack', 'ask'), conn('c9', 'far', 'inside')], cards)
+    expect(strongIn(member)).toEqual([])
+  })
+
+  it('does not change how a chain is recorded', () => {
+    expect(gatherContext(chain('strong'), 'ask').entries.map((entry) => entry.relation))
+      .toEqual(['feeds-strong', 'feeds-weak', 'feeds-weak'])
+  })
+})
 
 describe('gatherContext', () => {
   it('selects first-hop sources with relations from strength, polarity, and role', () => {

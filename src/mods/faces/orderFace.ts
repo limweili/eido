@@ -97,7 +97,7 @@ function mountOrderInlineEdit(
   const finish = () => {
     if (!editing) return
     editing = false
-    const next = (element.textContent?.trim() ?? '').toUpperCase()
+    const next = element.textContent?.trim() ?? ''
     if (!cancelled && next && next !== value && options.commit(next) !== false) value = next
     cancelled = false
     element.textContent = value
@@ -369,7 +369,7 @@ function mountOrderFace(context: ModFaceMountContext<'order'>) {
           const next = cloneDetached(current)
           const nextItem = next.state.items[itemIndex]
           if (!nextItem) return false
-          renameModPart(next, nextItem, nextLabel.toUpperCase())
+          renameModPart(next, nextItem, nextLabel)
           if (!context.commit(next, 'Rename priority')) return false
           sourceMod = cloneDetached(next)
           current = cloneDetached(next)

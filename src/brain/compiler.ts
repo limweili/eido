@@ -1,6 +1,6 @@
 import { COMPACTION_TARGET_CHARS, planContextBudget, type BudgetEntryInput } from '../graph/contextBudget'
 import { contractFor } from '../graph/contextContracts'
-import { CONNECTED_THOUGHT_POLICY, gatherContext, type ContextPolicy } from '../graph/contextQuery'
+import { CONNECTED_THOUGHT_POLICY, gatherContext, strongChainCardIds, type ContextPolicy } from '../graph/contextQuery'
 import { cardById, cardLabel, cardText, membersOf } from '../graph/graphHelpers'
 import type {
   AppliedMod,
@@ -13,7 +13,7 @@ import type {
   SavedBoard,
 } from '../graph/types'
 import { isV2ModCard } from '../mods/card'
-import { readModContext, type ModContext } from '../mods/prompt'
+import { readModContext, sentSentences, type ModContext } from '../mods/prompt'
 import { snapshotModValues } from '../mods/snapshot'
 import { estimateTokens } from '../shared/tokenEstimate'
 import { chatHistoryLabel } from '../shared/words'
@@ -22,8 +22,10 @@ import { debateSharedBoard } from './roomPrivacy'
 import { askInlineOutputText, askOutputMessageCount, resolvedLegacyResultOutput } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
 import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from './leftOut'
-import { chosenDigestVersion, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
+import { chosenDigestVersion, groupContentMembers, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
+import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
+import { modScope } from './modScope'
 
 export type CompiledInstruction = {
   text: string
@@ -38,6 +40,7 @@ export type CompiledInstruction = {
     influences: ContextEntry[]
     alreadyExplored: ContextEntry[]
     leftOut?: string
+    omitted?: string[]
     task: string
   }
   preview: {
@@ -131,13 +134,6 @@ type ModApplication = {
   context: ModContext
 }
 
-export const BUILD_ON_FRAMING = "Use this as primary material. Preserve the user's framing and build directly from it."
-export const INFLUENCES_FRAMING =
-  'Use these as ambient color and secondary signals. Let them subtly shape tone, associations, and options, but do not treat them as requirements or make them the focal point.'
-export const ALREADY_EXPLORED_HEADING = '## ALREADY EXPLORED \u2014 do not retread'
-export const ALREADY_EXPLORED_FRAMING =
-  'These are explored dead ends. Do not reuse their approach or merely avoid their exact words; steer toward structurally different directions.'
-
 function chosenVersion(board: SavedBoard, resultCardId: string): OutputVersion | undefined {
   const output = board.outputs.find((o) => o.resultCardId === resultCardId)
   if (!output) return undefined
@@ -189,11 +185,13 @@ function groupLeftOut(board: SavedBoard, group: Card, members: readonly Card[]):
 
 function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionGroupMode): string {
   const members = membersOf(board, group.id)
+  const content = groupContentMembers(members)
+  if (members.length && !content.length) return groupLeftOut(board, group, members)
   if (groupMode === 'compress') {
     const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : chosenOutputText(board, group.id)
     return digest || !members.length ? withLeftOut(digest, groupLeftOut(board, group, members)) : ''
   }
-  const memberText = members
+  const memberText = content
     .map((member) => {
       const label = contextLabel(board, member)
       const text = groupMemberCompressionText(board, member)
@@ -256,7 +254,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
       hop,
       groupMode: mode,
       reason,
-      memberLabels: members.map((member) => contextLabel(board, member)),
+      memberLabels: groupContentMembers(members).map((member) => contextLabel(board, member)),
       strength,
       orderIndex,
       budgetStatus,
@@ -284,6 +282,11 @@ export function hasContextEntry(entry: ContextEntry): boolean {
   return Boolean(entry.text || entry.assets.length)
 }
 
+function appliedInstructions(context: ModContext): string[] {
+  const sent = sentSentences(context).map(({ text }) => text)
+  return sent.length ? [context.treatment, ...sent] : []
+}
+
 export function gatherConnectedThought(
   board: SavedBoard,
   askAiCardId: string,
@@ -306,6 +309,8 @@ function assembleConnectedThought(
   contextPolicy: ContextPolicy = CONNECTED_THOUGHT_POLICY,
 ): CompiledInstruction {
   const selection = gatherContext(board, askAiCardId, contextPolicy)
+  const modIsChosen = (id: string) => modCards.some(({ card }) => card.id === id)
+  const strongChain = strongChainCardIds(board, selection)
   const askCard = cardById(board, askAiCardId)
 
   const directHelps: Gathered[] = []
@@ -322,10 +327,12 @@ function assembleConnectedThought(
       continue
     }
     const connection = board.connections.find((candidate) => candidate.id === entry.connectionId)
+    const strong = entry.relation === 'feeds-strong'
+      || (entry.relation === 'feeds-weak' && entry.hop > 1 && strongChain.has(entry.cardId))
     const gathered: Gathered = {
       card,
       strength:
-        entry.relation === 'feeds-strong' || (entry.relation === 'constrains' && connection?.strength === 'strong')
+        strong || (entry.relation === 'constrains' && connection?.strength === 'strong')
           ? 'strong'
           : 'weak',
       connectionId: entry.connectionId,
@@ -333,7 +340,7 @@ function assembleConnectedThought(
       relation:
         entry.relation === 'constrains'
           ? 'avoid'
-          : entry.relation === 'feeds-strong'
+          : strong
             ? 'direct'
             : 'light',
       hop: entry.hop,
@@ -343,16 +350,32 @@ function assembleConnectedThought(
     }
     if (entry.relation === 'constrains') {
       avoidConnections.push(gathered)
-    } else if (entry.relation === 'feeds-strong') {
+    } else if (strong) {
       directHelps.push(gathered)
     } else {
       lightHelps.push(gathered)
     }
   }
 
+  for (const { card: group, groupMode, hop } of [...directHelps, ...lightHelps].sort((a, b) => a.orderIndex - b.orderIndex)) {
+    for (const member of groupMode ? membersOf(board, group.id) : []) {
+      if (!isV2ModCard(member) || modIsChosen(member.id)
+        || board.connections.some((wire) => wire.from.cardId === member.id && wire.to.cardId === askAiCardId)) continue
+      modCards.push({ card: member, connectionId: '', connectionLabel: `From ${contextLabel(board, group)}`, hop: hop + 1 })
+    }
+  }
+  const scopeLabels = new Map<string, string>()
+  for (const { card, groupMode } of [...directHelps, ...lightHelps]) {
+    for (const member of groupMode ? membersOf(board, card.id) : []) {
+      if (!scopeLabels.has(member.id)) scopeLabels.set(member.id, contextLabel(board, groupMode === 'compress' ? card : member))
+    }
+    scopeLabels.set(card.id, contextLabel(board, card))
+  }
+  const wholeIds = new Set([askAiCardId])
   const modApplications = modCards.flatMap<ModApplication>((input) => {
     if (!isV2ModCard(input.card)) return []
-    const context = readModContext(input.card.modV2)
+    const scope = modScope(board, input.card, wholeIds, scopeLabels)
+    const context: ModContext = { ...readModContext(input.card.modV2), ...(input.hop > 1 && scope ? { scope } : {}) }
     return [{
       input,
       context,
@@ -360,10 +383,7 @@ function assembleConnectedThought(
         modVersion: 2,
         modCardId: input.card.id,
         controlValues: snapshotModValues(input.card.modV2),
-        appliedInstructions: [
-          context.treatment,
-          ...context.sentences.map(({ text }) => text),
-        ],
+        appliedInstructions: appliedInstructions(context),
       },
     }]
   })
@@ -407,7 +427,9 @@ function assembleConnectedThought(
   const leftOut = leftOutConnectionsLine(board, [askAiCardId, ...selection.usedCardIds])
 
   const sections: CompiledInstruction['sections'] = {
-    mods: modApplications.map(({ context }) => context),
+    mods: modApplications
+      .filter(({ input }, index) => modIds.indexOf(input.card.id) === index)
+      .map(({ context }) => context),
     buildOn,
     influences,
     alreadyExplored,
@@ -430,14 +452,14 @@ function assembleConnectedThought(
     const allEntries = [...sections.buildOn, ...sections.influences, ...sections.alreadyExplored]
     const inputs: BudgetEntryInput[] = allEntries.map((entry) => ({
       cardId: entry.cardId,
-      strength: entry.strength ?? 'weak',
+      strength: (entry.hop ?? 1) > 1 ? 'weak' : entry.strength ?? 'weak',
       orderIndex: entry.orderIndex ?? 0,
-      fullTokens: estimateTokens(contextEntryBullet(entry)),
+      fullTokens: estimateTokens(renderCard(entry, 'strong')),
       compactTokens: estimateTokens(
-        contextEntryBullet({
+        renderCard({
           ...entry,
           text: budgetOpts.summaries.get(entry.cardId) ?? 'x'.repeat(COMPACTION_TARGET_CHARS),
-        }),
+        }, 'strong'),
       ),
     }))
     const fixedTokens = estimateTokens(
@@ -494,6 +516,12 @@ function assembleConnectedThought(
     }
   }
 
+  if (budget?.droppedCardIds.length) {
+    sections.omitted = selectedContextEntries
+      .filter((entry) => budget?.droppedCardIds.includes(entry.cardId))
+      .map((entry) => entry.label)
+  }
+
   const text = assembleInstruction(sections)
   const previewMods: ContextPreviewModEntry[] = modApplications.map(({ input, appliedMod, context }) => ({
     modVersion: 2,
@@ -547,73 +575,16 @@ function connectionPreviewLabel(board: SavedBoard, source: Card, connectionId: s
   return viaLabel && viaLabel !== sourceLabel ? `From ${sourceLabel} via ${viaLabel}` : `From ${sourceLabel}`
 }
 
-export function contextEntryBullet(entry: ContextEntry, opts: { includeReason?: boolean } = {}): string {
-  const firstLine = entry.text.split('\n')[0]?.trim() ?? ''
-  const labelDiffers = entry.label.trim() && entry.label.trim() !== firstLine
-  const body = entry.text.trim()
-  const assetSuffix = entry.assets.length
-    ? ` ${entry.assets.map((asset) => `[${asset.kind}: ${asset.name}]`).join(' ')}`
-    : ''
-  const line = !body
-    ? `- ${entry.label || 'Attached context'}:${assetSuffix}`
-    : labelDiffers
-    ? `- ${entry.label}: ${body}${assetSuffix}`
-    : `- ${body}${assetSuffix}`
-  if (!opts.includeReason || !entry.reason) return line
-  return `${line}\n  Reason this path died: ${entry.reason}`
-}
+export const MISSING_TASK = '(No task written yet.)'
 
-export function renderAlreadyExploredSection(
-  entries: ContextEntry[],
-  opts: { heading?: string } = {},
-): string | undefined {
-  if (!entries.length) return undefined
-  return (
-    `${opts.heading ?? ALREADY_EXPLORED_HEADING}\n` +
-    `${ALREADY_EXPLORED_FRAMING}\n` +
-    entries.map((entry) => contextEntryBullet(entry, { includeReason: true })).join('\n')
-  )
+export function renderTask(task: string): string {
+  return `## TASK\n${task}`
 }
 
 function assembleInstruction(sections: CompiledInstruction['sections']): string {
-  const parts: string[] = []
-
-  parts.push('## TASK\n' + (sections.task || '(No task written yet \u2014 say what AI should do.)'))
-
-  const context = renderInstructionContext(sections)
-  if (context) parts.push(context)
-
-  return parts.join('\n\n')
-}
-
-export function renderInstructionContext(sections: Omit<CompiledInstruction['sections'], 'task'>): string {
-  const parts: string[] = []
-
-  const modsBlock = renderModsBlock(sections.mods)
-  if (modsBlock) parts.push(modsBlock)
-
-  if (sections.buildOn.length) {
-    parts.push(
-      '## BUILD ON\n' +
-        BUILD_ON_FRAMING +
-        '\n' +
-        sections.buildOn.map((entry) => contextEntryBullet(entry)).join('\n'),
-    )
-  }
-
-  if (sections.influences.length) {
-    parts.push(
-      '## INFLUENCES\n' +
-        INFLUENCES_FRAMING +
-        '\n' +
-        sections.influences.map((entry) => contextEntryBullet(entry)).join('\n'),
-    )
-  }
-
-  const alreadyExplored = renderAlreadyExploredSection(sections.alreadyExplored)
-  if (alreadyExplored) parts.push(alreadyExplored)
-
-  if (sections.leftOut) parts.push(sections.leftOut)
-
-  return parts.join('\n\n')
+  return [
+    renderCardsBlock(sections),
+    renderModsBlock(sections.mods),
+    renderTask(sections.task || MISSING_TASK),
+  ].filter(Boolean).join('\n\n')
 }

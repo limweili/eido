@@ -59,7 +59,7 @@ export function connectionEditorModel(
     showAi: canBeAiConnection(connection, target, source),
     isMod,
     showPolarity: !isMod,
-    showStrength: !isAi,
+    showStrength: !isAi && !isMod,
     showReason: !isMod && connection.polarity === 'pushesAgainst',
     showGroupMode:
       !isMod && Boolean(sourceKind && contractFor(sourceKind).presentation.groupModeToggle),

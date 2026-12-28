@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Card, Output, SavedBoard } from '../graph/types'
+import type { Card, SavedBoard } from '../graph/types'
 import { createSeedMod } from '../mods/seeds'
-import { groupDigestCacheKey, groupDigestCompatibleCacheKeys, isDigestCurrent } from './groupDigestFreshness'
+import { groupDigestCacheKey, groupDigestCompatibleCacheKeys, groupDigestFreshness } from './groupDigestFreshness'
 
 const groupCard: Card = {
   id: 'group-1',
@@ -38,35 +38,14 @@ const board: SavedBoard = {
   updatedAt: '',
 }
 
-describe('mod hashing after intent removal', () => {
-  it('pins the provider-aware v3 key for a Mod v2 member', () => {
-    expect(groupDigestCacheKey(board, groupCard, [member], 'test-model')).toBe('digest:tdtnml')
+describe('Group summary keys and Mods', () => {
+  it('accepts no summary that was written with a Mod inside it', () => {
+    const keys = [...groupDigestCompatibleCacheKeys(board, groupCard, [member], 'test-model')]
+    expect(keys[0]).toBe(groupDigestCacheKey(board, groupCard, [member], 'test-model'))
+    for (const older of ['digest:tdtnml', 'digest:1wr0fcg', 'digest:h091hz']) expect(keys).not.toContain(older)
   })
 
-  it('still accepts both older pins for the same unchanged Slider member', () => {
-    const keys = [...groupDigestCompatibleCacheKeys(board, groupCard, [member], 'test-model')]
-    expect(keys[0]).toBe('digest:tdtnml')
-    expect(keys).toContain('digest:1wr0fcg')
-    expect(keys).toContain('digest:h091hz')
-    const stored: Output = {
-      id: 'group-1-output',
-      resultCardId: 'group-1',
-      chosenVersionId: 'group-1-digest',
-      versions: [{
-        id: 'group-1-digest',
-        number: 1,
-        text: 'Novelty sits at the midpoint.',
-        digestKey: 'digest:h091hz',
-        fromRunId: 'group-1-run',
-        createdAt: '2026-01-01T00:00:00.000Z',
-      }],
-    }
-    expect(isDigestCurrent(stored, groupDigestCompatibleCacheKeys(board, groupCard, [member], 'test-model'), [])).toBe(true)
-    const storedSecond: Output = {
-      ...stored,
-      versions: [{ ...stored.versions[0]!, digestKey: 'digest:1wr0fcg' }],
-    }
-    expect(isDigestCurrent(storedSecond, groupDigestCompatibleCacheKeys(board, groupCard, [member], 'test-model'), [])).toBe(true)
-    expect(isDigestCurrent(stored, groupDigestCacheKey(board, groupCard, [member], 'test-model'))).toBe(false)
+  it('needs no summary for a Group that holds only Mods', () => {
+    expect(groupDigestFreshness(board, groupCard, 'test-model')).toBe('empty')
   })
 })

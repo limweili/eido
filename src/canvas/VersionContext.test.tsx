@@ -84,11 +84,11 @@ describe('Ask snapshots', () => {
     expect(document.querySelector('.e-context-row')).toBeNull()
   })
 
-  it('preserves every line of a compiled Avoid reason without inventing sources', () => {
+  it('keeps every word of a compiled Avoid reason without inventing sources', () => {
     const { text } = compileNotes(['Launch at the mall'], 'Too costly\n- High rent\nNo foot traffic')
     renderSnapshot(text)
     expect(frozenInstruction()).toBe(text)
-    expect(text).toContain('Reason this path died: Too costly\n- High rent\nNo foot traffic')
+    expect(text).toContain('reason="Too costly - High rent No foot traffic"')
     expect(document.querySelector('.e-context-row')).toBeNull()
   })
 

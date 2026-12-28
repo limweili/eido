@@ -508,6 +508,25 @@ describe('source change status in generated versions', () => {
     ).toBeNull()
   })
 
+  it('keeps a Group summary fresh when only its Mods change, and still marks an answer that used the Group', () => {
+    const group = card('group-1', 'group', '', { title: 'Group' })
+    const member = card('note-a', 'note', 'A', { groupId: group.id })
+    const tone = (title: string) => card('tone', 'mod', '', { groupId: group.id, modV2: createSeedMod('switch', { title }) })
+    const before = board([group, member, tone('One')])
+    const after = board([group, member, tone('Two')])
+    const summary = createSourceContextSnapshot(before, [{ cardId: group.id }], { groupContentOnly: true })
+    const digest = { ...versionWith(summary), digestKey: 'digest:one' }
+    expect(sourceChangeStatus(after, digest)).toBeNull()
+    expect(sourceChangeStatus(board([group, { ...member, blocks: [{ id: 'b', text: 'B' }] }, tone('One')]), digest)?.changes[0].cardId).toBe(group.id)
+    for (const groupMode of ['full', 'compress', undefined] as const) {
+      const answer = createSourceContextSnapshot(before, [{ cardId: group.id, groupMode }])
+      expect(sourceChangeStatus(before, versionWith(answer)), groupMode).toBeNull()
+      expect(sourceChangeStatus(after, versionWith(answer))?.changes[0].cardId, groupMode).toBe(group.id)
+      const withoutMod = createSourceContextSnapshot(board([group, member]), [{ cardId: group.id, groupMode }])
+      expect(sourceChangeStatus(before, versionWith(withoutMod))?.changes[0].cardId, `${groupMode} added`).toBe(group.id)
+    }
+  })
+
   it('detects group membership and chosen digest changes', () => {
     const group = card('group-1', 'group', '', {
       compressionPrompt: 'Compress.',

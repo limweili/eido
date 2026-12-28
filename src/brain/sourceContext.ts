@@ -72,6 +72,7 @@ export function sourceRefsForConversation(
 
 export type SourceContextOptions = {
   ownerCardId?: string
+  groupContentOnly?: boolean
 }
 
 export function createSourceContextSnapshot(
@@ -82,7 +83,7 @@ export function createSourceContextSnapshot(
   return {
     version: 1,
     sources: normalizeRefs(refs)
-      .map((ref) => fingerprintSource(board, ref, options?.ownerCardId))
+      .map((ref) => fingerprintSource(board, ref, options?.ownerCardId, options?.groupContentOnly))
       .filter((source): source is SourceContextFingerprint => Boolean(source)),
   }
 }
@@ -112,7 +113,8 @@ export function sourceChangeStatus(
       })
       continue
     }
-    if (current.hash !== previous.hash) {
+    if (current.hash !== previous.hash && !(previous.kind === 'group' && version.digestKey !== undefined
+      && fingerprintSource(board, previous, ownerCardId, true)?.hash === previous.hash)) {
       changes.push({
         cardId: previous.cardId,
         kind: previous.kind,
@@ -147,10 +149,11 @@ function fingerprintSource(
   board: SavedBoard,
   ref: SourceContextRef,
   ownerCardId?: string,
+  groupContentOnly?: boolean,
 ): SourceContextFingerprint | null {
   const card = cardById(board, ref.cardId)
   if (!card) return null
-  const payload = sourcePayload(board, card, ref.groupMode, ownerCardId)
+  const payload = sourcePayload(board, card, ref.groupMode, ownerCardId, groupContentOnly)
   return {
     cardId: card.id,
     kind: card.kind,
@@ -165,6 +168,7 @@ function sourcePayload(
   card: Card,
   groupMode?: ConnectionGroupMode,
   ownerCardId?: string,
+  groupContentOnly?: boolean,
 ): unknown {
   const payload: Record<string, unknown> = {
     kind: card.kind,
@@ -199,7 +203,7 @@ function sourcePayload(
   }
 
   if (card.kind === 'group') {
-    const members = membersOf(board, card.id)
+    const members = membersOf(board, card.id).filter((member) => !groupContentOnly || member.kind !== 'mod')
     payload.group = {
       mode: groupMode ?? 'digest',
       compressionPrompt: groupMode === 'full' ? undefined : card.compressionPrompt,

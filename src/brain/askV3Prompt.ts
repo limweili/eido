@@ -21,16 +21,18 @@ import {
   modelShortName,
   publicDebateMessages,
 } from './askOutput'
-import { contextEntryForCard, renderInstructionContext, type CompiledAsset, type CompiledInstruction } from './compiler'
+import { renderCard, renderCardsBlock } from './cardBlock'
+import { contextEntryForCard, renderTask, type CompiledAsset, type CompiledInstruction } from './compiler'
 import { gatherConnectedThoughtWithCachedSummaries } from './contextCompaction'
 import { askAiSettingsForBoard } from './cardAiSettings'
 import { withoutUnsettledGroupDigests } from './groupDigestFreshness'
 import { WEB_TOOL_PROMPT_RESERVE_TOKENS } from './webTools'
 import { budgetFor } from './modelWindows'
 import { isV2ModCard } from '../mods/card'
-import { readModContext } from '../mods/prompt'
+import { readModContext, type ModContext } from '../mods/prompt'
 import { leftOutLine, withLeftOut } from './leftOut'
 import { renderModsBlock } from './modBlock'
+import { modScope } from './modScope'
 
 export {
   chatTranscript,
@@ -44,10 +46,9 @@ export const ANSWER_TASK_FALLBACK = 'Summarise the connected notes.'
 
 export const CHAT_TRANSCRIPT_HEADING = '## CONVERSATION'
 
-export const DEBATE_SHARED_CONTEXT_HEADING = 'Shared context everyone reads:'
+export const SHARED_CARDS_HEADING = '## CARDS (shared with everyone in this chat)'
 
-export const DEBATE_TURN_DIRECTIVE =
-  'Give one sharp, concise, substantive response (2 to 4 sentences) engaging directly with the prior points.'
+export const DEBATE_TURN_DIRECTIVE = 'Give your response, engaging directly with the points in the conversation.'
 
 export type AskPrompt = Readonly<{
   instruction: string
@@ -159,25 +160,54 @@ export function compileChatContext(
   )
 }
 
+export type MessageParts = Readonly<{
+  lead?: string
+  cards?: string
+  conversation?: string
+  mods?: string
+  task?: string
+}>
+
+export function composeMessage({ lead, cards, conversation, mods, task }: MessageParts): string {
+  return [
+    lead,
+    cards,
+    conversation ? `${CHAT_TRANSCRIPT_HEADING}\n${conversation}` : '',
+    mods,
+    task ? renderTask(task) : '',
+  ].filter(Boolean).join('\n\n')
+}
+
+export function chatMessageParts(
+  messages: readonly InlineChatMessage[],
+  pending: string,
+): Pick<MessageParts, 'conversation' | 'task'> {
+  const draft = pending.trim()
+  const last = messages[messages.length - 1]
+  const newest = !draft && last?.role === 'user' ? last.text : ''
+  return {
+    conversation: chatTranscript(newest ? messages.slice(0, -1) : messages, ''),
+    task: draft || newest,
+  }
+}
+
 export function chatPrompt(
   compiled: CompiledInstruction,
   messages: readonly InlineChatMessage[],
   pending: string,
 ): AskPrompt {
-  const transcript = chatTranscript(messages, pending)
   return {
-    instruction: [
-      renderInstructionContext(compiled.sections),
-      transcript ? `${CHAT_TRANSCRIPT_HEADING}\n${transcript}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n'),
+    instruction: composeMessage({
+      cards: renderCardsBlock(compiled.sections),
+      mods: renderModsBlock(compiled.sections.mods),
+      ...chatMessageParts(messages, pending),
+    }),
     assets: compiled.assets,
   }
 }
 
 export * from './roomPrivacy'
-import { debateSharedBoard, debateSpeakerSeat } from './roomPrivacy'
+import { debateSeatBoard, debateSharedBoard, debateSpeakerSeat } from './roomPrivacy'
 
 export function compileDebateSharedContext(
   board: SavedBoard,
@@ -207,7 +237,7 @@ function formatNotesSection(
   const parts = notes.map((note) => {
     const title = titleFor(note)
     const body = bodyFor(note).trim()
-    return `### ${title}\n${body || '(empty note)'}`
+    return renderCard({ label: title, text: body || '(empty note)' })
   })
   return `${heading}:\n${parts.join('\n\n')}`
 }
@@ -219,9 +249,8 @@ export function privateBriefText(
   owner: DebateParticipant,
 ): string {
   if (!('outputs' in board) || card.kind === 'note') return withLeftOut(cardTextFromBlocks(card.blocks), leftOutLine(card))
-  const others = participants.filter((p) => p.id !== owner.id)
   const wire = board.connections.find((c) => c.from.cardId === card.id && 'wire:' + c.id === owner.id)
-  const safe = debateSharedBoard(board as SavedBoard, others, wire?.to.cardId ?? '')
+  const safe = debateSeatBoard(board as SavedBoard, participants, owner, wire?.to.cardId)
   const groupMode = safe.connections.find((c) => c.id === wire?.id)?.meta?.groupMode
   return contextEntryForCard(withoutUnsettledGroupDigests(safe), { card, groupMode }).text
 }
@@ -238,13 +267,26 @@ export function debateSpeakerBrief({ participant, participants, board, addressed
   const index = Math.max(0, debateRosterIndex(participants, participant.id, participant.noteId))
   const seatLabel = debateSpeakerPublicLabel(participant, seat.note, index)
   return seat.note && seatLabel
-    ? [formatNotesSection(
+    ? formatNotesSection(
         addressed ? 'Speak from this perspective' : `Speak as ${seatLabel}`,
         [seat.note, ...seat.privateNotes],
         (note) => (note.id === seat.note?.id ? seatLabel : cardLabel(note)),
         (note) => privateBriefText(board, note, participants, participant),
-      ), renderModsBlock(seat.mods.flatMap(mod => isV2ModCard(mod) ? [readModContext(mod.modV2)] : []))].filter(Boolean).join('\n\n')
+      )
     : addressed ? '' : `Speak directly as ${modelShortName(participant.model)}.`
+}
+
+export function debateSpeakerMods({ participant, participants, board }: SpeakerBrief): ModContext[] {
+  const { note, mods, readableIds } = debateSpeakerSeat(participant, board, participants)
+  if (!note || !mods.length) return []
+  const readable = board.cards.filter((card) => readableIds.has(card.id))
+  const labels = new Map(readable.map((card) => [card.id, cardLabel(card)] as const))
+  const wholeIds = new Set([note.id, ...readable.filter((card) => card.groupId === note.id).map((card) => card.id)])
+  return mods.flatMap((mod) => {
+    if (!isV2ModCard(mod)) return []
+    const scope = modScope(board, mod, wholeIds, labels)
+    return [{ ...readModContext(mod.modV2), ...(scope ? { scope } : {}) }]
+  })
 }
 
 export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
@@ -253,18 +295,14 @@ export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
   pending: string
 }>): AskPrompt {
   const { participants, board, shared, messages, pending } = input
-  const ownSection = debateSpeakerBrief(input)
-  const sharedContext = renderInstructionContext(shared.sections)
-  const transcript = debateTranscript(publicDebateMessages(messages, board, participants), pending)
   return {
-    instruction: [
-      ownSection,
-      sharedContext ? `${DEBATE_SHARED_CONTEXT_HEADING}\n${sharedContext}` : '',
-      transcript ? `Debate so far:\n${transcript}` : '',
-      DEBATE_TURN_DIRECTIVE,
-    ]
-      .filter(Boolean)
-      .join('\n\n'),
+    instruction: composeMessage({
+      lead: debateSpeakerBrief(input),
+      cards: renderCardsBlock(shared.sections, SHARED_CARDS_HEADING),
+      conversation: debateTranscript(publicDebateMessages(messages, board, participants), pending),
+      mods: renderModsBlock([...shared.sections.mods, ...debateSpeakerMods(input)]),
+      task: DEBATE_TURN_DIRECTIVE,
+    }),
     assets: shared.assets,
   }
 }

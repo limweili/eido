@@ -53,11 +53,10 @@ export function validCachedSummaries(
     const fullText = inputs[current.cardId]
     if (fullText === undefined) continue
     const candidates = [current, ...otherSummaries.get(current) ?? []]
-    const fingerprint = expectedModel === undefined ? undefined
-      : compactionFingerprint(fullText, expectedModel, systemPrompt, expectedProvider)
     for (const summary of candidates) {
       if (expectedModel !== undefined && summary.model !== expectedModel) continue
-      if (summary.fingerprint === (fingerprint ?? compactionFingerprint(fullText, summary.model, systemPrompt, expectedProvider))) {
+      if (['', systemPrompt].some((prompt) => (
+        summary.fingerprint === compactionFingerprint(fullText, summary.model, prompt, expectedProvider)))) {
         valid.set(current.cardId, summary.summary)
         break
       }
@@ -116,13 +115,13 @@ export async function ensureCompactionSummaries(
     if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== originIdeaId) break
     if (opts.shouldContinue && !opts.shouldContinue(cardId)) break
     try {
-      const systemPrompt = settings.systemPrompt ?? ''
       let text = ''
       await opts.stream(buildCompactionInstruction(fullText), {
         model,
         provider,
         reasoningEffort: settings.reasoningEffort,
-        systemPrompt,
+        systemPrompt: '',
+        purpose: 'summary',
         temperature: 0.2,
         signal: opts.signal,
         onAnswerRestart: () => { text = '' },
@@ -137,12 +136,7 @@ export async function ensureCompactionSummaries(
       if (!summary) continue
       const record: CompactionSummary = {
         cardId,
-        fingerprint: compactionFingerprint(
-          fullText,
-          model,
-          systemPrompt,
-          provider,
-        ),
+        fingerprint: compactionFingerprint(fullText, model, '', provider),
         summary,
         model,
         createdAt: new Date().toISOString(),

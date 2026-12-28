@@ -44,14 +44,13 @@ import {
 import {
   ANSWER_TASK_FALLBACK,
   CHAT_TRANSCRIPT_HEADING,
-  DEBATE_SHARED_CONTEXT_HEADING,
+  SHARED_CARDS_HEADING,
 } from '../brain/askV3Prompt'
 import { DEFAULT_MODEL_SLUGS } from '../brain/models'
 import { runInlineAnswer, runInlineChat, runInlineDebate } from '../brain/askV3Runner'
 import { legacySimulatedReplyReplacement } from '../brain/askV3Prompt'
 import type { CompletionStream } from '../brain/openRouter'
 import { runGroupCompression } from '../brain/runEngine'
-import { ALREADY_EXPLORED_HEADING, BUILD_ON_FRAMING, INFLUENCES_FRAMING } from '../brain/compiler'
 import { streamCompletionWithAccess } from '../brain/openRouter'
 import { groupDigestCacheKey } from '../brain/groupDigestFreshness'
 import { cardTextFromBlocks, membersOf } from '../graph/graphHelpers'
@@ -77,6 +76,7 @@ type Captured = Readonly<{
   sent: string
   model: string
   systemPrompt: string
+  roomRules: string | undefined
   assetNames: readonly string[]
 }>
 
@@ -221,15 +221,16 @@ beforeEach(() => {
   streamMock.mockImplementation(async (instruction, options) => {
     if (isCompactionCall(instruction)) {
       compactionCalls.push(instruction)
-      const text = instruction.startsWith('Shorten') ? CARD_SUMMARY : FRESH_DIGEST
+      const text = instruction.startsWith('Shorten the following') ? CARD_SUMMARY : FRESH_DIGEST
       options.onChunk(text)
       return text
     }
     captured.push({
       instruction,
-      sent: [options.systemPrompt.replace(SYSTEM_PROMPT, '').trim(), instruction].filter(Boolean).join('\n\n'),
+      sent: [options.roomRules, instruction].filter(Boolean).join('\n\n'),
       model: options.model,
       systemPrompt: options.systemPrompt,
+      roomRules: options.roomRules,
       assetNames: (options.assets ?? []).map((asset) => asset.name),
     })
     const reply = `Synthetic reply ${captured.length}.`
@@ -283,7 +284,8 @@ async function groupParity(message: string, seats: readonly DebateParticipant[],
   expect(calls.map((call) => call.model).sort()).toEqual(seats.map((s) => s.model).sort())
   for (const call of calls) {
     expect(call.sent, call.model).toBe(previews.get(call.model)!.text)
-    expect(call.systemPrompt.startsWith(SYSTEM_PROMPT + '\n\nYou are @')).toBe(true)
+    expect(call.systemPrompt).toBe(SYSTEM_PROMPT)
+    expect(call.roomRules).toMatch(/^You are @/)
     expect(call.sent).not.toContain('SYSTEM-SENTINEL')
   }
   return seats.map((s) => calls.find((call) => call.model === s.model)!)
@@ -315,24 +317,28 @@ function block(instruction: string, heading: string): string {
   const start = instruction.indexOf(`${heading}\n`)
   if (start < 0) return ''
   const rest = instruction.slice(start + heading.length + 1)
-  const next = rest.search(/\n\n(## |Shared context everyone reads:|Earlier in the conversation|Addressed to you now)/)
+  const next = rest.search(/\n\n## /)
   return next < 0 ? rest : rest.slice(0, next)
 }
 
+function cardsWith(strength: 'light' | 'strong' | 'avoid', instruction: string): string {
+  return (instruction.match(/<card [^>]*>[\s\S]*?<\/card>/g) ?? [])
+    .filter((sent) => sent.slice(0, sent.indexOf('>')).includes(` strength="${strength}"`)).join('\n\n')
+}
+
+const SWITCH_MODS = '## MODS\n\n### SWITCHES\nHow to read it: These are on.\n- CITE SOURCES.\n- END WITH A SUMMARY.'
+const AVOIDED = '<card title="Dead end" strength="avoid" reason="tried already">\nAVOID: never ship on Sunday.\n</card>'
+
 function expectFullBoardContext(instruction: string, label: string) {
-  const buildOn = block(instruction, '## BUILD ON')
-  const influences = block(instruction, '## INFLUENCES')
-  expect(buildOn, label).toContain(BUILD_ON_FRAMING)
-  expect(buildOn, label).toContain('- Launch facts: FACTS: desktop passes at **99.4%**. [image: pass-rate.png]')
-  expect(buildOn, label).toContain('- UNTITLED: first line becomes the label\nSecond line stays in the body.')
-  expect(buildOn.indexOf('Launch facts'), label).toBeLessThan(buildOn.indexOf('UNTITLED'))
-  expect(buildOn, label).toContain('GROUP-MEMBER: member text.')
-  expect(influences, label).toContain(INFLUENCES_FRAMING)
-  expect(influences, label).toContain('- Weak hunch: WEAK: partners might slip.')
-  expect(influences, label).toContain('- Facts source: INDIRECT: upstream of facts.')
-  const avoid = block(instruction, ALREADY_EXPLORED_HEADING)
-  expect(avoid, label).toContain('- Dead end: AVOID: never ship on Sunday.\n  Reason this path died: tried already')
-  expect(block(instruction, '## MODS'), label).not.toBe('')
+  const strong = cardsWith('strong', instruction)
+  const light = cardsWith('light', instruction)
+  expect(strong, label).toContain('<card title="Launch facts" strength="strong">\nFACTS: desktop passes at **99.4%**.\n[image: pass-rate.png]\n</card>')
+  expect(strong, label).toContain('>\nUNTITLED: first line becomes the label\nSecond line stays in the body.\n</card>')
+  expect(strong.indexOf('Launch facts'), label).toBeLessThan(strong.indexOf('UNTITLED'))
+  expect(strong, label).toContain('GROUP-MEMBER: member text.')
+  expect(light, label).toContain('<card title="Weak hunch" strength="light">\nWEAK: partners might slip.\n</card>')
+  expect(strong, label).toContain('<card title="Facts source" strength="strong">\nINDIRECT: upstream of facts.\n</card>')
+  expect(cardsWith('avoid', instruction), label).toContain(AVOIDED)
   expect(instruction, label).not.toContain('UNCONNECTED')
 }
 
@@ -376,7 +382,7 @@ describe('Answer parity', () => {
       seed(ask(scenario.state, scenario.text, { model: 'anthropic/claude-sonnet-4' }))
       const call = await expectParity(scenario.draft, scenario.label)
       expect(call.model, scenario.label).toBe('anthropic/claude-sonnet-4')
-      expect(call.instruction.startsWith(`## TASK\n${scenario.prompt}\n\n`), scenario.label).toBe(true)
+      expect(call.instruction.endsWith(`\n\n## TASK\n${scenario.prompt}`), scenario.label).toBe(true)
       expect(occurrences(call.instruction, '## TASK'), scenario.label).toBe(1)
       expect(occurrences(call.instruction, scenario.prompt), scenario.label).toBe(1)
       expectFullBoardContext(call.instruction, scenario.label)
@@ -399,7 +405,7 @@ describe('Answer parity', () => {
     await runInlineAnswer('ask', 'First typed prompt', cardModel())
     expect(askStateNow().answerVersions).toHaveLength(3)
     const second = await expectParity('', 'after run')
-    expect(second.instruction.startsWith('## TASK\nFirst typed prompt\n\n')).toBe(true)
+    expect(second.instruction.endsWith('\n\n## TASK\nFirst typed prompt')).toBe(true)
     expectNoNetwork()
   })
 
@@ -439,23 +445,23 @@ describe('Answer parity', () => {
     }
 
     const base = await step('baseline')
-    expect(block(base, '## BUILD ON')).toContain('Launch facts')
-    expect(block(base, '## INFLUENCES')).not.toContain('Launch facts')
+    expect(cardsWith('strong', base)).toContain('Launch facts')
+    expect(cardsWith('light', base)).not.toContain('Launch facts')
     expect(base).not.toContain('## MODS')
-    expect(base).not.toContain(ALREADY_EXPLORED_HEADING)
+    expect(base).not.toContain('strength="avoid"')
     expect(base).not.toContain('GROUP-MEMBER')
 
     act(() => useGraph.getState().setConnectionStrength('w-facts', 'weak'))
     const light = await step('Strong to Light')
-    expect(block(light, '## BUILD ON')).not.toContain('Launch facts')
-    expect(block(light, '## INFLUENCES')).toContain('- Launch facts: FACTS: desktop passes at 99.4%.')
+    expect(cardsWith('strong', light)).not.toContain('Launch facts')
+    expect(cardsWith('light', light)).toContain('<card title="Launch facts" strength="light">\nFACTS: desktop passes at 99.4%.')
     act(() => useGraph.getState().setConnectionStrength('w-facts', 'strong'))
     const preview = await previewPrompt('')
     expect(preview.text).toBe(base)
 
     act(() => { useGraph.getState().reorderContextItems(['w-untitled', 'w-facts']) })
     const reordered = await step('reorder')
-    const buildOn = block(reordered, '## BUILD ON')
+    const buildOn = cardsWith('strong', reordered)
     expect(buildOn.indexOf('UNTITLED')).toBeLessThan(buildOn.indexOf('Launch facts'))
 
     act(() => useGraph.setState(({ connections }) => ({
@@ -479,14 +485,14 @@ describe('Answer parity', () => {
     })))
     act(() => useGraph.getState().setConnectionReason('w-dead', 'tried already'))
     const avoided = await step('Avoid connected')
-    expect(block(avoided, ALREADY_EXPLORED_HEADING))
-      .toContain('- Dead end: AVOID: never ship on Sunday.\n  Reason this path died: tried already')
+    expect(cardsWith('avoid', avoided))
+      .toContain(AVOIDED)
 
     act(() => useGraph.setState(({ connections }) => ({
       connections: [...connections, feed('w-crew', 'crew', 'ask')],
     })))
     const full = await step('Group Full')
-    expect(block(full, '## BUILD ON')).toContain('GROUP-MEMBER: member text.')
+    expect(cardsWith('strong', full)).toContain('GROUP-MEMBER: member text.')
 
     const digest: Output = {
       id: 'crew-output',
@@ -504,13 +510,15 @@ describe('Answer parity', () => {
     act(() => useGraph.setState(({ outputs }) => ({ outputs: [...outputs, digest] })))
     act(() => useGraph.getState().setConnectionGroupMode('w-crew', 'compress'))
     const compacted = await step('Group Compacted')
-    expect(block(compacted, '## BUILD ON')).toContain('DIGEST: the crew agrees on Monday.')
+    expect(cardsWith('strong', compacted)).toContain('DIGEST: the crew agrees on Monday.')
     expect(compacted).not.toContain('GROUP-MEMBER')
 
     expect(accessMock).toHaveBeenCalledTimes(captured.length)
     expectNoNetwork()
   })
 })
+
+const RESUMED_SWITCH_MODS = SWITCH_MODS.replace('## MODS', '## MODS\nThese replace all earlier Mods.')
 
 describe('Native Ask parity', () => {
   it('previews the first prompt, the automatic updates and a plain continuation', async () => {
@@ -521,7 +529,7 @@ describe('Native Ask parity', () => {
     await runInlineAnswer('ask', 'Launch?', 'default')
     expect(captured[0]?.instruction).toBe(start.text)
     const followUp = await previewPrompt('Make it shorter')
-    expect(followUp.text).toBe('Make it shorter')
+    expect(followUp.text).toBe(`${RESUMED_SWITCH_MODS}\n\n## TASK\nMake it shorter`)
     await runInlineChat('ask', 'Make it shorter', 'default')
     expect(captured[1]?.instruction).toBe(followUp.text)
     expect(captured[1]?.assetNames).toEqual([])
@@ -534,7 +542,7 @@ describe('Native Ask parity', () => {
     expect(captured).toHaveLength(2)
     await runInlineChat('ask', 'Try again', 'default')
     expect(captured[2]?.instruction).toBe(updated.text)
-    expect((await previewPrompt('Continue')).text).toBe('Continue')
+    expect((await previewPrompt('Continue')).text).toBe(`${RESUMED_SWITCH_MODS}\n\n## TASK\nContinue`)
     expectNoNetwork()
   })
 })
@@ -568,13 +576,12 @@ describe('Chat parity', () => {
     seed(ask({ mode: 'chat', chatMessages: history }, 'Card task never enters Chat'))
     const first = await expectParity('  Follow up?  ')
     expectFullBoardContext(first.instruction, 'chat')
-    expect(first.instruction).not.toContain('## TASK')
     expect(first.instruction).not.toContain('Card task never enters Chat')
     expect(first.assetNames).toEqual(['pass-rate.png'])
     const conversation = first.instruction.slice(first.instruction.indexOf(`${CHAT_TRANSCRIPT_HEADING}\n`))
     expect(conversation).toBe(
       `${CHAT_TRANSCRIPT_HEADING}\nUser: First question\n\nAssistant: First **answer**.\n\n- point\n\n`
-      + 'User: Second question\n\nUser: Follow up?',
+      + `User: Second question\n\n${SWITCH_MODS}\n\n## TASK\nFollow up?`,
     )
     expect(occurrences(first.instruction, 'Follow up?')).toBe(1)
 
@@ -584,25 +591,25 @@ describe('Chat parity', () => {
     const second = await expectParity('Another one')
     expect(occurrences(second.instruction, 'Follow up?')).toBe(1)
     expect(occurrences(second.instruction, 'Synthetic reply 1.')).toBe(1)
-    expect(second.instruction.endsWith('Assistant: Synthetic reply 1.\n\nUser: Another one')).toBe(true)
+    expect(second.instruction.endsWith(`Assistant: Synthetic reply 1.\n\n${SWITCH_MODS}\n\n## TASK\nAnother one`)).toBe(true)
     expectNoNetwork()
   })
 
   it('follows Strong and Light, Avoid and Group changes in the Chat instruction', async () => {
     seed(ask({ mode: 'chat', chatMessages: [] }))
     const base = await expectParity('Hello there')
-    expect(base.instruction.endsWith(`${CHAT_TRANSCRIPT_HEADING}\nUser: Hello there`)).toBe(true)
+    expect(base.instruction.endsWith(`${SWITCH_MODS}\n\n## TASK\nHello there`)).toBe(true)
 
     act(() => useGraph.getState().setConnectionStrength('w-facts', 'weak'))
     const light = await expectParity('Hello again')
-    expect(block(light.instruction, '## BUILD ON')).not.toContain('Launch facts')
-    expect(block(light.instruction, '## INFLUENCES')).toContain('Launch facts')
+    expect(cardsWith('strong', light.instruction)).not.toContain('Launch facts')
+    expect(cardsWith('light', light.instruction)).toContain('Launch facts')
 
     act(() => useGraph.setState(({ connections }) => ({
       connections: connections.filter((connection) => connection.id !== 'w-dead' && connection.id !== 'w-tone'),
     })))
     const trimmed = await expectParity('And again')
-    expect(trimmed.instruction).not.toContain(ALREADY_EXPLORED_HEADING)
+    expect(trimmed.instruction).not.toContain('strength="avoid"')
     expect(trimmed.instruction).not.toContain('## MODS')
     expectNoNetwork()
   })
@@ -665,10 +672,10 @@ describe('Debate parity', () => {
   }
 
   function sharedContextOf(instruction: string): string {
-    const start = instruction.indexOf(`${DEBATE_SHARED_CONTEXT_HEADING}\n`)
+    const start = instruction.indexOf(`${SHARED_CARDS_HEADING}\n`)
     if (start < 0) return ''
     const rest = instruction.slice(start)
-    const end = rest.search(/\n\n(Earlier in the conversation|Addressed to you now)\n/)
+    const end = rest.search(/\n\n## (CONVERSATION|TASK)\n/)
     return end < 0 ? rest : rest.slice(0, end)
   }
 
@@ -689,6 +696,7 @@ describe('Debate parity', () => {
     expectIsolation(call, participantId)
     const shared = sharedContextOf(call.instruction)
     expectFullBoardContext(shared, participantId)
+    expect(block(call.instruction, '## MODS')).not.toBe('')
     expect(call.instruction).not.toContain('UNCONNECTED')
     expect(call.assetNames).toEqual(['pass-rate.png'])
   }
@@ -703,15 +711,15 @@ describe('Debate parity', () => {
     calls.forEach((call, index) => expectSpeakerInstruction(call, participants[index]!.id))
     const [growth, , solo] = calls
     expect(growth!.instruction.startsWith(
-      'Speak from this perspective:\n### Growth lead\nGROWTH-SEAT: ship desktop Friday.\n\n'
-      + '### Q3 target\nGROWTH-PRIVATE: four thousand activations.\n\n'
-      + '### Partner slots\nGROWTH-DEEP: three newsletters at 9am.\n\n'
-      + `${DEBATE_SHARED_CONTEXT_HEADING}\n`,
+      'Speak from this perspective:\n<card title="Growth lead">\nGROWTH-SEAT: ship desktop Friday.\n</card>\n\n'
+      + '<card title="Q3 target">\nGROWTH-PRIVATE: four thousand activations.\n</card>\n\n'
+      + '<card title="Partner slots">\nGROWTH-DEEP: three newsletters at 9am.\n</card>\n\n'
+      + `${SHARED_CARDS_HEADING}\n`,
     )).toBe(true)
-    expect(solo!.instruction.startsWith(`${DEBATE_SHARED_CONTEXT_HEADING}\n`)).toBe(true)
+    expect(solo!.instruction.startsWith(`${SHARED_CARDS_HEADING}\n`)).toBe(true)
     for (const call of calls) {
       expect(call.sent).not.toMatch(/Speak(ing)? (directly )?as /)
-      expect(call.instruction).toContain('Earlier in the conversation\nUser: Earlier framing\n\n@Growth-lead: Earlier growth point.')
+      expect(call.instruction).toContain('## CONVERSATION\nUser: Earlier framing\n\n@Growth-lead: Earlier growth point.')
       expect(call.instruction).toContain('\n\n@gemini-2-5-pro: Standalone point.')
       expect(call.instruction).toContain('\n\nFormer participant: Anonymous point.')
       expect(call.instruction).not.toContain('Card task never enters Debate')
@@ -751,10 +759,10 @@ describe('Debate parity', () => {
     act(() => useGraph.getState().setConnectionStrength('w-facts', 'weak'))
     const after = await previewPrompt('')
     expect(after.text).not.toBe(before.text)
-    expect(block(sharedContextOf(after.text), '## INFLUENCES')).toContain('Launch facts')
+    expect(cardsWith('light', sharedContextOf(after.text))).toContain('Launch facts')
     await groupParity('@all Go', participants.slice(0, 2), speakerLabel)
     expectIsolation(captured[0]!, 'seat-growth')
-    expect(block(sharedContextOf(captured[0]!.instruction), '## BUILD ON')).not.toContain('Launch facts')
+    expect(cardsWith('strong', sharedContextOf(captured[0]!.instruction))).not.toContain('Launch facts')
     expectNoNetwork()
   })
 
@@ -790,7 +798,7 @@ describe('Debate parity', () => {
       expect(sharedText, title).toContain(title)
     }
     expect(block(sharedText, '## MODS')).not.toBe('')
-    expect(block(sharedText, ALREADY_EXPLORED_HEADING)).toContain('Dead end')
+    expect(cardsWith('avoid', sharedText)).toContain('Dead end')
     expectNoNetwork()
   })
 
@@ -843,14 +851,14 @@ describe('Native group parity', () => {
     expect(captured[0]!.sent).toBe(first.text)
 
     const resumed = await previewPrompt('@Codex Shorter')
-    expect(resumed.text).toBe('Addressed to you now\nUser: @Codex Shorter')
+    expect(resumed.text).toBe(`${RESUMED_SWITCH_MODS}\n\n## TASK\nAddressed to you now\nUser: @Codex Shorter`)
     await send('@Codex Shorter')
     expect(captured[1]!.instruction).toBe(resumed.text)
 
     await send('@Claude Your view?')
     const between = await previewPrompt('@Codex Do you agree?')
-    expect(between.text).toBe('Earlier in the conversation\nUser: @Claude Your view?\n\n@Claude: Synthetic reply 3.\n\n'
-      + 'Addressed to you now\nUser: @Codex Do you agree?')
+    expect(between.text).toBe('## CONVERSATION\nUser: @Claude Your view?\n\n@Claude: Synthetic reply 3.\n\n'
+      + `${RESUMED_SWITCH_MODS}\n\n## TASK\nAddressed to you now\nUser: @Codex Do you agree?`)
     await send('@Codex Do you agree?')
     expect(captured[3]!.instruction).toBe(between.text)
 
@@ -982,7 +990,7 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
   it('scenario 1: ordinary independent speaker Notes', async () => {
     const calls = await runScenario({})
     expect(calls[0]!.instruction.startsWith(
-      'Speak from this perspective:\n### Growth lead\nA-SEAT-MARK ship desktop Friday.\n\n### Q3 target\nA-UP-MARK',
+      'Speak from this perspective:\n<card title="Growth lead">\nA-SEAT-MARK ship desktop Friday.\n</card>\n\n<card title="Q3 target">\nA-UP-MARK',
     )).toBe(true)
   })
 
@@ -1041,7 +1049,7 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
   it('scenario 4: a seat Note that also feeds another seat Note', async () => {
     const calls = await runScenario({ connections: [feed('w-a-b', 'a', 'b')] })
     expect(calls[1]!.instruction.startsWith(
-      'Speak from this perspective:\n### QA lead\nB-SEAT-MARK hold until Monday.\n\n### Safari bugs\nB-UP-MARK three P1 retry bugs.\n\n',
+      'Speak from this perspective:\n<card title="QA lead">\nB-SEAT-MARK hold until Monday.\n</card>\n\n<card title="Safari bugs">\nB-UP-MARK three P1 retry bugs.\n</card>\n\n',
     )).toBe(true)
   })
 
@@ -1059,7 +1067,7 @@ describe('Debate private-Note isolation through the runner and the Prompt tab', 
       }],
     })
     expect(calls[0]!.instruction.startsWith(
-      'Speak from this perspective:\n### Speaker 1\nA-SEAT-MARK first line stays private.\nSecond private line.',
+      'Speak from this perspective:\n<card title="Speaker 1">\nA-SEAT-MARK first line stays private.\nSecond private line.',
     )).toBe(true)
     for (const call of calls.slice(1)) {
       expect(call.instruction).not.toContain('first line stays private')
@@ -1080,7 +1088,7 @@ describe('Prompt tab parity after compaction', () => {
     expect(captured[0]!.instruction).toContain(FRESH_DIGEST)
     expect(captured[0]!.instruction).not.toContain('GROUP-MEMBER')
     const preview = await previewPrompt('Which day?')
-    const context = (text: string) => text.slice(0, text.indexOf(CHAT_TRANSCRIPT_HEADING))
+    const context = (text: string) => text.slice(0, text.search(/\n\n## (CONVERSATION|MODS)/))
     expect(context(preview.text)).toBe(context(captured[0]!.instruction))
     expectNoNetwork()
   })
@@ -1282,7 +1290,7 @@ describe('Round 3: formerly private material never reaches the preview or a requ
       for (const text of [preview.text, call.sent]) {
         expect(text).not.toContain('A-SEAT-MARK')
         expect(text).not.toContain('first line stays private')
-        expect(text).toContain(`Earlier in the conversation\n@${seatName}: Earlier synthetic point.`)
+        expect(text).toContain(`## CONVERSATION\n@${seatName}: Earlier synthetic point.`)
       }
       expectNoNetwork()
     })
@@ -1345,7 +1353,7 @@ describe('Round 3: formerly private material never reaches the preview or a requ
     for (const text of [preview.text, captured[0]!.sent]) {
       for (const marker of A_PRIVATE) expect(text, marker).not.toContain(marker)
       expect(text).toContain(
-        `Earlier in the conversation\n@gpt-5: ${legacySimulatedReplyReplacement('Speaker 1')}`,
+        `## CONVERSATION\n@gpt-5: ${legacySimulatedReplyReplacement('Speaker 1')}`,
       )
     }
     expectNoNetwork()

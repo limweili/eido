@@ -12,7 +12,7 @@
 - **Profile:** All Boards, saved Mod Templates, and settings for one person on one computer.
 - **Portable Export:** A self-contained export of Eido data that another Profile can import, without API keys.
 - **Card:** Any item on a Board, such as a note, image, Ask AI Card, result, Mod, Group, conversation, or title.
-- **Connection:** A directed link between two Cards, either **Strong** (included in AI context) or **Light** (visual reference only).
+- **Connection:** A directed link between two Cards, either **Strong** (main material for the AI) or **Light** (background the AI can borrow from). The AI receives both.
 - **Avoid Connection:** A Connection telling the AI to steer clear of the linked Card or idea.
 - **Card Deep Link:** An `eido://app/` URL that opens a specific Card on a specific Board.
 - **Link Preview:** The title, summary text, and preview image fetched for a public URL on a note.
@@ -22,6 +22,8 @@
 
 ## AI and automation
 
+- **Mod:** A Card with hand-set controls, such as a slider or matrix, that shape AI answers. A Mod is data, not code. When instructions conflict, the AI follows Mods first, then the task, Guidance for AI, Strong Cards, and Light Cards. A Mod connected to an Ask AI Card shapes the whole answer. A Mod connected to another Card, or placed in a Group, shapes only how the AI uses that Card or Group.
+- **Compacted Group:** A Group sent to the AI as a short summary of its Cards. Mods in the Group are never summarized.
 - **Ask AI Card:** A Card holding a prompt or question for an AI provider.
 - **Run:** One execution of an AI request with its model, inputs, status, and result.
 - **Output Version:** One saved result from an Ask AI Card; re-running creates a new version without erasing earlier ones.
@@ -31,7 +33,6 @@
 - **Context Policy:** The rules deciding which connected Cards an AI reads and in what order.
 - **Execution Plan:** The ordered list of steps prepared before executing a Run.
 - **Compaction:** A condensed summary substituted for a long Card when inputs exceed the context budget.
-- **Mod:** A Card with structured controls, such as a slider or matrix, that appends fixed instructions to a question. A Mod is data, not code.
 - **Mod Template:** A reusable Mod saved in a Profile; each copy placed on a Board is independent.
 - **Web mode and Research mode:** Ask AI Card settings that enable web search or multi-step research runs.
 - **Tool Step:** A single tool action recorded during a Run, such as a web search or page read.

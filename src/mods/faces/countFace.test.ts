@@ -125,7 +125,7 @@ describe('the count face', () => {
     expect(mounted.commits).toHaveLength(1)
     expect(mounted.commits[0]).toMatchObject({ label: 'Rename count' })
     expect(mounted.commits[0].mod.state.items[0].label).toBe('EXAMPLES')
-    expect(readModContext(mounted.commits[0].mod).sentences[0].text).toBe('Examples: 2.')
+    expect(readModContext(mounted.commits[0].mod).sentences[0].text).toBe('EXAMPLES: 2.')
 
     expect(mounted.root.querySelector('.mod-add')).toBeNull()
 
@@ -147,12 +147,12 @@ describe('the shared Count mode change', () => {
     expect(setCountMode(mod, 'percent')).toBe(true)
     expect(mod.state).toMatchObject({ mode: 'percent', steps: 4 })
     expect(mod.state.items.map(({ n }) => n)).toEqual([1, 0])
-    expect(sentence(mod)).toBe('Worked examples: 25%.')
+    expect(sentence(mod)).toBe('WORKED EXAMPLES: 25%.')
 
     expect(setCountMode(mod, 'ratio')).toBe(true)
     expect(mod.state).toMatchObject({ mode: 'ratio', steps: 4 })
     expect(mod.state.items.map(({ n }) => n)).toEqual([1, 0])
-    expect(sentence(mod)).toBe('Worked examples: 1 of 4.')
+    expect(sentence(mod)).toBe('WORKED EXAMPLES: 1 out of 4.')
 
     expect(setCountMode(mod, 'number')).toBe(true)
     expect(mod.state).toMatchObject({ mode: 'number', steps: 4 })
@@ -178,10 +178,10 @@ describe('the shared Count mode change', () => {
     const percent = countSeed()
     percent.state.mode = 'percent'
     percent.state.items[0].n = 2
-    expect(sentence(percent)).toBe('Worked examples: 50%.')
+    expect(sentence(percent)).toBe('WORKED EXAMPLES: 50%.')
     expect(setCountScale(percent, 10)).toBe(true)
     expect(percent.state.items.map(({ n }) => n)).toEqual([5, 3])
-    expect(sentence(percent)).toBe('Worked examples: 50%.')
+    expect(sentence(percent)).toBe('WORKED EXAMPLES: 50%.')
     expect(setCountScale(percent, 10)).toBe(false)
 
     const walked = countSeed()
@@ -191,19 +191,19 @@ describe('the shared Count mode change', () => {
     setCountScale(walked, 3, memory)
     expect(walked.state.items[0].n).toBe(2)
     for (let steps = 4; steps <= 10; steps += 1) setCountScale(walked, steps, memory)
-    expect(sentence(walked)).toBe('Worked examples: 50%.')
+    expect(sentence(walked)).toBe('WORKED EXAMPLES: 50%.')
     walked.state.items[0].n = 8
     setCountScale(walked, 5, memory)
-    expect(sentence(walked)).toBe('Worked examples: 80%.')
+    expect(sentence(walked)).toBe('WORKED EXAMPLES: 80%.')
 
     const ratio = countSeed()
     ratio.state.mode = 'ratio'
     ratio.state.items[0].n = 3
     setCountScale(ratio, 10)
-    expect(sentence(ratio)).toBe('Worked examples: 3 of 10.')
+    expect(sentence(ratio)).toBe('WORKED EXAMPLES: 3 out of 10.')
     setCountScale(ratio, 2)
     expect(ratio.state.items.map(({ n }) => n)).toEqual([2, 1])
-    expect(sentence(ratio)).toBe('Worked examples: 2 of 2.')
+    expect(sentence(ratio)).toBe('WORKED EXAMPLES: 2 out of 2.')
 
     const number = countSeed()
     setCountScale(number, 9)

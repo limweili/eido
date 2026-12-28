@@ -383,11 +383,17 @@ describe('Profile Mod v2 records', () => {
       pad: `One position on two axes. Each axis runs 0 to 100 between its two named ends ${EM_DASH} read both axes together.`,
       matrix: `Each value applies only where it is named. Anything unmentioned is left out on purpose ${EM_DASH} do not fill it in.`,
     }
-    const CURRENT_DEFAULTS: Record<GoldenKind, string> = {
+    const PREVIOUS_DEFAULTS: Record<GoldenKind, string> = {
       slider: 'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
       dial: 'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
       pad: 'One position on two axes. Each axis runs 0 to 100 between its two named ends. Read both axes together.',
       matrix: 'Each value applies only where it is named. Anything unmentioned is left out on purpose. Do not fill it in.',
+    }
+    const CURRENT_DEFAULTS: Record<GoldenKind, string> = {
+      slider: 'How much of each to use, from none to the most that fits.',
+      dial: 'How much of each to use, from none to the most that fits.',
+      pad: 'One point between two pairs of opposites.',
+      matrix: 'How strongly each thing applies in each place.',
     }
 
     function goldenRecords(kind: GoldenKind, guide: string, tag: string) {
@@ -422,6 +428,7 @@ describe('Profile Mod v2 records', () => {
 
     for (const [wording, guides] of [
       ['legacy default', LEGACY_DEFAULTS],
+      ['previous default', PREVIOUS_DEFAULTS],
       ['current default', CURRENT_DEFAULTS],
     ] as const) {
       it(`accepts 8/8 Slider, Dial, Pad and Matrix records holding the ${wording} guide`, () => {

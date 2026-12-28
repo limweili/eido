@@ -191,7 +191,7 @@ function headerCount() {
 }
 
 describe('owned context surfaces', () => {
-  it('validates the cached compaction preview against the Board model and guidance', () => {
+  it('validates the cached compaction preview against the Board model, whatever the guidance', () => {
     const fullText = 'Ambient fact that can be compacted.'
     useGraph.setState((state) => ({
       cards: [
@@ -229,8 +229,8 @@ describe('owned context surfaces', () => {
     expect(within(rowByConnection('a')).queryByText(fullText)).toBeNull()
 
     act(() => useGraph.setState(({ settings }) => ({ settings: { ...settings, systemPrompt: 'Be precise' } })))
-    expect(within(rowByConnection('a')).getByText(words.peekStatusPending)).toBeVisible()
-    expect(budget()).toHaveTextContent(/^1 to compact to fit$/)
+    expect(within(rowByConnection('a')).getByText(words.peekStatusCompacted)).toBeVisible()
+    expect(budget()).toHaveTextContent(/^1 compacted to fit$/)
     act(() => useGraph.setState(({ settings }) => ({ settings: { ...settings, systemPrompt: '' } })))
     expect(within(rowByConnection('a')).getByText(words.peekStatusCompacted)).toBeVisible()
 
@@ -766,8 +766,8 @@ describe('owned context surfaces', () => {
     const mods = within(dialog).getByRole('region', { name: words.peekModifiers })
     const avoidRegion = within(dialog).getByRole('region', { name: words.peekAvoid })
     expect(strongSection.compareDocumentPosition(lightSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(lightSection.compareDocumentPosition(mods) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(mods.compareDocumentPosition(avoidRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(mods.compareDocumentPosition(strongSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(lightSection.compareDocumentPosition(avoidRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(avoidRegion).getByRole('heading', { name: 'Avoid' })).toBeVisible()
     const avoid = avoidRegion.querySelector<HTMLElement>('[data-card-id="avoid-note"]')!
     expect(avoid.querySelector('.context-item__avoid-stem')).toBeInTheDocument()
@@ -786,13 +786,13 @@ describe('owned context surfaces', () => {
     expect(modRow.querySelector('.context-item__signal .context-item__mod-dot')).toBeInTheDocument()
     const modTrigger = disclosure(modRow)
     expect(modTrigger).toHaveAttribute('aria-expanded', 'false')
-    expect(within(modTrigger).getByText('Cite sources · End with a summary')).toBeVisible()
+    expect(within(modTrigger).getByText('CITE SOURCES · END WITH A SUMMARY')).toBeVisible()
     expect(mods.querySelector('.context-surface__mod-projection')).toBeNull()
     fireEvent.click(modTrigger)
     const modProjection = mods.querySelector<HTMLElement>('.context-surface__mod-projection')!
     expect(within(modProjection).getByRole('heading', { level: 3 })).toHaveTextContent('SWITCHES')
-    expect(within(modProjection).getAllByRole('listitem')).toHaveLength(3)
-    expect(within(modProjection).getByText('Cite sources.')).toBeVisible()
+    expect(within(modProjection).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(modProjection).getByText('CITE SOURCES.')).toBeVisible()
 
     for (const cardId of ['direct-one', 'direct-two', 'light-note', 'avoid-note', 'tone-mod']) {
       expect(rowByCard(cardId).querySelectorAll(':scope > .context-item__head .context-item__go-to')).toHaveLength(1)

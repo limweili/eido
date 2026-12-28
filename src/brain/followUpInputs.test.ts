@@ -59,6 +59,26 @@ describe('explicit follow-up context snapshots', () => {
     expect(state(live, 'unrelated')?.suggested).toBe(false)
   })
 
+  it('recognizes what answers from earlier Eido versions already received', () => {
+    const mod = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch') })
+    const before = frozenBoard(
+      [card('source', 'Original fact'), card('mood', 'Slow mornings'), card('dead', '20% off'), mod],
+      [connection('source'), connection('mood', 'ask', { strength: 'weak' }),
+        connection('dead', 'ask', { polarity: 'pushesAgainst', reason: 'Felt cheap' }), connection('tone', 'ask', { role: 'modifies' })],
+    )
+    const legacy = { ...before, runs: [{ ...before.runs[0]!, compiledInstruction: [
+      '## TASK\nExplain the evidence', '## MODS\nOld wording', '## BUILD ON\nOld framing\n- source: Original fact',
+      '## INFLUENCES\nOld framing\n- mood: Slow mornings',
+      '## ALREADY EXPLORED \u2014 do not retread\nOld framing\n- dead: 20% off\n  Reason this path died: Felt cheap',
+    ].join('\n\n') }] }
+    for (const board of [before, legacy]) {
+      for (const id of ['source', 'mood', 'dead', 'tone']) expect(state(board, id)?.state, id).toBe('already-included')
+    }
+    const misplaced = { ...legacy, runs: [{ ...legacy.runs[0]!,
+      compiledInstruction: legacy.runs[0]!.compiledInstruction.replace('- source: Original fact', '- source: Something else') }] }
+    expect(state(misplaced, 'source')?.state).toBe('changed')
+  })
+
   it('does not traverse new cards into their own upstream context', () => {
     const before = frozenBoard([], [])
     const live = { ...before, cards: [...before.cards, card('new', 'New'), card('upstream', 'Private')],
@@ -171,6 +191,32 @@ describe('explicit follow-up context snapshots', () => {
     expect(materializeFollowUpInput(live, 'version', 'large')).toEqual({ ok: false, reason: 'too-large' })
     expect(listFollowUpInputCandidates(live, 'version').map((candidate) => candidate.sourceId)).not.toContain('title')
   })
+  it('sends the Mods in a Group beside its Cards, once, tied to the Group', () => {
+    const before = frozenBoard([], [])
+    const tone = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch'), groupId: 'group' })
+    const member = card('member', 'Group material', { groupId: 'group' })
+    const live = (cards: Card[], extra: Partial<Connection> = {}) => ({ ...before,
+      cards: [...before.cards, card('group', '', { kind: 'group' }), ...cards], connections: [connection('group', 'result', extra)] })
+    const both = added(live([member, tone]), 'group').text
+    expect(both).toContain('### SWITCHES (only for how you use "group")')
+    expect(both.match(/CITE SOURCES/g)).toHaveLength(1)
+    expect(added(live([tone]), 'group').text).toContain('CITE SOURCES')
+    expect(added(live([member, tone], { polarity: 'pushesAgainst' }), 'group').text).not.toContain('CITE SOURCES')
+    expect(state(live([member, tone], { meta: { groupMode: 'compress' } }), 'group')?.state).toBe('empty')
+  })
+
+  it('knows a Full Group from an earlier answer that carried its Mods inside the Group text', () => {
+    const before = frozenBoard(
+      [card('group', '', { kind: 'group' }), card('member', 'Group material', { groupId: 'group' }),
+        card('tone', '', { kind: 'mod', modV2: createSeedMod('switch'), groupId: 'group' })],
+      [connection('group', 'ask', { meta: { groupMode: 'full' } })],
+    )
+    const sent = (text: string) => ({ ...before, runs: [{ ...before.runs[0]!, compiledInstruction: text }] })
+    expect(state(before, 'group')?.state).toBe('already-included')
+    expect(state(sent('## TASK\nGo\n\n## BUILD ON\nOld framing\n- group: 1. member\nType: Note\nTitle: member\nText:\nGroup material\n2. Switches'), 'group')?.state).toBe('already-included')
+    expect(state(sent('## TASK\nGo\n\n## BUILD ON\nOld framing\n- group: 1. member\nSomething else'), 'group')?.state).toBe('changed')
+  })
+
   it('uses a Group saved digest only when its connection requests compression', () => {
     const before = frozenBoard([], [])
     const live: SavedBoard = { ...before, cards: [...before.cards,

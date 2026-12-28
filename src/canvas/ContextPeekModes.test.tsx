@@ -30,10 +30,10 @@ import {
   type DebateParticipant,
   type InlineChatMessage,
 } from '../brain/askMode'
-import { ANSWER_TASK_FALLBACK, CHAT_TRANSCRIPT_HEADING, DEBATE_SHARED_CONTEXT_HEADING } from '../brain/askV3Prompt'
+import { ANSWER_TASK_FALLBACK, CHAT_TRANSCRIPT_HEADING, SHARED_CARDS_HEADING } from '../brain/askV3Prompt'
 import { isAskV3Running } from '../brain/askV3Runner'
 import { roomGuidance } from '../brain/roomMentions'
-import { BUILD_ON_FRAMING, type CompiledInstruction } from '../brain/compiler'
+import { type CompiledInstruction } from '../brain/compiler'
 import { compactionFingerprint, gatherConnectedThoughtWithCachedSummaries } from '../brain/contextCompaction'
 import { budgetFor } from '../brain/modelWindows'
 import { groupDigestCacheKey } from '../brain/groupDigestFreshness'
@@ -394,7 +394,7 @@ describe('Answer mode', () => {
       expect(headerCount(), scenario.name).toBe('1')
       await showPrompt(user)
       expect(rawText(), scenario.name).toBe(
-        `## TASK\n${scenario.expected}\n\n## BUILD ON\n${BUILD_ON_FRAMING}\n- Launch facts: Desktop passes at 99.4%.`,
+        `## CARDS\n<card title="Launch facts" strength="strong">\nDesktop passes at 99.4%.\n</card>\n\n## TASK\n${scenario.expected}`,
       )
       closeAll()
     }
@@ -459,10 +459,10 @@ describe('Chat mode', () => {
     expect(goTo(history)).toBeNull()
 
     const order = [
+      section(words.peekModifiers),
       row('guidance:ask'),
       section(words.strong),
       history,
-      section(words.peekModifiers),
       section(words.peekAvoid),
     ]
     for (let index = 1; index < order.length; index += 1) {
@@ -492,10 +492,10 @@ describe('Chat mode', () => {
     openAsk('  Follow up?  ')
     await showPrompt(user)
     expect(within(rawRegion()).queryByRole('radiogroup')).toBeNull()
-    const context = `## BUILD ON\n${BUILD_ON_FRAMING}\n- Launch facts: Desktop passes at 99.4%.`
+    const context = '## CARDS\n<card title="Launch facts" strength="strong">\nDesktop passes at 99.4%.\n</card>'
     expect(rawText()).toBe(
       `${context}\n\n${CHAT_TRANSCRIPT_HEADING}\n`
-      + 'User: First question\n\nAssistant: First answer.\n\nUser: Follow up?',
+      + 'User: First question\n\nAssistant: First answer.\n\n## TASK\nFollow up?',
     )
     expect(rawText()!.match(/Follow up\?/g)).toHaveLength(1)
     expect(rawText()).not.toContain('Card task')
@@ -568,7 +568,7 @@ describe('Debate mode', () => {
     expect(within(speakerPicker()).getByRole('radio', { checked: true })).toHaveTextContent(
       `Pricing strategy for the launch. · ${modelShortName('openai/gpt-5')}`,
     )
-    expect(rawText()).toContain('Speak from this perspective:\n### Speaker 1')
+    expect(rawText()).toContain('Speak from this perspective:\n<card title="Speaker 1">')
   })
 
   it('titles a paired speaker with its Note and a standalone speaker with its model', async () => {
@@ -607,7 +607,7 @@ describe('Debate mode', () => {
 
     await showPrompt(user)
     expect(rawText()).toBe(
-      groupRules('Growth-lead', 'claude-sonnet-4') + '\n\nSpeak from this perspective:\n### Growth lead\nShip desktop **Friday**.',
+      groupRules('Growth-lead', 'claude-sonnet-4') + '\n\nSpeak from this perspective:\n<card title="Growth lead">\nShip desktop **Friday**.\n</card>',
     )
     await chooseSpeaker(user, modelShortName('anthropic/claude-sonnet-4'))
     expect(rawText()).toBe(groupRules('claude-sonnet-4', 'Growth-lead'))
@@ -714,14 +714,14 @@ describe('Debate mode', () => {
     expect(row('private:seat-a:deep').querySelector('.context-item__body')).toHaveTextContent('Four hops away.')
 
     await showPrompt(user)
-    const headings = rawText()!.split('\n').filter((line) => line.startsWith('### '))
+    const headings = rawText()!.split('\n').flatMap((line) => /^<card title="([^"]+)"/.exec(line)?.[1] ?? [])
     expect(headings).toEqual([
-      '### Speaker note',
-      '### Upstream one',
-      '### Upstream one B',
-      '### Upstream one A',
-      '### Deep source',
-      '### Upstream two',
+      'Speaker note',
+      'Upstream one',
+      'Upstream one B',
+      'Upstream one A',
+      'Deep source',
+      'Upstream two',
     ])
     expectNoAiWork()
   })
@@ -752,7 +752,7 @@ describe('Debate mode', () => {
     expect(headerCount()).toBe('4')
 
     await showPrompt(user)
-    expect(rawText()).toContain('### Weak hunch\nMaybe partners slip.')
+    expect(rawText()).toContain('<card title="Weak hunch">\nMaybe partners slip.')
     expect(rawText()).not.toContain('Never ship on Sunday.')
     expect(rawText()).toContain('Member one text.')
     expectNoAiWork()
@@ -782,7 +782,7 @@ describe('Debate mode', () => {
     expect(childKeys('private:seat-a:b')).toEqual([])
     expect(headerCount()).toBe('4')
     await showPrompt(user)
-    expect(rawText()!.match(/### /g)).toHaveLength(3)
+    expect(rawText()!.match(/<card /g)).toHaveLength(3)
     expectNoAiWork()
   })
 
@@ -809,10 +809,10 @@ describe('Debate mode', () => {
     expect(headerCount()).toBe('4')
 
     await showPrompt(user)
-    expect(rawText()).toContain('### Shared metric\nPass rate 99.4%.')
+    expect(rawText()).toContain('<card title="Shared metric">\nPass rate 99.4%.')
     await chooseSpeaker(user, `QA lead · ${modelShortName('anthropic/claude-sonnet-4')}`)
-    expect(rawText()).toContain('Speak from this perspective:\n### QA lead')
-    expect(rawText()).toContain('### Shared metric\nPass rate 99.4%.')
+    expect(rawText()).toContain('Speak from this perspective:\n<card title="QA lead">')
+    expect(rawText()).toContain('<card title="Shared metric">\nPass rate 99.4%.')
     expectNoAiWork()
   })
 
@@ -840,13 +840,13 @@ describe('Debate mode', () => {
     expect(row('speaker:seat-1').querySelector('.context-item__strength')).toBeNull()
 
     await showPrompt(user)
-    expect(rawText()!.match(/### Launch facts/g)).toHaveLength(1)
+    expect(rawText()!.match(/<card title="Launch facts">/g)).toHaveLength(1)
     expect(rawText()).toContain(
-      `${DEBATE_SHARED_CONTEXT_HEADING}\n## BUILD ON\n${BUILD_ON_FRAMING}\n- Launch facts: Desktop passes.`,
+      `${SHARED_CARDS_HEADING}\n<card title="Launch facts" strength="strong">\nDesktop passes.\n</card>`,
     )
     await chooseSpeaker(user, modelShortName('anthropic/claude-sonnet-4'))
-    expect(rawText()!.match(/### Launch facts/g)).toBeNull()
-    expect(rawText()!.match(/- Launch facts: Desktop passes\./g)).toHaveLength(1)
+    expect(rawText()!.match(/<card title="Launch facts">/g)).toBeNull()
+    expect(rawText()!.match(/<card title="Launch facts" strength="strong">\nDesktop passes\./g)).toHaveLength(1)
     expectNoAiWork()
   })
 
@@ -869,10 +869,10 @@ describe('Debate mode', () => {
     )
     openAsk()
     const order = [
+      section(words.peekModifiers),
       section(words.peekSpeakers),
       row('guidance:ask'),
       section(words.ctxSharedContext),
-      section(words.peekModifiers),
       section(words.peekAvoid),
     ]
     for (let index = 1; index < order.length; index += 1) {
@@ -903,8 +903,32 @@ describe('graph grouping', () => {
     expect(headerCount()).toBe('3')
     expect(sectionCount(words.strong)).toBe('3')
     await showPrompt(user)
-    expect(rawText()!.match(/- Twice wired: Said twice\./g)).toHaveLength(2)
-    expect(rawText()!.match(/- Child: Child text\./g)).toHaveLength(1)
+    expect(rawText()!.match(/<card title="Twice wired" strength="strong">\nSaid twice\./g)).toHaveLength(2)
+    expect(rawText()!.match(/<card title="Child" strength="strong">\nChild text\./g)).toHaveLength(1)
+  })
+
+  it('lists a Card under Strong when it is sent as Strong, even if a Light Card leads to it first', async () => {
+    const user = userEvent.setup()
+    seed(
+      [ask({ mode: 'answer' }, 'Task'), note('mood', 'Mood', 'Mood text.'), note('facts', 'Facts', 'Facts text.'),
+        note('proof', 'Proof', 'Proof text.'), note('source', 'Source', 'Source text.'), note('aside', 'Aside', 'Aside text.')],
+      [
+        feed('w-mood', 'mood', 'ask', { strength: 'weak', meta: { contextOrder: 0 } }),
+        feed('w-facts', 'facts', 'ask', { meta: { contextOrder: 1 } }),
+        feed('w-proof-mood', 'proof', 'mood'), feed('w-proof-facts', 'proof', 'facts'),
+        feed('w-source', 'source', 'proof'), feed('w-aside', 'aside', 'mood'),
+      ],
+    )
+    openAsk()
+    expect(rootKeys(section(words.strong))).toEqual(['wire:w-facts', 'indirect:w-proof-mood'])
+    expect(childKeys('indirect:w-proof-mood')).toEqual(['indirect:w-source'])
+    expect(rootKeys(section(words.weak))).toEqual(['wire:w-mood'])
+    expect(childKeys('wire:w-mood')).toEqual(['indirect:w-aside'])
+    expect(sectionCount(words.strong)).toBe('3')
+    expect(sectionCount(words.weak)).toBe('2')
+    await showPrompt(user)
+    for (const title of ['Facts', 'Proof', 'Source']) expect(rawText()).toContain(`<card title="${title}" strength="strong">`)
+    for (const title of ['Mood', 'Aside']) expect(rawText()).toContain(`<card title="${title}" strength="light">`)
   })
 
   it('renders a Group child with its chip, never walks through a Group parent, and keeps an orphan read-only', () => {
@@ -1215,7 +1239,7 @@ describe('budget status', () => {
     expect(budgetStrip()).toBeNull()
   })
 
-  it('validates a cached summary against the Board model and system prompt', async () => {
+  it('keeps a summary written without Guidance for AI, and an older one only while its guidance is unchanged', async () => {
     const user = userEvent.setup()
     const fullText = 'Ambient fact that can be compacted.'
     useGraph.setState(({ settings }) => ({ settings: { ...settings, compactionMode: 'eager', systemPrompt: 'Be precise' } }))
@@ -1245,7 +1269,7 @@ describe('budget status', () => {
     expect(within(row('wire:w-ambient')).getByText(fullText)).toBeVisible()
 
     act(() => useGraph.setState({ compactionSummaries: [summary('')] }))
-    expect(chipText(row('wire:w-ambient'))).toEqual([words.peekStatusPending])
+    expect(chipText(row('wire:w-ambient'))).toEqual([words.peekStatusCompacted])
     act(() => useGraph.setState(({ settings }) => ({ settings: { ...settings, systemPrompt: '' } })))
     expect(chipText(row('wire:w-ambient'))).toEqual([words.peekStatusCompacted])
 
@@ -1424,9 +1448,9 @@ describe('Prompt view', () => {
     openAsk()
     await showPrompt(user)
     expect(within(rawRegion()).queryByRole('radiogroup')).toBeNull()
-    expect(rawText()).toContain('- Launch facts: Desktop passes at 99.4%.')
+    expect(rawText()).toContain('<card title="Launch facts" strength="strong">\nDesktop passes at 99.4%.\n</card>')
     expect(rawText()).not.toContain('Ship Friday?')
-    expect(rawText()!.endsWith(`${CHAT_TRANSCRIPT_HEADING}\nUser: Hi`)).toBe(true)
+    expect(rawText()!.endsWith('</card>\n\n## TASK\nHi')).toBe(true)
     expectNoAiWork()
   })
 

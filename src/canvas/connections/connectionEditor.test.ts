@@ -30,7 +30,7 @@ describe('connectionEditorModel', () => {
     expect(connectionEditorModel(connection({ polarity: 'helps' }), 'note').showReason).toBe(false)
   })
 
-  it('hides polarity and reason for a Mod connection and flags the hint', () => {
+  it('hides polarity, strength and reason for a Mod connection, because none of them reach the AI', () => {
     const model = connectionEditorModel(
       connection({ role: 'modifies', polarity: 'pushesAgainst' }),
       'mod',
@@ -38,7 +38,7 @@ describe('connectionEditorModel', () => {
     expect(model).toMatchObject({
       isMod: true,
       showPolarity: false,
-      showStrength: true,
+      showStrength: false,
       showReason: false,
       showGroupMode: false,
     })

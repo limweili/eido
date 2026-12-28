@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { membersOf } from '../graph/graphHelpers'
+import { createSeedMod } from '../mods/seeds'
 import type { Card, CardAsset, Connection, Output, SavedBoard } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import type { DebateParticipant, InlineDebateMessage } from './askMode'
@@ -239,8 +240,8 @@ describe('Debate private-Note isolation', () => {
     expectIsolated(board)
     const own = speakerRequest(board, PARTICIPANTS[0]!).instruction
     expect(own.startsWith(
-      'Speak as Growth lead:\n### Growth lead\nA-SEAT-MARK ship desktop Friday.\n\n'
-      + '### Q3 target\nA-UP-MARK four thousand activations.\n\n',
+      'Speak as Growth lead:\n<card title="Growth lead">\nA-SEAT-MARK ship desktop Friday.\n</card>\n\n'
+      + '<card title="Q3 target">\nA-UP-MARK four thousand activations.\n</card>\n\n',
     )).toBe(true)
   })
 
@@ -343,7 +344,7 @@ describe('Debate private-Note isolation', () => {
       expect(compiled.text).toContain('EVIDENCE-SHARED member text.')
       expect(compiled.text).not.toContain('Q3 target')
       expectIsolated(board, { ownedByA: ['Q3 target'], nowhere: ['TAINTED-DIGEST'] })
-      expect(speakerRequest(board, PARTICIPANTS[0]!).instruction).toContain('### Q3 target\nA-UP-MARK')
+      expect(speakerRequest(board, PARTICIPANTS[0]!).instruction).toContain('<card title="Q3 target">\nA-UP-MARK')
     })
   }
 
@@ -357,13 +358,23 @@ describe('Debate private-Note isolation', () => {
     expect(shared(board).text).not.toContain('A-SEAT-MARK')
   })
 
+  it('sends a Mod on one AI\'s own Card to that AI, beside the Mods everyone gets', () => {
+    const tone = (id: string): Card => ({ ...note(id, id, ''), blocks: [], kind: 'mod', modV2: { ...createSeedMod('switch'), title: id } })
+    const board = withBoard((current) => ({
+      cards: [...current.cards, tone('A-MOD'), tone('ROOM-MOD')],
+      connections: [...current.connections, feed('w-a-mod', 'A-MOD', 'a', { role: 'modifies' }), feed('w-room-mod', 'ROOM-MOD', 'ask', { role: 'modifies' })],
+    }))
+    const heard = PARTICIPANTS.map((participant) => speakerRequest(board, participant).instruction.match(/^### .*$/gm))
+    expect(heard).toEqual([['### ROOM-MOD', '### A-MOD'], ['### ROOM-MOD'], ['### ROOM-MOD']])
+  })
+
   it('scenario 4: a seat Note that feeds another seat never reaches that seat', () => {
     const board = withBoard((current) => ({
       connections: [...current.connections, feed('w-a-b', 'a', 'b')],
     }))
     expectIsolated(board, { ownedByA: ['Growth lead', 'Q3 target'] })
     const b = speakerRequest(board, PARTICIPANTS[1]!).instruction
-    expect(b.startsWith('Speak as QA lead:\n### QA lead\nB-SEAT-MARK hold until Monday.\n\n### Safari bugs\nB-UP-MARK')).toBe(true)
+    expect(b.startsWith('Speak as QA lead:\n<card title="QA lead">\nB-SEAT-MARK hold until Monday.\n</card>\n\n<card title="Safari bugs">\nB-UP-MARK')).toBe(true)
   })
 
   it('scenario 5: an untitled seat is named by its roster position, never its first line', () => {
@@ -389,11 +400,11 @@ describe('Debate private-Note isolation', () => {
       const request = speakerRequest(board, participant, legacy).instruction
       expect(request).not.toContain('A-SEAT-MARK')
       expect(request).not.toContain('first line is private')
-      expect(request).toContain('Debate so far:\nYou: Ship Friday?\n\nSpeaker 1 (')
+      expect(request).toContain('## CONVERSATION\nYou: Ship Friday?\n\nSpeaker 1 (')
       expect(request).toContain('QA lead (')
     }
     const own = speakerRequest(board, PARTICIPANTS[0]!, legacy).instruction
-    expect(own.startsWith('Speak as Speaker 1:\n### Speaker 1\nA-SEAT-MARK first line is private.\nMore private body.')).toBe(true)
+    expect(own.startsWith('Speak as Speaker 1:\n<card title="Speaker 1">\nA-SEAT-MARK first line is private.\nMore private body.')).toBe(true)
     expect(occurrences(own, 'A-SEAT-MARK')).toBe(1)
     expectIsolated(board)
   })
@@ -501,7 +512,7 @@ describe('a stored seat label is never trusted', () => {
         const request = speakerRequest(board, participant, transcript).instruction
         expect(request, participant.id).not.toContain('A-SEAT-MARK')
         expect(request, participant.id).not.toContain('first line is private')
-        expect(request, participant.id).toContain(`Debate so far:\nYou: Ship Friday?\n\n${state.seatName} (`)
+        expect(request, participant.id).toContain(`## CONVERSATION\nYou: Ship Friday?\n\n${state.seatName} (`)
         expect(request, participant.id).toContain(`\n\n${modelShortName('openai/gpt-5')}: Standalone reply.`)
       }
     })
@@ -558,7 +569,7 @@ describe('an older offline simulated turn never carries private material', () =>
           expect(request, participant.id).not.toContain('A-BODY-MARK')
           expect(request, participant.id).not.toContain('Q3 target')
           expect(request, participant.id).toContain(
-            `Debate so far:\n${seatName} (${modelShortName('openai/gpt-5')}): ${legacySimulatedReplyReplacement(seatName)}`,
+            `## CONVERSATION\n${seatName} (${modelShortName('openai/gpt-5')}): ${legacySimulatedReplyReplacement(seatName)}`,
           )
         }
       })

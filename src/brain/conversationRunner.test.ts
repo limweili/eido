@@ -234,9 +234,9 @@ describe('runConversation - normal cycle', () => {
     const outcome = await runConversation('conv', { stream: fake.stream })
     expect(outcome.ok).toBe(true)
 
-    expect(fake.instructions[0]).toContain('Room rigor: 80%.')
+    expect(fake.instructions[0]).toContain('Room rigor: 80 out of 100.')
     expect(fake.instructions[0]).toContain('Challenge confident assumptions: 70%.')
-    expect(fake.instructions[1]).toContain('Room rigor: 80%.')
+    expect(fake.instructions[1]).toContain('Room rigor: 80 out of 100.')
     expect(fake.instructions[1]).not.toContain('Challenge confident assumptions: 70%.')
 
     const run = useGraph.getState().runs.find((candidate) => candidate.kind === 'conversation')!
@@ -248,7 +248,7 @@ describe('runConversation - normal cycle', () => {
         cardId: 'pro-mod',
         label: 'Pro challenger',
         instructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
+          'How much of each to use, from none to the most that fits.',
           'Challenge confident assumptions: 70%.',
         ],
       },
@@ -259,16 +259,16 @@ describe('runConversation - normal cycle', () => {
         cardId: 'room-mod',
         label: 'Room rigor',
         instructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Room rigor: 80%.',
+          'How much of each to use, from none to the most that fits.',
+          'Room rigor: 80 out of 100.',
         ],
       },
       {
         cardId: 'room-mod',
         label: 'Room rigor',
         instructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Room rigor: 80%.',
+          'How much of each to use, from none to the most that fits.',
+          'Room rigor: 80 out of 100.',
         ],
       },
     ])
@@ -279,8 +279,8 @@ describe('runConversation - normal cycle', () => {
         modCardId: 'room-mod',
         controlValues: snapshotModValues(roomMod),
         appliedInstructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Room rigor: 80%.',
+          'How much of each to use, from none to the most that fits.',
+          'Room rigor: 80 out of 100.',
         ],
       },
       {
@@ -288,8 +288,8 @@ describe('runConversation - normal cycle', () => {
         modCardId: 'room-mod',
         controlValues: snapshotModValues(roomMod),
         appliedInstructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Room rigor: 80%.',
+          'How much of each to use, from none to the most that fits.',
+          'Room rigor: 80 out of 100.',
         ],
       },
       {
@@ -298,7 +298,7 @@ describe('runConversation - normal cycle', () => {
         participantCardId: 'pro',
         controlValues: snapshotModValues(proMod),
         appliedInstructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
+          'How much of each to use, from none to the most that fits.',
           'Challenge confident assumptions: 70%.',
         ],
       },

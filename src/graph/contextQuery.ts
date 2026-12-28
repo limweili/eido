@@ -196,3 +196,40 @@ export function gatherContext(
     usedConnectionIds: [...usedConnectionIds],
   }
 }
+
+export function strongChainCardIds(
+  board: SavedBoard,
+  selection: ContextSelection,
+  graph?: BoardGraphIndex,
+): Set<string> {
+  const resolveCard = (id: string) => (graph ? graph.cardById(id) : cardById(board, id))
+  const resolveMembers = (groupId: string) => (graph ? graph.membersOf(groupId) : membersOf(board, groupId))
+  const used = new Set(selection.entries.filter((entry) => entry.hop > 1 && entry.relation === 'feeds-weak').map((entry) => entry.cardId))
+  const strong = new Set<string>()
+  if (!used.size) return strong
+  const readable = (id: string) => {
+    const card = resolveCard(id)
+    return card !== undefined && contractFor(card.kind).traversal.through
+  }
+  const perspectives = new Set(board.connections.filter((wire) => wire.meta?.aiParticipant).map((wire) => wire.id))
+  const pending = selection.entries
+    .filter((entry) => entry.hop === 1 && entry.relation === 'feeds-strong')
+    .flatMap((entry) => {
+      if (!entry.groupMode) return [entry.cardId].filter(readable)
+      if (!perspectives.has(entry.connectionId)) return []
+      return [entry.cardId, ...resolveMembers(entry.cardId).map((member) => member.id).filter(readable)]
+    })
+  const visited = new Set<string>()
+  while (pending.length > 0) {
+    const id = pending.pop()!
+    if (visited.has(id)) continue
+    visited.add(id)
+    for (const wire of orderedIncomingConnections(board, id, graph)) {
+      const source = wire.from.cardId
+      if (wire.polarity !== 'helps' || wire.strength !== 'strong' || !used.has(source)) continue
+      strong.add(source)
+      if (readable(source)) pending.push(source)
+    }
+  }
+  return strong
+}

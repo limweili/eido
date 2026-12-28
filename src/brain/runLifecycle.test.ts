@@ -270,27 +270,22 @@ describe('compileUnderBudget', () => {
     expect(afterSwitch).toHaveLength(1)
   })
 
-  it('keys an in-flight summary with the same system prompt sent to AI', async () => {
+  it('writes a summary without Guidance for AI, so changing the guidance keeps it', async () => {
     useGraph.setState({
       settings: { ...useGraph.getState().settings, systemPrompt: 'Prompt A' },
     })
-    const promptsSent: string[] = []
+    const sent: Array<Pick<Parameters<CompletionStream>[1], 'systemPrompt' | 'purpose'>> = []
     const stream: CompletionStream = async (_instruction, opts) => {
-      promptsSent.push(opts.systemPrompt)
-      useGraph.setState({
-        settings: { ...useGraph.getState().settings, systemPrompt: 'Prompt B' },
-      })
-      opts.onChunk('summary shaped by prompt A')
-      return 'summary shaped by prompt A'
+      sent.push({ systemPrompt: opts.systemPrompt, purpose: opts.purpose })
+      opts.onChunk('plain summary')
+      return 'plain summary'
     }
 
-    await compileUnderBudget(overBudgetCompile('first', 'second'), {
-      stream,
-    })
+    await compileUnderBudget(overBudgetCompile('first', 'second'), { stream })
 
-    expect(promptsSent).toEqual(['Prompt A'])
+    expect(sent).toEqual([{ systemPrompt: '', purpose: 'summary' }])
     expect(useGraph.getState().compactionSummaries[0]?.fingerprint).toBe(
-      compactionFingerprint('a very long card text', 'default/model', 'Prompt A'),
+      compactionFingerprint('a very long card text', 'default/model', ''),
     )
   })
 })

@@ -3,13 +3,21 @@ import type { Card, SavedBoard } from '../graph/types'
 import { stableContentHash } from '../shared/stableHash'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import {
-  DEBATE_SHARED_CONTEXT_HEADING, debateSharedBoard, debateSpeakerBrief, debateSpeakerSeat, type AskPrompt,
+  debateSeatBoard, debateSharedBoard, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
+  type MessageParts,
 } from './askV3Prompt'
-import { renderInstructionContext, type CompiledInstruction } from './compiler'
-import { groupDigestCacheKey } from './groupDigestFreshness'
+import { CARDS_HEADING, renderCardsBlock } from './cardBlock'
+import type { CompiledAsset, CompiledInstruction } from './compiler'
+import { groupContentMembers, groupDigestCacheKey } from './groupDigestFreshness'
+import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { validRoomContextReceipt, type RoomContextReceipt } from './roomContextReceipt'
 
 export type { RoomContextReceipt } from './roomContextReceipt'
+
+const CONTEXT_UPDATE_NOTE = 'Context update · Use these copies in place of earlier revisions.'
+const NO_MODS_NOW = '## MODS\nNone are set now. Earlier Mods no longer apply.'
+
+export type RoomContextPrompt = Pick<MessageParts, 'lead' | 'cards' | 'mods'> & Readonly<{ assets: CompiledAsset[] }>
 
 type Input = {
   board: SavedBoard
@@ -37,18 +45,19 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     parts.push({ cardId: id, fingerprint: stableContentHash(material) })
   }
   const trackMembers = (safe: SavedBoard, parent: Card) => {
-    for (const member of membersOf(safe, parent.id)) sources.add(member.id)
+    for (const member of membersOf(safe, parent.id)) if (member.kind !== 'mod') sources.add(member.id)
   }
   if (note) {
-    for (const upstream of [...privateNotes, ...mods]) sources.add(upstream.id)
-    const own = debateSharedBoard(board, participants.filter(p => p.id !== speaker.id), cardId)
-    if (note.kind === 'group') trackMembers(own, note)
+    for (const upstream of privateNotes) sources.add(upstream.id)
+    const own = debateSeatBoard(board, participants, speaker, cardId)
+    for (const source of [note, ...privateNotes]) if (source.kind === 'group') trackMembers(own, source)
     const compact = note.kind === 'group'
       && own.connections.some(c => 'wire:' + c.id === speaker.id && c.meta?.groupMode === 'compress')
     track(note.id, compact
-      ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, c.blocks]),
-        ...(mods.length ? [mods.map(c => c.modV2)] : [])]
+      ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, c.blocks])]
       : ['brief', brief])
+    const contexts = debateSpeakerMods({ board, participants, participant: speaker })
+    mods.forEach((mod, index) => track(mod.id, ['mod', renderModBlockEntry(contexts[index]!)]))
   }
   for (const mod of compiled.preview.mods) track(mod.cardId, ['mod', mod.markdown])
   for (const entry of compiled.preview.context) {
@@ -56,7 +65,7 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     const card = cardById(shared, entry.cardId)
     if (!card) continue
     const compact = card.kind === 'group' && entry.groupMode === 'compress'
-    if (!entry.text.trim() && !entry.assets.length && (!compact || !membersOf(shared, card.id).length)) continue
+    if (!entry.text.trim() && !entry.assets.length && (!compact || !groupContentMembers(membersOf(shared, card.id)).length)) continue
     if (card.kind === 'group') trackMembers(shared, card)
     const source = compact ? groupKey(shared, card) : compiled.compactionInputs?.[card.id] ?? entry.text
     track(card.id, [entry.relation, entry.label, source, entry.groupMode, entry.assets,
@@ -87,21 +96,24 @@ export function roomDeliveryContext(input: Input) {
   const changedIds = receipt.parts.filter(p => old.get(p.cardId) !== p.fingerprint).map(p => p.cardId)
   const changed = new Set(changedIds)
 
-  const prompt = (update: boolean): AskPrompt => {
+  const modContexts = [
+    ...compiled.sections.mods,
+    ...(group ? debateSpeakerMods({ board, participants, participant: speaker }) : []),
+  ]
+  const prompt = (update: boolean): RoomContextPrompt => {
     const { sections, assets } = compiled
     const include = (entry: { cardId: string }) => changed.has(entry.cardId)
-    const shared = renderInstructionContext(update ? {
-      mods: compiled.preview.mods.filter(include).map(mod => mod.context),
+    const cards = renderCardsBlock(update ? {
       buildOn: sections.buildOn.filter(include),
       influences: sections.influences.filter(include),
       alreadyExplored: sections.alreadyExplored.filter(include),
-      ...(changed.size && sections.leftOut ? { leftOut: sections.leftOut } : {}),
-    } : sections)
+      ...(changed.size ? { leftOut: sections.leftOut, omitted: sections.omitted } : {}),
+    } : sections, group ? SHARED_CARDS_HEADING : CARDS_HEADING)
     const own = !update || (receipt.seat && changed.has(receipt.seat)) ? brief : ''
-    const context = [own, group && shared ? DEBATE_SHARED_CONTEXT_HEADING + '\n' + shared : shared]
-      .filter(Boolean).join('\n\n')
     return {
-      instruction: update && context ? 'Context update · Use these copies in place of earlier revisions.\n\n' + context : context,
+      lead: [update && (own || cards) ? CONTEXT_UPDATE_NOTE : '', own].filter(Boolean).join('\n\n'),
+      cards,
+      mods: renderModsBlock(modContexts, update) ?? (update && modContexts.length ? NO_MODS_NOW : ''),
       assets: update ? assets.filter(include) : assets,
     }
   }

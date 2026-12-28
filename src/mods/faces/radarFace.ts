@@ -384,7 +384,7 @@ function mountRadarFace(context: ModFaceMountContext<'radar'>) {
         const next = cloneDetached(current)
         const nextAxis = next.state.axes.find(({ id }) => id === axisId)
         if (!nextAxis) return false
-        renameModPart(next, nextAxis, nextLabel.toUpperCase())
+        renameModPart(next, nextAxis, nextLabel)
         return commitLocal(next, 'Rename radar axis', true)
       },
     })

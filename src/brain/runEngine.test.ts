@@ -6,6 +6,7 @@ import { PROFILE_REVIEW_MODEL } from '../shared/profileReviewPolicy'
 import { planAiExecution, planAskRun, planChainRun } from './executionPlan'
 import { researchJobOf } from './researchJobMeta'
 import { createSeedMod } from '../mods/seeds'
+import { sourceChangeStatus } from './sourceContext'
 import { snapshotModValues } from '../mods/snapshot'
 import {
   cancelAiRun,
@@ -184,12 +185,7 @@ describe('runEngine Ask AI', () => {
 
     expect(outcome).toMatchObject({ ok: true, status: 'done' })
     expect(sent).toContain(
-      '## MODS\n' +
-      'Mods are hand-set controls the user tuned for this request. Each one\n' +
-      'states how to read its values, then speaks them. Follow them exactly.\n\n' +
-      '### AUDIENCE\n' +
-      'How to read it: One option is picked at a time. Follow its prompt and ignore the rest.\n' +
-      '- Audience: founder.',
+      '## MODS\n\n### AUDIENCE\nHow to read it: The option the user chose.\n- AUDIENCE: FOUNDER.\n\n## TASK\nWrite',
     )
     const run = useGraph.getState().runs.find((candidate) => candidate.kind === 'ask')!
     expect(run.appliedMods).toEqual([{
@@ -197,8 +193,8 @@ describe('runEngine Ask AI', () => {
       modCardId: 'audience',
       controlValues: snapshotModValues(mod),
       appliedInstructions: [
-        'One option is picked at a time. Follow its prompt and ignore the rest.',
-        'Audience: founder.',
+        'The option the user chose.',
+        'AUDIENCE: FOUNDER.',
       ],
     }])
     expect(run.modIds).toEqual(['audience'])
@@ -241,6 +237,57 @@ describe('runEngine Ask AI', () => {
       PROFILE_REVIEW_MODEL,
       PROFILE_REVIEW_MODEL,
     ])
+  })
+})
+
+describe('Group summaries and Mods', () => {
+  const tone = () => card('tone', 'mod', { groupId: 'group', modV2: createSeedMod('switch') })
+  const calls: Array<{ text: string; systemPrompt: string; purpose?: string }> = []
+  const stream: CompletionStream = async (instruction, opts) => {
+    calls.push({ text: instruction, systemPrompt: opts.systemPrompt, purpose: opts.purpose })
+    opts.onChunk('done')
+    return 'done'
+  }
+  const seed = (withNote: boolean) => useGraph.setState({
+    cards: [
+      card('ask', 'askAi', { blocks: [{ id: 'ask-b', text: 'Go.' }] }),
+      card('group', 'group', { title: 'Research' }),
+      ...(withNote ? [card('note', 'note', { groupId: 'group', blocks: [{ id: 'note-b', text: 'A member thought.' }] })] : []),
+      tone(),
+    ],
+    connections: [feed('group-ask', 'group', 'ask', { groupMode: 'compress' })],
+    settings: { ...useGraph.getState().settings, systemPrompt: 'Be warm.' },
+  })
+  beforeEach(() => { calls.length = 0 })
+
+  it('summarizes the Cards alone and sends the Mod live with the answer', async () => {
+    seed(true)
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ systemPrompt: '', purpose: 'summary' })
+    expect(calls[0]!.text).toContain('A member thought.')
+    expect(calls[0]!.text).not.toMatch(/Mod|CITE SOURCES/)
+    expect(calls[1]).toMatchObject({ systemPrompt: 'Be warm.', purpose: undefined })
+    expect(calls[1]!.text).toContain('### SWITCHES (only for how you use "Research")')
+    const digest = useGraph.getState().runs.find((run) => run.kind === 'groupDigest')!
+    expect(digest.usedCardIds).toEqual(['note'])
+
+    const retuned = createSeedMod('switch', { title: 'Retuned' })
+    useGraph.setState({ cards: useGraph.getState().cards.map((item) => item.id === 'tone' ? { ...item, modV2: retuned } : item) })
+    const board = useGraph.getState().snapshot()
+    const version = board.outputs.find((output) => output.resultCardId === 'group')!.versions[0]!
+    expect(sourceChangeStatus(board, version)).toBeNull()
+    calls.length = 0
+    await runCard('ask', { stream })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.text).toContain('### Retuned (only for how you use "Research")')
+  })
+
+  it('makes no summary call for a Group that holds only Mods', async () => {
+    seed(false)
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.text).toContain('CITE SOURCES')
   })
 })
 
@@ -452,7 +499,8 @@ describe('runEngine context budget', () => {
 
     expect(outcome).toMatchObject({ ok: true, status: 'done' })
     expect(calls.compaction).toHaveLength(0)
-    expect(calls.main[0]).not.toContain('A fact worth keeping. A fact worth keeping.')
+    expect(calls.main[0]!.match(/A fact worth keeping\./g)!.length).toBeLessThan(4)
+    expect(calls.main[0]).toContain('(Left out to save space: "A fact worth keeping.')
 
     const run = useGraph.getState().runs.find((r) => r.status === 'done')!
     expect(run.contextBudget?.droppedCardIds).toEqual(['huge-note'])

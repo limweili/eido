@@ -19,13 +19,15 @@ describe('what a mentioned AI reads', () => {
   })
 
   it('presents earlier messages as the conversation the request belongs to', () => {
-    const text = addressedTranscript([
+    const parts = addressedTranscript([
       { id: '1', role: 'user', text: 'What about the 5.6 launch?', createdAt: '' },
       { id: '2', role: 'speaker', participantId: 'b', text: 'It looks strong.', createdAt: '' },
       { id: '3', role: 'user', text: '@Codex can you look up the news?', createdAt: '' },
     ], team, ['3'])
-    expect(text).toBe('Earlier in the conversation\nUser: What about the 5.6 launch?\n\n@Claude: It looks strong.\n\n'
-      + 'Addressed to you now\nUser: @Codex can you look up the news?')
+    expect(parts).toEqual({
+      conversation: 'User: What about the 5.6 launch?\n\n@Claude: It looks strong.',
+      task: 'Addressed to you now\nUser: @Codex can you look up the news?',
+    })
   })
 })
 

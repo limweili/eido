@@ -114,6 +114,7 @@ type Controller = Readonly<{
 const COUNT_MODES: readonly CountMode[] = ['number', 'percent', 'ratio']
 
 const capWord = (value: string) => {
+  if (value !== value.toUpperCase()) return value.charAt(0).toUpperCase() + value.slice(1)
   const lower = value.toLowerCase()
   return lower.charAt(0).toUpperCase() + lower.slice(1)
 }
@@ -185,7 +186,7 @@ function setFrame(mod: Mod, key: string, value: string): void {
 
 function projectFrame(raw: string, field: PromptField): string {
   const trimmed = raw.trim()
-  return !trimmed || trimmed === field.automatic.trim() ? '' : trimmed
+  return !trimmed || trimmed.toLowerCase() === field.automatic.trim().toLowerCase() ? '' : trimmed
 }
 
 function fieldFor(mod: Mod, key: string): PromptField | undefined {
@@ -225,7 +226,7 @@ function applyNameDraft(mod: Mod, key: string, raw: string): void {
   switch (slot) {
     case 'label': {
       const part = partById(mod, arg)
-      const next = raw.trim().toUpperCase()
+      const next = raw.trim()
       if (!part || !next || next === part.label) return
       renameModPart(mod, part, next)
       return
@@ -234,8 +235,8 @@ function applyNameDraft(mod: Mod, key: string, raw: string): void {
     case 'pad-hi': {
       const axis = padAxisById(mod, arg)
       if (!axis) return
-      if (slot === 'pad-lo') axis.lo = raw.trim().toUpperCase()
-      else axis.hi = raw.trim().toUpperCase()
+      if (slot === 'pad-lo') axis.lo = raw.trim()
+      else axis.hi = raw.trim()
       return
     }
     case 'stop': {

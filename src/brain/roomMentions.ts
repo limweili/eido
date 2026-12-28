@@ -310,8 +310,8 @@ export function addressedTranscript(
     if (line.active) active.push(entry)
     else history.push(entry)
   }
-  return [
-    history.length ? 'Earlier in the conversation\n' + history.join('\n\n') : '',
-    active.length ? 'Addressed to you now\n' + active.join('\n\n') : '',
-  ].filter(Boolean).join('\n\n')
+  return {
+    conversation: history.join('\n\n'),
+    task: active.length ? 'Addressed to you now\n' + active.join('\n\n') : '',
+  }
 }

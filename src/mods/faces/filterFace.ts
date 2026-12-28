@@ -368,7 +368,7 @@ function mountFilterFace(context: ModFaceMountContext<'filter'>) {
         const next = cloneDetached(current)
         const nextLane = next.state.lanes.find(({ id }) => id === filterLane.id)
         if (!nextLane) return false
-        renameModPart(next, nextLane, nextLabel.toUpperCase())
+        renameModPart(next, nextLane, nextLabel)
         return commitLocal(next, 'Rename filter')
       },
     })

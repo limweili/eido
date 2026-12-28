@@ -406,13 +406,13 @@ describe('production v2 Mod card', () => {
     await openSettingsAlone(user)
     const prompt = prose()
     expect(prompt).toHaveFocus()
-    expect(prompt).toHaveTextContent('Warmth: 62%.')
+    expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
     typePrefix(prompt, 'Keep ')
     expect(prompt).toHaveAttribute('data-mode', 'custom')
     expect(useGraph.getState().undoStack).toHaveLength(0)
 
     fireEvent.pointerDown(document.body)
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(warmthFrame()).not.toContain('62%')
     expect(useGraph.getState().undoStack).toHaveLength(1)
     await waitFor(() => {
@@ -778,7 +778,7 @@ describe('Mod Settings and Board history', () => {
     expect(depths()).toEqual({ undo: 0, redo: 1 })
     expect(prompt.isConnected).toBe(true)
     expect(prompt).toHaveFocus()
-    expect(prompt).toHaveTextContent('Warmth: 62%.')
+    expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(prompt).toHaveAttribute('data-mode', 'automatic')
     expect(hasDirtySettings()).toBe(false)
     expect(useGraph.getState().selectedCardIds).toEqual([SLIDER_ID])
@@ -790,9 +790,9 @@ describe('Mod Settings and Board history', () => {
     expect(dockRedo()).toBeEnabled()
 
     await user.click(dockRedo())
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(depths()).toEqual({ undo: 1, redo: 0 })
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(prompt).toHaveAttribute('data-mode', 'custom')
     expect(hasDirtySettings()).toBe(false)
     expect(settingsDialog()).toBeInTheDocument()
@@ -818,15 +818,15 @@ describe('Mod Settings and Board history', () => {
     await user.click(dockRedo())
     unsubscribe()
 
-    expect(frames).not.toContain('Drop Warmth: {value}.')
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(frames).not.toContain('Drop WARMTH: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(depths()).toEqual({ undo: 1, redo: 0 })
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(hasDirtySettings()).toBe(false)
 
     act(() => prompt.blur())
     expect(depths()).toEqual({ undo: 1, redo: 0 })
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
   })
 
   it('flushes over an existing stack and undoes only the new entry', async () => {
@@ -918,7 +918,7 @@ describe('Mod Settings and Board history', () => {
     expect(sliderOf().title).toBe('Earlier')
     expect(depths()).toEqual({ undo: 1, redo: 0 })
     expect(settingsDialog()).toBeInTheDocument()
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(hasDirtySettings()).toBe(true)
     const failure = within(settingsDialog()).getByRole('alert')
     expect(failure).toHaveTextContent("Couldn't save changes.")
@@ -953,13 +953,13 @@ describe('Mod Settings and Board history', () => {
 
     await user.click(dockRedo())
     expect(depths()).toEqual({ undo: 0, redo: 1 })
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(hasDirtySettings()).toBe(true)
     expect(failure).toBeVisible()
     expect(within(failure).getByRole('button', { name: 'Retry' })).toHaveFocus()
 
     await user.click(within(failure).getByRole('button', { name: 'Retry' }))
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(failure).not.toBeVisible()
   })
 
@@ -992,7 +992,7 @@ describe('Mod Settings and Board history', () => {
     act(() => {
       runBoardHistory('undo', useGraph.getState())
       expect(warmthFrame()).toBe('')
-      expect(prompt).toHaveTextContent('Warmth: 62%.')
+      expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
       expect(prompt).toHaveAttribute('data-mode', 'automatic')
       expect(hasDirtySettings()).toBe(false)
     })
@@ -1000,7 +1000,7 @@ describe('Mod Settings and Board history', () => {
 
     act(() => {
       runBoardHistory('redo', useGraph.getState())
-      expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+      expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
       expect(prompt).toHaveAttribute('data-mode', 'custom')
     })
     expect(depths()).toEqual({ undo: 1, redo: 0 })
@@ -1049,7 +1049,7 @@ describe('Mod Settings and Board history', () => {
     await user.click(dockUndo())
     expect(flushes).toHaveBeenCalledTimes(1)
     expect(depths()).toEqual({ undo: 1, redo: 1 })
-    expect(prompt).toHaveTextContent('Warmth: 62%.')
+    expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
 
     await user.click(dockUndo())
     expect(depths()).toEqual({ undo: 0, redo: 2 })
@@ -1172,7 +1172,7 @@ describe('history shortcuts inside an open Mod sheet', () => {
     expect(sliderOf().title).toBe('Second')
 
     removePrefix(prompt, 'Keep ', 'historyUndo')
-    expect(prompt).toHaveTextContent('Warmth: 62%.')
+    expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(hasDirtySettings()).toBe(false)
     expect(depths()).toEqual({ undo: 2, redo: 0 })
 
@@ -1323,7 +1323,7 @@ describe('an open Mod sheet beside its Card', () => {
     act(() => {
       fireEvent.pointerDown(track, { button: 0, pointerId: 3, clientX: 80, clientY: 5 })
     })
-    expect(prompt).toHaveTextContent('Keep Warmth: 80%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 80%.')
     expect(prompt).toHaveFocus()
     expect(firstText(prompt)).toBe(caretNode)
     expect(sliderOf().state.items[0]?.v).toBe(62)
@@ -1334,7 +1334,7 @@ describe('an open Mod sheet beside its Card', () => {
       fireEvent.pointerMove(track, { button: 0, pointerId: 3, clientX: 90, clientY: 5 })
       for (const frame of frames.splice(0)) frame(0)
     })
-    expect(prompt).toHaveTextContent('Keep Warmth: 90%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 90%.')
     expect(depths()).toEqual({ undo: 0, redo: 0 })
 
     act(() => {
@@ -1343,7 +1343,7 @@ describe('an open Mod sheet beside its Card', () => {
     })
     expect(sliderOf().state.items[0]?.v).toBe(90)
     expect(depths()).toEqual({ undo: 1, redo: 0 })
-    expect(prompt).toHaveTextContent('Keep Warmth: 90%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 90%.')
     expect(prompt).toHaveFocus()
     expect(hasDirtySettings()).toBe(true)
     expect(settingsDialog()).toBeInTheDocument()
@@ -1358,7 +1358,7 @@ describe('an open Mod sheet beside its Card', () => {
     act(() => track.focus())
     await user.keyboard('{ArrowRight}')
     expect(sliderOf().state.items[0]?.v).toBe(63)
-    expect(prose()).toHaveTextContent('Warmth: 63%.')
+    expect(prose()).toHaveTextContent('WARMTH: 63 out of 100.')
     expect(settingsDialog()).toBe(dialog)
 
     await user.click(within(node(SLIDER_ID)).getByRole('button', { name: 'Add a slider' }))
@@ -1460,7 +1460,7 @@ describe('an open Mod sheet beside its Card', () => {
       fireEvent.pointerDown(screen.getByTestId('canvas'))
     })
     expect(depths()).toEqual({ undo: 2, redo: 0 })
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
   })
 })
 
@@ -1561,7 +1561,7 @@ describe('a refused save and a press outside the sheet', () => {
     const alert = within(settingsDialog()).getByRole('alert')
     expect(alert).toBeVisible()
     expect(alert).toHaveTextContent("Couldn't save changes.")
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(warmthFrame()).toBe('')
     return { prompt, alert, acceptWrites }
   }
@@ -1577,23 +1577,23 @@ describe('a refused save and a press outside the sheet', () => {
     expect(settingsDialog()).toBeInTheDocument()
     expect(layerOf(settingsDialog())).not.toHaveAttribute('data-state', 'exiting')
     expect(alert).toBeVisible()
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
 
     setSelected(false)
     expect(alert).toBeVisible()
     expect(within(alert).getByRole('button', { name: 'Retry' })).toBeDisabled()
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     setSelected(true)
     expect(alert).toBeVisible()
     expect(within(alert).getByRole('button', { name: 'Retry' })).toBeEnabled()
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(prompt).toHaveAttribute('data-mode', 'custom')
     expect(hasDirtySettings()).toBe(true)
     expect(warmthFrame()).toBe('')
 
     acceptWrites()
     await user.click(within(alert).getByRole('button', { name: 'Retry' }))
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(depths()).toEqual({ undo: 1, redo: 0 })
     expect(alert).not.toBeVisible()
     expect(hasDirtySettings()).toBe(false)
@@ -1615,11 +1615,11 @@ describe('a refused save and a press outside the sheet', () => {
     setSelected(false)
     setSelected(true)
     expect(reached).toEqual([])
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
 
     await user.click(within(alert).getByRole('button', { name: 'Discard' }))
     expect(alert).not.toBeVisible()
-    expect(prompt).toHaveTextContent('Warmth: 62%.')
+    expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(prompt).not.toHaveTextContent('Keep')
     expect(prompt).toHaveAttribute('data-mode', 'automatic')
     expect(hasDirtySettings()).toBe(false)
@@ -1641,12 +1641,12 @@ describe('a refused save and a press outside the sheet', () => {
     expect(settingsDialog()).toBeInTheDocument()
     const alert = within(settingsDialog()).getByRole('alert')
     expect(alert).toBeVisible()
-    expect(prose()).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prose()).toHaveTextContent('Keep WARMTH: 62%.')
     expect(warmthFrame()).toBe('')
 
     acceptWrites()
     await user.click(within(alert).getByRole('button', { name: 'Retry' }))
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     await user.click(canvas)
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: modChromeWords.settings })).toBeNull()
@@ -1658,7 +1658,7 @@ describe('a refused save and a press outside the sheet', () => {
     expect(settingsDialog()).toBeInTheDocument()
     expect(layerOf(settingsDialog())).not.toHaveAttribute('data-state', 'exiting')
     expect(alert).toBeVisible()
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(prompt).toHaveAttribute('data-mode', 'custom')
     expect(hasDirtySettings()).toBe(true)
     expect(warmthFrame()).toBe('')
@@ -1683,7 +1683,7 @@ describe('a refused save and a press outside the sheet', () => {
 
     acceptWrites()
     await user.click(retry)
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(depths()).toEqual({ undo: 1, redo: 0 })
     expect(alert).not.toBeVisible()
     expect(hasDirtySettings()).toBe(false)
@@ -1692,7 +1692,7 @@ describe('a refused save and a press outside the sheet', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: modChromeWords.settings })).toBeNull()
     })
-    expect(warmthFrame()).toBe('Keep Warmth: {value}.')
+    expect(warmthFrame()).toBe('Keep WARMTH: {value}.')
     expect(depths()).toEqual({ undo: 1, redo: 0 })
   })
 
@@ -1708,7 +1708,7 @@ describe('a refused save and a press outside the sheet', () => {
 
     await user.click(within(alert).getByRole('button', { name: 'Discard' }))
     expect(alert).not.toBeVisible()
-    expect(prompt).toHaveTextContent('Warmth: 62%.')
+    expect(prompt).toHaveTextContent('WARMTH: 62 out of 100.')
     expect(prompt).not.toHaveTextContent('Keep')
     expect(prompt).toHaveAttribute('data-mode', 'automatic')
     expect(hasDirtySettings()).toBe(false)
@@ -1734,7 +1734,7 @@ describe('a refused save and a press outside the sheet', () => {
     await user.keyboard('{Escape}')
     expect(settingsDialog()).toHaveFocus()
     expect(alert).toBeVisible()
-    expect(prompt).toHaveTextContent('Keep Warmth: 62%.')
+    expect(prompt).toHaveTextContent('Keep WARMTH: 62%.')
     expect(warmthFrame()).toBe('')
 
     setSelected(true)

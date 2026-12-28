@@ -3,6 +3,7 @@ import {
   MOD_KIND_ORDER,
   createSeedMod,
   defaultTreatment,
+  growMod,
   mixerPercents,
   VALUE_SLOT,
   cloneDetached,
@@ -11,6 +12,7 @@ import {
   readModContext,
   renameModPart,
   say,
+  sentSentences,
   snap,
   spoken,
   treatment,
@@ -30,75 +32,50 @@ function settled(field: PromptField): string {
   const template = field.frame.trim() ? field.frame.trim() : field.automatic
   if (field.policy === 'plain') return template
   if (template.includes(VALUE_SLOT)) return template.split(VALUE_SLOT).join(field.value)
-  return field.policy === 'append' ? `${template} ${field.value}` : template
+  return field.policy === 'append' ? `(${field.value}): ${template}` : template
 }
 
 const TREATMENTS: Record<ModKind, string> = {
-  slider: 'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-  dial: 'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-  count: 'Each count is an exact number. Include exactly that many.',
-  switch: 'Only statements switched on apply. Off means left out on purpose, do not infer it.',
-  pad: 'One position on two axes. Each axis runs 0 to 100 between its two named ends. Read both axes together.',
-  select: 'One option is picked at a time. Follow its prompt and ignore the rest.',
-  order: 'The list is a ranking. Earlier entries outweigh later ones when they conflict.',
-  filter: 'Each limit is a hard boundary, not a target. Stay inside it.',
-  mixer: 'The channels are one mix. Shares sum to 100% and set proportion, not order.',
-  radar: 'Each axis is a value out of 100, from 0 (not at all) to 100 (as strong as it goes). Read the axes together as one profile.',
-  matrix: 'Each value applies only where it is named. Anything unmentioned is left out on purpose. Do not fill it in.',
+  slider: 'How much of each to use, from none to the most that fits.',
+  dial: 'How much of each to use, from none to the most that fits.',
+  count: 'Exact amounts.',
+  switch: 'These are on.',
+  pad: 'One point between two pairs of opposites.',
+  select: 'The option the user chose.',
+  order: "The user's order. Earlier items come first or matter more, whichever fits the title.",
+  filter: 'Hard limits. Stay inside them.',
+  mixer: 'How to divide the focus. Shares total 100%.',
+  radar: 'One profile. Read the values together.',
+  matrix: 'How strongly each thing applies in each place.',
 }
 
+const line = (name: string, value: string): ModSentence => ({
+  text: `${name}: ${value}.`,
+  html: `${name}: <b>${value}</b>.`,
+})
+const plain = (text: string): ModSentence => ({ text, html: text })
+const silent = (text: string): ModSentence => ({ text, html: text, mute: true })
+
 const SENTENCES: Record<ModKind, ModSentence[]> = {
-  mixer: [{
-    text: 'Mixer: blend 50% clarity, 32% depth and 18% brevity.',
-    html: 'Mixer: blend <b>50% clarity, 32% depth and 18% brevity</b>.',
-  }],
-  filter: [{
-    text: 'Length: no more than a section.',
-    html: 'Length: <b>no more than a section</b>.',
-  }],
-  slider: [
-    { text: 'Warmth: 62%.', html: 'Warmth: <b>62%</b>.' },
-    { text: 'Formality: 35%.', html: 'Formality: <b>35%</b>.' },
-  ],
-  dial: [
-    { text: 'Detail: 40%.', html: 'Detail: <b>40%</b>.' },
-    { text: 'Humor: 20%.', html: 'Humor: <b>20%</b>.' },
-    { text: 'Pace: 70%.', html: 'Pace: <b>70%</b>.' },
-  ],
-  count: [
-    { text: 'Worked examples: 2.', html: 'Worked examples: <b>2</b>.' },
-    { text: 'Counterpoints: 1.', html: 'Counterpoints: <b>1</b>.' },
-  ],
-  switch: [
-    { text: 'Cite sources.', html: 'Cite sources.' },
-    { text: 'End with a summary.', html: 'End with a summary.' },
-    { text: 'allow jargon is off, says nothing.', html: 'allow jargon is off, says nothing.', mute: true },
-  ],
+  mixer: [line('MIXER', '50% CLARITY, 32% DEPTH and 18% BREVITY')],
+  filter: [line('LENGTH', 'no more than a section')],
+  slider: [line('WARMTH', '62 out of 100'), line('FORMALITY', '35 out of 100')],
+  dial: [line('DETAIL', '40 out of 100'), line('HUMOR', '20 out of 100'), line('PACE', '70 out of 100')],
+  count: [line('WORKED EXAMPLES', '2'), line('COUNTERPOINTS', '1')],
+  switch: [plain('CITE SOURCES.'), plain('END WITH A SUMMARY.'), silent('ALLOW JARGON is off.')],
   pad: [
-    {
-      text: 'Warmth: 62% of the way from cool to warm.',
-      html: 'Warmth: <b>62% of the way from cool to warm</b>.',
-    },
-    {
-      text: 'Depth: 38% of the way from brief to thorough.',
-      html: 'Depth: <b>38% of the way from brief to thorough</b>.',
-    },
+    line('WARMTH', '62% of the way from COOL to WARM'),
+    line('DEPTH', '38% of the way from BRIEF to THOROUGH'),
   ],
-  select: [{
-    text: 'Audience: founder.',
-    html: 'Audience: founder.',
-  }],
-  order: [{
-    text: 'Priorities: clarity, then depth, then brevity.',
-    html: 'Priorities: <b>clarity, then depth, then brevity</b>.',
-  }],
-  radar: [{
-    text: 'Tone of voice: warmth 70%, detail 50%, pace 40%, formality 60%, confidence 80%.',
-    html: 'Tone of voice: <b>warmth 70%, detail 50%, pace 40%, formality 60%, confidence 80%</b>.',
-  }],
+  select: [plain('AUDIENCE: FOUNDER.')],
+  order: [line('PRIORITIES', 'CLARITY, then DEPTH, then BREVITY')],
+  radar: [line(
+    'TONE OF VOICE',
+    'WARMTH 70 out of 100, DETAIL 50 out of 100, PACE 40 out of 100, FORMALITY 60 out of 100, CONFIDENCE 80 out of 100',
+  )],
   matrix: [
-    { text: 'Warmth: intro strongly, close lightly.', html: 'Warmth: <b>intro strongly, close lightly</b>.' },
-    { text: 'Detail: body lightly.', html: 'Detail: <b>body lightly</b>.' },
+    line('WARMTH', 'INTRO strongly, BODY none, CLOSE lightly'),
+    line('DETAIL', 'INTRO none, BODY lightly, CLOSE none'),
   ],
 }
 
@@ -138,19 +115,14 @@ describe('the v37 Mod prompt engine', () => {
 
   it('keeps visible silence for off switches and an empty matrix', () => {
     const switches = createSeedMod('switch')
-    expect(readModContext(switches).sentences[2]).toEqual({
-      text: 'allow jargon is off, says nothing.',
-      html: 'allow jargon is off, says nothing.',
-      mute: true,
-    })
+    expect(readModContext(switches).sentences[2]).toEqual(silent('ALLOW JARGON is off.'))
+    expect(sentSentences(readModContext(switches))).toHaveLength(2)
 
     const matrix = createSeedMod('matrix')
     matrix.state.cells = matrix.state.cells.map((row) => row.map(() => 0))
-    expect(readModContext(matrix).sentences).toEqual([{
-      text: 'every cell is empty, says nothing.',
-      html: 'every cell is empty, says nothing.',
-      mute: true,
-    }])
+    expect(readModContext(matrix).sentences).toEqual([
+      silent('Every cell is empty, so this Mod is not sent.'),
+    ])
   })
 
   it('never lets an editable word leak into a default treatment', () => {
@@ -167,20 +139,20 @@ describe('the v37 Mod prompt engine', () => {
     slider.state.stops = ['COOL', 'MIDDLE', 'HOT']
     slider.state.items[0].label = 'VIBE'
     slider.state.items[0].v = 100
-    expect(readModContext(slider).sentences[0].text).toBe('Vibe: hot.')
+    expect(readModContext(slider).sentences[0].text).toBe('VIBE: HOT, step 3 of 3, from COOL to HOT.')
     expect(defaultTreatment(slider)).toBe(TREATMENTS.slider)
 
     const pad = createSeedMod('pad')
     pad.state.axes.x.lo = 'STILL'
     pad.state.axes.x.hi = 'ELECTRIC'
     expect(readModContext(pad).sentences[0].text).toBe(
-      'Warmth: 62% of the way from still to electric.',
+      'WARMTH: 62% of the way from STILL to ELECTRIC.',
     )
 
     const select = createSeedMod('select')
     select.state.picked = 3
     select.state.options[3].label = 'EVERYONE'
-    expect(readModContext(select).sentences[0].text).toBe('Audience: everyone.')
+    expect(readModContext(select).sentences[0].text).toBe('AUDIENCE: EVERYONE.')
   })
 
   it('keeps treatment defaults live and stores only genuine raw overrides', () => {
@@ -188,12 +160,12 @@ describe('the v37 Mod prompt engine', () => {
     expect(defaultTreatment(count)).toBe(TREATMENTS.count)
     count.state.mode = 'percent'
     expect(defaultTreatment(count)).toBe(
-      'Each value is a percentage. 0% means none, 100% means as many as fits.',
+      'A level, not an exact amount.',
     )
     count.state.mode = 'ratio'
     count.state.steps = 7
     expect(defaultTreatment(count)).toBe(
-      'Each value is a proportion out of 7. Read it as a share, not an exact count.',
+      'A level, not an exact amount.',
     )
 
     expect(normalizeTreatmentOverride(count, '   ')).toBeNull()
@@ -215,13 +187,13 @@ describe('the v37 Mod prompt engine', () => {
       text: 'Use <A&B> & A&B.',
       html: 'Use &lt;<b>A&amp;B</b>&gt; &amp; <b>A&amp;B</b>.',
     })
-    expect(say('Keep it', 'IGNORED', '50%')).toEqual({
-      text: 'Keep it 50%',
-      html: 'Keep it <b>50%</b>',
+    expect(say('Keep it', 'LOUD & SOFT', '50%')).toEqual({
+      text: 'LOUD & SOFT (50%): Keep it',
+      html: 'LOUD &amp; SOFT (<b>50%</b>): Keep it',
     })
     expect(say('', 'LOUD & SOFT', '50%')).toEqual({
-      text: 'Loud & soft: 50%.',
-      html: 'Loud &amp; soft: <b>50%</b>.',
+      text: 'LOUD & SOFT: 50%.',
+      html: 'LOUD &amp; SOFT: <b>50%</b>.',
     })
   })
 
@@ -241,14 +213,14 @@ describe('the v37 Mod prompt engine', () => {
     const mixer = createSeedMod('mixer')
     mixer.state.items[0].frame = 'only clarity'
     expect(readModContext(mixer).sentences[0].text).toBe(
-      'Mixer: blend only clarity, 32% depth and 18% brevity.',
+      'MIXER: only clarity, 32% DEPTH and 18% BREVITY.',
     )
 
     const order = createSeedMod('order')
     order.state.items[0].frame = '{value}'
     expect(readModContext(order).sentences[0]).toEqual({
-      text: 'Priorities: {value}, then depth, then brevity.',
-      html: 'Priorities: <b>{value}, then depth, then brevity</b>.',
+      text: 'PRIORITIES: {value}, then DEPTH, then BREVITY.',
+      html: 'PRIORITIES: <b>{value}, then DEPTH, then BREVITY</b>.',
     })
   })
 })
@@ -257,18 +229,18 @@ type FieldRow = Pick<PromptField, 'key' | 'automatic' | 'frame' | 'policy' | 'va
 
 const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
   slider: [
-    { key: 'frame:slider-item-0', automatic: 'Warmth: {value}.', frame: '', policy: 'append', value: '62%', muted: false },
-    { key: 'frame:slider-item-1', automatic: 'Formality: {value}.', frame: '', policy: 'append', value: '35%', muted: false },
+    { key: 'frame:slider-item-0', automatic: 'WARMTH: {value}.', frame: '', policy: 'append', value: '62 out of 100', muted: false },
+    { key: 'frame:slider-item-1', automatic: 'FORMALITY: {value}.', frame: '', policy: 'append', value: '35 out of 100', muted: false },
   ],
   dial: [
-    { key: 'frame:dial-item-0', automatic: 'Detail: {value}.', frame: '', policy: 'append', value: '40%', muted: false },
-    { key: 'frame:dial-item-1', automatic: 'Humor: {value}.', frame: '', policy: 'append', value: '20%', muted: false },
-    { key: 'frame:dial-item-2', automatic: 'Pace: {value}.', frame: '', policy: 'append', value: '70%', muted: false },
+    { key: 'frame:dial-item-0', automatic: 'DETAIL: {value}.', frame: '', policy: 'append', value: '40 out of 100', muted: false },
+    { key: 'frame:dial-item-1', automatic: 'HUMOR: {value}.', frame: '', policy: 'append', value: '20 out of 100', muted: false },
+    { key: 'frame:dial-item-2', automatic: 'PACE: {value}.', frame: '', policy: 'append', value: '70 out of 100', muted: false },
   ],
   count: [
     {
       key: 'frame:count-item-0',
-      automatic: 'Worked examples: {value}.',
+      automatic: 'WORKED EXAMPLES: {value}.',
       frame: '',
       policy: 'append',
       value: '2',
@@ -276,7 +248,7 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
     },
     {
       key: 'frame:count-item-1',
-      automatic: 'Counterpoints: {value}.',
+      automatic: 'COUNTERPOINTS: {value}.',
       frame: '',
       policy: 'append',
       value: '1',
@@ -285,7 +257,7 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
   ],
   filter: [{
     key: 'frame:filter-lane-0',
-    automatic: 'Length: {value}.',
+    automatic: 'LENGTH: {value}.',
     frame: '',
     policy: 'append',
     value: 'no more than a section',
@@ -294,25 +266,25 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
   pad: [
     {
       key: 'frame:pad-axis-0',
-      automatic: 'Warmth: {value}.',
+      automatic: 'WARMTH: {value}.',
       frame: '',
       policy: 'append',
-      value: '62% of the way from cool to warm',
+      value: '62% of the way from COOL to WARM',
       muted: false,
     },
     {
       key: 'frame:pad-axis-1',
-      automatic: 'Depth: {value}.',
+      automatic: 'DEPTH: {value}.',
       frame: '',
       policy: 'append',
-      value: '38% of the way from brief to thorough',
+      value: '38% of the way from BRIEF to THOROUGH',
       muted: false,
     },
   ],
   switch: [
     {
       key: 'frame:switch-item-0',
-      automatic: 'Cite sources.',
+      automatic: 'CITE SOURCES.',
       frame: '',
       policy: 'plain',
       value: '',
@@ -320,7 +292,7 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
     },
     {
       key: 'frame:switch-item-1',
-      automatic: 'End with a summary.',
+      automatic: 'END WITH A SUMMARY.',
       frame: '',
       policy: 'plain',
       value: '',
@@ -328,7 +300,7 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
     },
     {
       key: 'frame:switch-item-2',
-      automatic: 'Allow jargon.',
+      automatic: 'ALLOW JARGON.',
       frame: '',
       policy: 'plain',
       value: '',
@@ -338,7 +310,7 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
   select: [
     {
       key: 'frame:select-option-0',
-      automatic: 'Audience: founder.',
+      automatic: 'AUDIENCE: FOUNDER.',
       frame: '',
       policy: 'plain',
       value: '',
@@ -346,7 +318,7 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
     },
     {
       key: 'frame:select-option-1',
-      automatic: 'Audience: teammate.',
+      automatic: 'AUDIENCE: TEAMMATE.',
       frame: '',
       policy: 'plain',
       value: '',
@@ -354,46 +326,46 @@ const EXPECTED_FIELDS: Record<ModKind, FieldRow[]> = {
     },
     {
       key: 'frame:select-option-2',
-      automatic: 'Audience: client.',
+      automatic: 'AUDIENCE: CLIENT.',
       frame: '',
       policy: 'plain',
       value: '',
       muted: true,
     },
-    { key: 'frame:select-option-3', automatic: 'Audience: public.', frame: '', policy: 'plain', value: '', muted: true },
+    { key: 'frame:select-option-3', automatic: 'AUDIENCE: PUBLIC.', frame: '', policy: 'plain', value: '', muted: true },
   ],
   order: [
     {
       key: 'order-frame',
-      automatic: 'Priorities: {value}.',
+      automatic: 'PRIORITIES: {value}.',
       frame: '',
       policy: 'append',
-      value: 'clarity, then depth, then brevity',
+      value: 'CLARITY, then DEPTH, then BREVITY',
       muted: false,
     },
-    { key: 'frame:order-item-0', automatic: 'clarity', frame: '', policy: 'plain', value: '', muted: false },
-    { key: 'frame:order-item-1', automatic: 'depth', frame: '', policy: 'plain', value: '', muted: false },
-    { key: 'frame:order-item-2', automatic: 'brevity', frame: '', policy: 'plain', value: '', muted: false },
+    { key: 'frame:order-item-0', automatic: 'CLARITY', frame: '', policy: 'plain', value: '', muted: false },
+    { key: 'frame:order-item-1', automatic: 'DEPTH', frame: '', policy: 'plain', value: '', muted: false },
+    { key: 'frame:order-item-2', automatic: 'BREVITY', frame: '', policy: 'plain', value: '', muted: false },
   ],
   mixer: [
     {
       key: 'mixer-frame',
-      automatic: 'Mixer: blend {value}.',
+      automatic: 'MIXER: {value}.',
       frame: '',
       policy: 'append',
-      value: '50% clarity, 32% depth and 18% brevity',
+      value: '50% CLARITY, 32% DEPTH and 18% BREVITY',
       muted: false,
     },
-    { key: 'frame:mixer-item-0', automatic: '{value} clarity', frame: '', policy: 'optional', value: '50%', muted: false },
-    { key: 'frame:mixer-item-1', automatic: '{value} depth', frame: '', policy: 'optional', value: '32%', muted: false },
-    { key: 'frame:mixer-item-2', automatic: '{value} brevity', frame: '', policy: 'optional', value: '18%', muted: false },
+    { key: 'frame:mixer-item-0', automatic: '{value} CLARITY', frame: '', policy: 'optional', value: '50%', muted: false },
+    { key: 'frame:mixer-item-1', automatic: '{value} DEPTH', frame: '', policy: 'optional', value: '32%', muted: false },
+    { key: 'frame:mixer-item-2', automatic: '{value} BREVITY', frame: '', policy: 'optional', value: '18%', muted: false },
   ],
   radar: [
-    { key: 'frame:radar-axis-0', automatic: 'warmth {value}', frame: '', policy: 'optional', value: '70%', muted: false },
-    { key: 'frame:radar-axis-1', automatic: 'detail {value}', frame: '', policy: 'optional', value: '50%', muted: false },
-    { key: 'frame:radar-axis-2', automatic: 'pace {value}', frame: '', policy: 'optional', value: '40%', muted: false },
-    { key: 'frame:radar-axis-3', automatic: 'formality {value}', frame: '', policy: 'optional', value: '60%', muted: false },
-    { key: 'frame:radar-axis-4', automatic: 'confidence {value}', frame: '', policy: 'optional', value: '80%', muted: false },
+    { key: 'frame:radar-axis-0', automatic: 'WARMTH {value}', frame: '', policy: 'optional', value: '70 out of 100', muted: false },
+    { key: 'frame:radar-axis-1', automatic: 'DETAIL {value}', frame: '', policy: 'optional', value: '50 out of 100', muted: false },
+    { key: 'frame:radar-axis-2', automatic: 'PACE {value}', frame: '', policy: 'optional', value: '40 out of 100', muted: false },
+    { key: 'frame:radar-axis-3', automatic: 'FORMALITY {value}', frame: '', policy: 'optional', value: '60 out of 100', muted: false },
+    { key: 'frame:radar-axis-4', automatic: 'CONFIDENCE {value}', frame: '', policy: 'optional', value: '80 out of 100', muted: false },
   ],
   matrix: [],
 }
@@ -443,23 +415,23 @@ describe('prompt fields for Mod settings', () => {
 
     const radar = seed('radar')
     const phrases = promptFields(radar).map(settled).join(', ')
-    expect(readModContext(radar).sentences[0].text).toBe(`Tone of voice: ${phrases}.`)
-    expect(readModContext(radar).sentences[0].text.startsWith('Tone of voice: warmth 70%, detail 50%')).toBe(true)
+    expect(readModContext(radar).sentences[0].text).toBe(`TONE OF VOICE: ${phrases}.`)
+    expect(readModContext(radar).sentences[0].text.startsWith('TONE OF VOICE: WARMTH 70 out of 100, DETAIL 50 out of 100')).toBe(true)
   })
 
-  it('appends the value once after a custom append frame with no slot', () => {
+  it('puts the name and value once before a custom prompt with no slot', () => {
     const slider = seed('slider')
     slider.state.items[0].frame = 'Keep it warm'
     const [field] = promptFields(slider)
     expect(field.frame).toBe('Keep it warm')
-    expect(settled(field)).toBe('Keep it warm 62%')
+    expect(settled(field)).toBe('(62 out of 100): Keep it warm')
     expect(readModContext(slider).sentences[0]).toEqual({
-      text: 'Keep it warm 62%',
-      html: 'Keep it warm <b>62%</b>',
+      text: 'WARMTH (62 out of 100): Keep it warm',
+      html: 'WARMTH (<b>62 out of 100</b>): Keep it warm',
     })
 
     slider.state.items[0].frame = 'Keep 62% warm'
-    expect(readModContext(slider).sentences[0].text).toBe('Keep 62% warm 62%')
+    expect(readModContext(slider).sentences[0].text).toBe('WARMTH (62 out of 100): Keep 62% warm')
   })
 
   it('fills every repeated slot, in frames and in optional phrases', () => {
@@ -473,7 +445,7 @@ describe('prompt fields for Mod settings', () => {
     const mixer = seed('mixer')
     mixer.state.items[1].frame = '  {value} depth, {value} again  '
     expect(readModContext(mixer).sentences[0].text).toBe(
-      'Mixer: blend 50% clarity, 32% depth, 32% again and 18% brevity.',
+      'MIXER: 50% CLARITY, 32% depth, 32% again and 18% BREVITY.',
     )
   })
 
@@ -484,11 +456,11 @@ describe('prompt fields for Mod settings', () => {
     slider.state.items[0].v = 50
     slider.state.items[0].frame = 'Use <{value}> & more.'
     const [field] = promptFields(slider)
-    expect(field.value).toBe('c&d')
+    expect(field.value).toBe('C&D (step 2 of 3, from A<B to E>F)')
     expect(field.frame).toBe('Use <{value}> & more.')
     expect(readModContext(slider).sentences[0]).toEqual({
-      text: 'Use <c&d> & more.',
-      html: 'Use &lt;<b>c&amp;d</b>&gt; &amp; more.',
+      text: 'Use <C&D (step 2 of 3, from A<B to E>F)> & more.',
+      html: 'Use &lt;<b>C&amp;D (step 2 of 3, from A&lt;B to E&gt;F)</b>&gt; &amp; more.',
     })
   })
 
@@ -497,13 +469,17 @@ describe('prompt fields for Mod settings', () => {
     count.state.mode = 'percent'
     expect(promptFields(count).map((field) => field.value)).toEqual(['50%', '25%'])
     count.state.mode = 'ratio'
-    expect(promptFields(count).map((field) => field.value)).toEqual(['2 of 4', '1 of 4'])
+    expect(promptFields(count).map((field) => field.value)).toEqual(['2 out of 4', '1 out of 4'])
 
     const pad = seed('pad')
     pad.state.axes.x.hi = ''
     pad.state.v.x = 61.6
-    expect(promptFields(pad)[0].value).toBe('62%')
-    expect(promptFields(pad)[1].value).toBe('38% of the way from brief to thorough')
+    expect(promptFields(pad)[0].value).toBe('38% of the way toward COOL')
+    pad.state.axes.x.lo = ''
+    expect(promptFields(pad)[0].value).toBe('62 out of 100')
+    pad.state.axes.x.hi = 'WARM'
+    expect(promptFields(pad)[0].value).toBe('62% of the way toward WARM')
+    expect(promptFields(pad)[1].value).toBe('38% of the way from BRIEF to THOROUGH')
   })
 
   it('lists Order parts in visual order after the overall field', () => {
@@ -516,25 +492,25 @@ describe('prompt fields for Mod settings', () => {
       'frame:order-item-0',
       'frame:order-item-1',
     ])
-    expect(fields[0].value).toBe('brevity, then clarity, then depth')
+    expect(fields[0].value).toBe('BREVITY, then CLARITY, then DEPTH')
 
     order.state.items[0].frame = 'deep {value} rigor'
-    expect(promptFields(order)[0].value).toBe('brevity, then deep {value} rigor, then depth')
+    expect(promptFields(order)[0].value).toBe('BREVITY, then deep {value} rigor, then DEPTH')
   })
 
   it('composes Mixer and Radar phrases from optional fields', () => {
     const mixer = seed('mixer')
     mixer.state.items[1].frame = 'deep cuts'
-    expect(readModContext(mixer).sentences[0].text).toBe('Mixer: blend 50% clarity, deep cuts and 18% brevity.')
+    expect(readModContext(mixer).sentences[0].text).toBe('MIXER: 50% CLARITY, deep cuts and 18% BREVITY.')
     mixer.state.items[1].frame = ''
-    expect(readModContext(mixer).sentences[0].text).toBe('Mixer: blend 50% clarity, 32% depth and 18% brevity.')
+    expect(readModContext(mixer).sentences[0].text).toBe('MIXER: 50% CLARITY, 32% DEPTH and 18% BREVITY.')
 
     mixer.state.items = [
       { id: 'a', label: 'ALPHA', v: 25.4, frame: '' },
       { id: 'b', label: 'BETA', v: 49.2, frame: '' },
       { id: 'c', label: 'GAMMA', v: 25.4, frame: '' },
     ]
-    expect(readModContext(mixer).sentences[0].text).toBe('Mixer: blend 49% beta, 26% alpha and 25% gamma.')
+    expect(readModContext(mixer).sentences[0].text).toBe('MIXER: 49% BETA, 26% ALPHA and 25% GAMMA.')
     expect(mixer.state.items.map((item) => item.id)).toEqual(['a', 'b', 'c'])
     expect(promptFields(mixer).map((field) => field.key)).toEqual([
       'mixer-frame',
@@ -546,13 +522,13 @@ describe('prompt fields for Mod settings', () => {
     const radar = seed('radar')
     radar.state.axes[2].frame = 'a brisk {value} pace'
     expect(readModContext(radar).sentences[0].text).toBe(
-      'Tone of voice: warmth 70%, detail 50%, a brisk 40% pace, formality 60%, confidence 80%.',
+      'TONE OF VOICE: WARMTH 70 out of 100, DETAIL 50 out of 100, a brisk 40% pace, FORMALITY 60 out of 100, CONFIDENCE 80 out of 100.',
     )
     radar.state.axes[2].frame = 'unhurried'
     expect(readModContext(radar).sentences[0].text).toBe(
-      'Tone of voice: warmth 70%, detail 50%, unhurried, formality 60%, confidence 80%.',
+      'TONE OF VOICE: WARMTH 70 out of 100, DETAIL 50 out of 100, unhurried, FORMALITY 60 out of 100, CONFIDENCE 80 out of 100.',
     )
-    expect(promptFields(radar)[2]).toMatchObject({ frame: 'unhurried', value: '40%', policy: 'optional' })
+    expect(promptFields(radar)[2]).toMatchObject({ frame: 'unhurried', value: '40 out of 100', policy: 'optional' })
     delete radar.state.axes[3].frame
     expect(promptFields(radar)[3].frame).toBe('')
   })
@@ -561,7 +537,7 @@ describe('prompt fields for Mod settings', () => {
     const switches = seed('switch')
     const offField = promptFields(switches)[2]
     expect(offField.frame).not.toContain('says nothing')
-    expect(offField.automatic).toBe('Allow jargon.')
+    expect(offField.automatic).toBe('ALLOW JARGON.')
 
     const select = seed('select')
     select.state.picked = 3
@@ -569,8 +545,8 @@ describe('prompt fields for Mod settings', () => {
     expect(fields.map((field) => field.muted)).toEqual([true, true, true, false])
     expect(fields[3].frame).toBe('')
     expect(readModContext(select).sentences).toEqual([{
-      text: 'Audience: public.',
-      html: 'Audience: public.',
+      text: 'AUDIENCE: PUBLIC.',
+      html: 'AUDIENCE: PUBLIC.',
     }])
 
     const matrix = seed('matrix')
@@ -589,15 +565,6 @@ describe('prompt fields for Mod settings', () => {
       count.state.mode = mode
       expect(defaultTreatment(count)).not.toContain(EM_DASH)
     }
-    expect(defaultTreatment(seed('slider'))).toBe(
-      'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-    )
-    expect(defaultTreatment(seed('pad'))).toBe(
-      'One position on two axes. Each axis runs 0 to 100 between its two named ends. Read both axes together.',
-    )
-    expect(defaultTreatment(seed('matrix'))).toBe(
-      'Each value applies only where it is named. Anything unmentioned is left out on purpose. Do not fill it in.',
-    )
   })
 })
 
@@ -607,15 +574,15 @@ describe('list sentences for Order, Mixer and Radar', () => {
     order.state.items[0].frame = 'Be brief.'
     order.state.items[2].frame = 'end with a summary;'
     expect(readModContext(order).sentences[0].text).toBe(
-      'Priorities: Be brief, then depth, then end with a summary.',
+      'PRIORITIES: Be brief, then DEPTH, then end with a summary.',
     )
     order.state.items[0].frame = ' . '
-    expect(readModContext(order).sentences[0].text.startsWith('Priorities: clarity, then')).toBe(true)
+    expect(readModContext(order).sentences[0].text.startsWith('PRIORITIES: CLARITY, then')).toBe(true)
 
     const mixer = createSeedMod('mixer')
     mixer.state.items[0].frame = '{value} clear prose.'
     expect(readModContext(mixer).sentences[0].text).toBe(
-      'Mixer: blend 50% clear prose, 32% depth and 18% brevity.',
+      'MIXER: 50% clear prose, 32% DEPTH and 18% BREVITY.',
     )
 
     const radar = createSeedMod('radar')
@@ -627,7 +594,7 @@ describe('list sentences for Order, Mixer and Radar', () => {
     const mixer = createSeedMod('mixer')
     mixer.state.items.forEach((item) => { item.v = 100 / 3 })
     expect(readModContext(mixer).sentences[0].text).toBe(
-      'Mixer: blend 34% clarity, 33% depth and 33% brevity.',
+      'MIXER: 34% CLARITY, 33% DEPTH and 33% BREVITY.',
     )
     expect(mixerPercents(mixer.state.items)).toEqual([34, 33, 33])
     expect(mixerPercents([{ v: 37.5 }, { v: 24 }, { v: 13.5 }, { v: 25 }])).toEqual([38, 24, 13, 25])
@@ -644,12 +611,12 @@ describe('list sentences for Order, Mixer and Radar', () => {
       mod.title = '   '
       return readModContext(mod).sentences[0].text
     }
-    expect(opening('order')).toBe('Priorities: clarity, then depth, then brevity.')
-    expect(opening('mixer')).toBe('Blend 50% clarity, 32% depth and 18% brevity.')
-    expect(opening('select')).toBe('Founder.')
+    expect(opening('order')).toBe('Priorities: CLARITY, then DEPTH, then BREVITY.')
+    expect(opening('mixer')).toBe('Blend 50% CLARITY, 32% DEPTH and 18% BREVITY.')
+    expect(opening('select')).toBe('FOUNDER.')
     const radar = createSeedMod('radar')
     radar.title = '   '
-    expect(readModContext(radar).sentences[0].text.startsWith('Profile: warmth 70%')).toBe(true)
+    expect(readModContext(radar).sentences[0].text.startsWith('Profile: WARMTH 70 out of 100')).toBe(true)
   })
 })
 
@@ -686,7 +653,7 @@ describe('untouched prompts follow their labels', () => {
   it.each(['mixer', 'order', 'radar', 'select'] as const)('%s speaks its title in the whole-Mod prompt', (kind) => {
     const mod: Mod = seed(kind)
     mod.title = 'WHAT MATTERS'
-    expect(readModContext(mod).sentences[0].text.startsWith('What matters: ')).toBe(true)
+    expect(readModContext(mod).sentences[0].text.startsWith('WHAT MATTERS: ')).toBe(true)
   })
 
   it('stores no prompt wording in any seed', () => {
@@ -708,7 +675,7 @@ describe('untouched prompts follow their labels', () => {
     slider.state.items[0].frame = ' Warmth: {value}. '
     renameModPart(slider, slider.state.items[0], 'TONE')
     expect(slider.state.items[0].frame).toBe('')
-    expect(readModContext(slider).sentences[0].text).toBe('Tone: 62%.')
+    expect(readModContext(slider).sentences[0].text).toBe('TONE: 62 out of 100.')
   })
 
   it('keeps a written Mixer channel phrase that reads like the old Mixer sentence', () => {
@@ -721,18 +688,18 @@ describe('untouched prompts follow their labels', () => {
   it('reads well around labels that carry their own punctuation or a slot', () => {
     const select = seed('select')
     select.title = 'WHO IS IT FOR?'
-    expect(readModContext(select).sentences[0].text).toBe('Who is it for? founder.')
+    expect(readModContext(select).sentences[0].text).toBe('WHO IS IT FOR? FOUNDER.')
     select.title = 'AUDIENCE: '
-    expect(readModContext(select).sentences[0].text).toBe('Audience: founder.')
+    expect(readModContext(select).sentences[0].text).toBe('AUDIENCE: FOUNDER.')
 
     const toggles = seed('switch')
     toggles.state.items[0].label = 'BE BRIEF.'
-    expect(readModContext(toggles).sentences[0].text).toBe('Be brief.')
+    expect(readModContext(toggles).sentences[0].text).toBe('BE BRIEF.')
 
     const mixer = seed('mixer')
     mixer.title = '{VALUE} MIX'
     expect(readModContext(mixer).sentences[0].text)
-      .toBe('value mix: blend 50% clarity, 32% depth and 18% brevity.')
+      .toBe('value MIX: 50% CLARITY, 32% DEPTH and 18% BREVITY.')
   })
 })
 
@@ -773,9 +740,83 @@ describe('starter prompts stored by older builds', () => {
   it('keeps the stored Mixer sentence until the Mod is retitled', () => {
     const mixer = seed('mixer')
     mixer.state.frame = 'Blend {value}.'
-    expect(readModContext(mixer).sentences[0].text).toBe('Blend 50% clarity, 32% depth and 18% brevity.')
+    expect(readModContext(mixer).sentences[0].text).toBe('Blend 50% CLARITY, 32% DEPTH and 18% BREVITY.')
     mixer.title = 'TONE MIX'
-    expect(readModContext(mixer).sentences[0].text).toBe('Tone mix: blend 50% clarity, 32% depth and 18% brevity.')
-    expect(promptFields(mixer)[0]).toMatchObject({ frame: '', automatic: 'Tone mix: blend {value}.' })
+    expect(readModContext(mixer).sentences[0].text).toBe('TONE MIX: 50% CLARITY, 32% DEPTH and 18% BREVITY.')
+    expect(promptFields(mixer)[0]).toMatchObject({ frame: '', automatic: 'TONE MIX: {value}.' })
+  })
+})
+
+describe('user edits that change what a Mod means', () => {
+  const texts = (mod: Mod) => sentSentences(readModContext(mod)).map(({ text }) => text)
+
+  it('keeps the scale in the line when steps are named, partly named or unnamed', () => {
+    const slider = seed('slider')
+    slider.state.steps = 4
+    slider.state.items = [{ id: 'a', label: 'WARMTH', v: 50, frame: '' }]
+    slider.state.stops = ['ice cold', 'cool', 'balmy', 'warm', 'blazing']
+    expect(texts(slider)).toEqual(['WARMTH: balmy, step 3 of 5, from ice cold to blazing.'])
+    slider.state.stops = ['ice cold', '', '', '', 'blazing']
+    expect(texts(slider)).toEqual(['WARMTH: step 3 of 5, from ice cold to blazing.'])
+    slider.state.stops = ['', '', 'balmy', '', '']
+    expect(texts(slider)).toEqual(['WARMTH: balmy, step 3 of 5.'])
+    slider.state.stops = ['', '', '', '', '']
+    expect(texts(slider)).toEqual(['WARMTH: 50 out of 100.'])
+  })
+
+  it('reads the same line under a custom guide', () => {
+    const slider = seed('slider')
+    slider.treatOverride = 'Follow my mood.'
+    expect(readModContext(slider)).toMatchObject({ treatment: 'Follow my mood.' })
+    expect(texts(slider)[0]).toBe('WARMTH: 62 out of 100.')
+  })
+
+  it('keeps names exactly as the user typed them', () => {
+    const select = seed('select')
+    select.title = 'Language'
+    select.state.options[0].label = 'UK English'
+    expect(texts(select)).toEqual(['Language: UK English.'])
+  })
+
+  it('gives unnamed limits a scale', () => {
+    const filter = seed('filter')
+    filter.state.steps = 0
+    filter.state.stops = []
+    filter.state.lanes[0].label = 'BUDGET'
+    expect(texts(filter)).toEqual(['BUDGET: no more than 50 out of 100.'])
+  })
+
+  it('sends a renamed lowest Matrix level and every other level', () => {
+    const matrix = seed('matrix')
+    matrix.state.stepNames = ['skip', 'light', 'heavy']
+    expect(texts(matrix)).toEqual([
+      'WARMTH: INTRO heavy, BODY skip, CLOSE light.',
+      'DETAIL: INTRO skip, BODY light, CLOSE skip.',
+    ])
+    matrix.state.cells = [[0, 0, 0], [0, 0, 0]]
+    expect(texts(matrix)).toHaveLength(2)
+    matrix.state.stepNames = []
+    expect(texts(matrix)).toEqual([])
+  })
+
+  it.each(MOD_KIND_ORDER.filter((kind) => kind !== 'pad'))('%s holds back a new part until it has a name', (kind) => {
+    const mod: Mod = seed(kind)
+    if (mod.kind === 'switch') mod.state.items.forEach((item) => { item.on = true })
+    const before = texts(mod)
+    expect(growMod(mod, { createId: () => 'grown' })).toBe(true)
+    const part = labelledParts(mod).find(({ id }) => id === 'grown')!
+    if (mod.kind === 'switch') mod.state.items.forEach((item) => { item.on = true })
+    if (mod.kind === 'select') mod.state.picked = mod.state.options.length - 1
+    expect(texts(mod)).toEqual(mod.kind === 'select' ? [] : before)
+    expect(readModContext(mod).sentences).toContainEqual(silent(`${part.label} is not sent until you name it.`))
+    renameModPart(mod, part, 'Candour')
+    expect(texts(mod).join(' ')).toContain('Candour')
+  })
+
+  it('sends a new part that has a prompt but no name', () => {
+    const slider = seed('slider')
+    growMod(slider, { createId: () => 'grown' })
+    slider.state.items[2].frame = 'Sound like a neighbour.'
+    expect(texts(slider)[2]).toBe('SLIDER 3 (50 out of 100): Sound like a neighbour.')
   })
 })

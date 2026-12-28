@@ -123,7 +123,7 @@ export function ConnectionPopover({
   const model = connectionEditorModel(connection, sourceKind, target?.kind)
   const roomFull = useGraph((s) =>
     Boolean(target && model.showAi && aiWireWouldOverfillRoom(s, target, connection)))
-  const isDotted = connection.polarity === 'pushesAgainst' || model.isMod
+  const isDotted = connection.polarity === 'pushesAgainst'
   const groupMode = connection.meta?.groupMode ?? 'full'
 
   useLayoutEffect(() => {
@@ -206,75 +206,77 @@ export function ConnectionPopover({
           pointerEvents: 'all',
         }}
       >
-        <div className="connection-character">
-          {model.showPolarity && (
-            <Segmented<RoleChoice>
-              className="connection-polarity"
-              ariaLabel={words.useAs}
-              value={model.isAi ? 'ai' : connection.polarity === 'pushesAgainst' ? 'avoid' : 'helps'}
-              options={model.showAi
-                ? [...ROLE_OPTIONS, { value: 'ai', label: 'AI', disabled: roomFull && !model.isAi }]
-                : ROLE_OPTIONS}
-              onValueChange={(choice) => {
-                if (choice !== 'ai') {
-                  setRole(connection.id, { kind: choice })
-                  return
-                }
-                if (model.isAi || !target) return
-                const selection = resolveCardAiSettings(target, settings)
-                const nextModel = nextAiModelForRoom(useGraph.getState(), target, {
-                  primaryModel: selection.model,
-                  pinnedModels: settings.recommendedModelCatalog,
-                  savedModels: selection.models,
-                  provider: selection.provider,
-                })
-                setRole(connection.id, {
-                  kind: 'ai', model: nextModel,
-                  provider: selection.provider, reasoningEffort: selection.reasoningEffort,
-                })
-              }}
-            />
-          )}
-          {model.showPolarity && model.showAi && roomFull && !model.isAi && (
-            <span className="popover-label t-micro connection-room-full">{words.askRoomFull}</span>
-          )}
-          {model.isAi && <AiModelRow connection={connection} onOpenChange={setPickerOpen} />}
-          {model.showStrength && (
-            <div className="line-swatches" role="radiogroup" aria-label={words.strength}>
-              {(['strong', 'weak'] as const).map((strength) => {
-                const active = connection.strength === strength
-                return (
-                  <button
-                    key={strength}
-                    ref={(element) => {
-                      strengthRefs.current[strength] = element
-                    }}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    aria-label={words[strength]}
-                    tabIndex={active ? 0 : -1}
-                    className={active ? 'line-swatch active' : 'line-swatch'}
-                    onClick={() => setStrength(connection.id, strength)}
-                    onKeyDown={onStrengthKeyDown}
-                  >
-                    <svg viewBox="0 0 28 8" aria-hidden="true">
-                      <path
-                        d="M2 4 H26.5"
-                        stroke="currentColor"
-                        strokeWidth={strength === 'strong' ? 3 : 1.5}
-                        strokeDasharray={isDotted ? '0.1 6' : undefined}
-                        strokeLinecap="round"
-                        fill="none"
-                      />
-                    </svg>
-                    <span>{words[strength]}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
+        {!model.isMod && (
+          <div className="connection-character">
+            {model.showPolarity && (
+              <Segmented<RoleChoice>
+                className="connection-polarity"
+                ariaLabel={words.useAs}
+                value={model.isAi ? 'ai' : connection.polarity === 'pushesAgainst' ? 'avoid' : 'helps'}
+                options={model.showAi
+                  ? [...ROLE_OPTIONS, { value: 'ai', label: 'AI', disabled: roomFull && !model.isAi }]
+                  : ROLE_OPTIONS}
+                onValueChange={(choice) => {
+                  if (choice !== 'ai') {
+                    setRole(connection.id, { kind: choice })
+                    return
+                  }
+                  if (model.isAi || !target) return
+                  const selection = resolveCardAiSettings(target, settings)
+                  const nextModel = nextAiModelForRoom(useGraph.getState(), target, {
+                    primaryModel: selection.model,
+                    pinnedModels: settings.recommendedModelCatalog,
+                    savedModels: selection.models,
+                    provider: selection.provider,
+                  })
+                  setRole(connection.id, {
+                    kind: 'ai', model: nextModel,
+                    provider: selection.provider, reasoningEffort: selection.reasoningEffort,
+                  })
+                }}
+              />
+            )}
+            {model.showPolarity && model.showAi && roomFull && !model.isAi && (
+              <span className="popover-label t-micro connection-room-full">{words.askRoomFull}</span>
+            )}
+            {model.isAi && <AiModelRow connection={connection} onOpenChange={setPickerOpen} />}
+            {model.showStrength && (
+              <div className="line-swatches" role="radiogroup" aria-label={words.strength}>
+                {(['strong', 'weak'] as const).map((strength) => {
+                  const active = connection.strength === strength
+                  return (
+                    <button
+                      key={strength}
+                      ref={(element) => {
+                        strengthRefs.current[strength] = element
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={words[strength]}
+                      tabIndex={active ? 0 : -1}
+                      className={active ? 'line-swatch active' : 'line-swatch'}
+                      onClick={() => setStrength(connection.id, strength)}
+                      onKeyDown={onStrengthKeyDown}
+                    >
+                      <svg viewBox="0 0 28 8" aria-hidden="true">
+                        <path
+                          d="M2 4 H26.5"
+                          stroke="currentColor"
+                          strokeWidth={strength === 'strong' ? 3 : 1.5}
+                          strokeDasharray={isDotted ? '0.1 6' : undefined}
+                          strokeLinecap="round"
+                          fill="none"
+                        />
+                      </svg>
+                      <span>{words[strength]}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {model.showReason && (
           <div className="popover-row connection-reason-row">

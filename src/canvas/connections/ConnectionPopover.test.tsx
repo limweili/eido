@@ -32,7 +32,6 @@ describe('ConnectionPopover', () => {
   it.each([
     { role: 'feeds', polarity: 'helps' },
     { role: 'feeds', polarity: 'pushesAgainst' },
-    { role: 'modifies', polarity: 'helps' },
   ] as const)('shows the $role controls for $polarity', ({ role, polarity }) => {
     const cardId = useGraph.getState().addCard('group', { x: 0, y: 0 })
     render(
@@ -67,7 +66,7 @@ describe('ConnectionPopover', () => {
       expect(radio).toHaveTextContent(name)
       const path = radio.querySelector('path')
       expect(path).toHaveAttribute('stroke-width', width)
-      if (role === 'modifies' || polarity === 'pushesAgainst') {
+      if (polarity === 'pushesAgainst') {
         expect(path).toHaveAttribute('stroke-dasharray', '0.1 6')
       } else {
         expect(path).not.toHaveAttribute('stroke-dasharray')
@@ -77,20 +76,16 @@ describe('ConnectionPopover', () => {
     expect(screen.getByRole('radio', { name: 'Strong' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('radio', { name: 'Light' })).toHaveAttribute('aria-checked', 'false')
     expect(dialog.querySelector('.popover-hint')).toBeNull()
-    if (role === 'modifies') {
-      expect(screen.queryByRole('radiogroup', { name: words.useAs })).toBeNull()
-    } else {
-      const polarityGroup = screen.getByRole('radiogroup', { name: words.useAs })
-      expect(polarityGroup).toHaveClass('connection-polarity')
-      expect(polarityGroup.nextElementSibling).toBe(strength)
-      expect(screen.getByRole('radio', { name: `+ ${words.helps}` })).toHaveAttribute('aria-checked', String(polarity === 'helps'))
-      expect(screen.getByRole('radio', { name: `− ${words.pushesAgainst}` })).toHaveAttribute('aria-checked', String(polarity === 'pushesAgainst'))
-      expect(screen.getByText(words.groupShares)).toHaveClass('popover-label', 't-micro')
-      const groupMode = screen.getByRole('radiogroup', { name: 'Compaction' })
-      expect(groupMode).toHaveClass('connection-group-mode')
-      expect(within(groupMode).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Auto', 'Always'])
-      expect(within(groupMode).getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true')
-    }
+    const polarityGroup = screen.getByRole('radiogroup', { name: words.useAs })
+    expect(polarityGroup).toHaveClass('connection-polarity')
+    expect(polarityGroup.nextElementSibling).toBe(strength)
+    expect(screen.getByRole('radio', { name: `+ ${words.helps}` })).toHaveAttribute('aria-checked', String(polarity === 'helps'))
+    expect(screen.getByRole('radio', { name: `− ${words.pushesAgainst}` })).toHaveAttribute('aria-checked', String(polarity === 'pushesAgainst'))
+    expect(screen.getByText(words.groupShares)).toHaveClass('popover-label', 't-micro')
+    const groupMode = screen.getByRole('radiogroup', { name: 'Compaction' })
+    expect(groupMode).toHaveClass('connection-group-mode')
+    expect(within(groupMode).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Auto', 'Always'])
+    expect(within(groupMode).getByRole('radio', { name: 'Auto' })).toHaveAttribute('aria-checked', 'true')
     if (polarity === 'pushesAgainst') {
       expect(screen.getByText(words.connectionReason)).toHaveClass('popover-label', 't-micro')
       const reason = screen.getByRole('textbox', { name: words.connectionReason })
@@ -105,6 +100,25 @@ describe('ConnectionPopover', () => {
     expect(icon).toHaveClass('lucide-trash-2')
     expect(icon).toHaveAttribute('width', '14')
     expect(icon).not.toHaveAttribute('stroke-width', '1.9')
+  })
+
+  it('offers a Mod Connection only its delete action', () => {
+    const cardId = useGraph.getState().addCard('note', { x: 0, y: 0 })
+    render(
+      <OverlayProvider>
+        <ConnectionPopover
+          connection={{ id: 'c1', from: { cardId }, to: { cardId: 'target' }, strength: 'strong', role: 'modifies', polarity: 'helps' }}
+          labelX={0}
+          labelY={0}
+          pillRef={{ current: null }}
+          onClose={vi.fn()}
+        />
+      </OverlayProvider>,
+    )
+    const dialog = screen.getByRole('dialog', { name: words.connectionTitle })
+    expect(within(dialog).queryByRole('radiogroup')).toBeNull()
+    expect(dialog.querySelector('.connection-character')).toBeNull()
+    expect(within(dialog).getByRole('menuitem', { name: words.deleteConnection })).toBeInTheDocument()
   })
 
   it.each([
@@ -338,9 +352,7 @@ describe('ConnectionPopover', () => {
     expect(rule(avoid)).toContain('border-color: var(--e-avoid-ink);')
     expect(rule(avoid)).toContain('background: color-mix(in srgb, var(--e-avoid) 12%, var(--e-wash-base));')
     expect(rule(avoid)).toContain('  color: var(--e-avoid-ink);')
-    const mod = '.connection-popover[data-role="modifies"] .line-swatch.active'
-    expect(rule(mod)).toContain('color: var(--e-mod-ink);')
-    const focus = rule(`.connection-popover .line-swatch:focus-visible,\n${avoid}:focus-visible,\n${mod}:focus-visible`)
+    const focus = rule(`.connection-popover .line-swatch:focus-visible,\n${avoid}:focus-visible`)
     expect(focus).toContain('border-color: var(--e-go);')
     expect(focus).toContain('box-shadow: inset 0 0 0 1px var(--e-go);')
   })

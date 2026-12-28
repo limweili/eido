@@ -18,7 +18,7 @@ import * as runEngine from '../../brain/runEngine'
 import type { RunOutcome } from '../../brain/runEngine'
 import { useGraph } from '../../graph/store'
 import type { Card, Connection, Output, OutputVersion, RunRecord } from '../../graph/types'
-import { readModContext } from '../../mods/prompt'
+import { readModContext, sentSentences } from '../../mods/prompt'
 import { createSeedMod } from '../../mods/seeds'
 import * as clipboard from '../../shared/clipboardText'
 import { contextGoToCardLabel, contextMovedAnnouncement, words } from '../../shared/words'
@@ -920,7 +920,7 @@ describe('Group Details version stage', () => {
     expect(markdown).toHaveTextContent(`How to read it: ${expected.treatment}`)
     expect(expected.sentences.length).toBeGreaterThan(0)
     expect(Array.from(markdown.querySelectorAll('li'), (item) => item.textContent))
-      .toEqual(expected.sentences.map((sentence) => sentence.text))
+      .toEqual(sentSentences(expected).map((sentence) => sentence.text))
     expect(markdown.textContent).not.toMatch(/Type: Mod|Mod title:|Statements:/)
   })
 })

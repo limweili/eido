@@ -17,7 +17,8 @@ type DevWindow = {
 }
 
 const GROUP_PROMPT_DEFAULT =
-  'Compact these cards into a short, useful version. Keep the useful distinctions, preserve constraints, and do not add new ideas.'
+  "Shorten these Cards so another AI can use them in place of the originals. Keep each Card's name and every fact, "
+  + 'number, requirement, decision and ruled-out direction. Cut repetition. Add nothing.'
 
 async function seedGroupBoard(page: Page) {
   await page.goto('/')

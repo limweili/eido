@@ -222,7 +222,7 @@ function mountMixerFace(context: ModFaceMountContext<'mixer'>) {
         const next = cloneDetached(current)
         const nextItem = next.state.items.find(({ id }) => id === mixerItem.id)
         if (!nextItem) return false
-        renameModPart(next, nextItem, nextLabel.toUpperCase())
+        renameModPart(next, nextItem, nextLabel)
         return commitLocal(next, 'Rename mixer channel')
       },
     })

@@ -133,7 +133,7 @@ describe('group digest freshness', () => {
     expect(isDigestCurrent(outputWith(oldKey), newKey)).toBe(false)
   })
 
-  it('binds member assets and provider-facing Board settings into digest freshness', () => {
+  it('binds member assets and AI settings into digest freshness, but not Guidance for AI', () => {
     const member = {
       ...note('a', 'Use the attached evidence.'),
       assets: [{
@@ -188,12 +188,14 @@ describe('group digest freshness', () => {
       groupDigestCacheKey(changedReasoning, group(), [member], 'openai/gpt-4o'),
       groupDigestCacheKey(changedProvider, group(), [member], 'openai/gpt-4o'),
       groupDigestCacheKey(saved, renamedGroup, [member], 'openai/gpt-4o'),
-    ])).toHaveProperty('size', 6)
+    ])).toHaveProperty('size', 5)
+    expect(groupDigestCacheKey(changedPrompt, group(), [member], 'openai/gpt-4o'))
+      .toBe(groupDigestCacheKey(saved, group(), [member], 'openai/gpt-4o'))
     expect(buildGroupDigestInstruction(saved, renamedGroup, [member]))
       .not.toBe(buildGroupDigestInstruction(saved, group(), [member]))
   })
 
-  it('includes ask ai tasks, mod variables, and result versions in the digest input', () => {
+  it('includes ask ai tasks and result versions in the digest input, and leaves Mods out', () => {
     const members = [askAi(), mod(7), result()]
     const saved = board(members, [
       {
@@ -225,9 +227,8 @@ describe('group digest freshness', () => {
     expect(input).toContain('Question or action:\nWhat comes next?')
     expect(input).not.toContain('Intent signal:')
     expect(input).not.toContain('Model:')
-    expect(input).toContain('Mod title: Idea pressure')
-    expect(input).toContain('How to read it: Each value runs 0 to 100')
-    expect(input).toContain('Novelty: 70%.')
+    expect(input).not.toMatch(/Mod|Idea pressure|Novelty/)
+    expect(input).toContain('2. Answer\n')
     expect(input).toContain('v1:\nFirst answer.')
     expect(input).toContain('v2 (chosen, kept):\nSecond answer.')
   })
@@ -314,10 +315,9 @@ describe('group digest freshness', () => {
     expect(instruction).not.toContain('Group intent:')
     expect(instruction).toContain('How to read these cards:')
     expect(instruction).toContain('Ask AI: a question or action')
-    expect(instruction).toContain('Read its treatment first, then its statements in order.')
     expect(instruction).toContain('Relationships in this group:')
     expect(instruction).toContain('A useful distinction supports Turn it into a song as primary context.')
-    expect(instruction).toContain('Idea pressure modifies how Turn it into a song should be interpreted.')
+    expect(instruction).not.toMatch(/Mod|Idea pressure/)
   })
 
   it('summarises negative relationships as constraints or tensions', () => {
@@ -338,13 +338,12 @@ describe('group digest freshness', () => {
     )
   })
 
-  it('reports stale when a mod variable changes', () => {
-    const oldMembers = [mod(3)]
-    const newMembers = [mod(8)]
-    const oldKey = groupDigestCacheKey(board(oldMembers), group(), oldMembers)
-    const newKey = groupDigestCacheKey(board(newMembers), group(), newMembers)
-
-    expect(isDigestCurrent(outputWith(oldKey), newKey)).toBe(false)
+  it('stays current when a Mod in the Group changes, arrives or leaves', () => {
+    const facts = note('a', 'Be plain.')
+    const key = groupDigestCacheKey(board([facts]), group(), [facts])
+    for (const members of [[facts, mod(3)], [facts, mod(8)], [mod(8), facts]]) {
+      expect(isDigestCurrent(outputWith(key), groupDigestCompatibleCacheKeys(board(members), group(), members))).toBe(true)
+    }
   })
 
   it('reports stale when an internal relationship changes', () => {
@@ -569,10 +568,9 @@ describe('digest keys stored under older built-in wording', () => {
   })
 })
 
-describe('digest keys stored under the older automatic Mod treatments', () => {
+describe('digests stored while Mods were part of the summary', () => {
   const MODEL = 'openai/gpt-5'
   const CUSTOM_PROMPT = 'Keep only the launch-critical facts, in order.'
-  const CUSTOM_TREATMENT = 'Read every value as a firm target.'
   const KINDS = ['note', 'slider', 'dial', 'pad', 'matrix', 'switch'] as const
   type Kind = (typeof KINDS)[number]
   type ModMemberKind = Exclude<Kind, 'note'>
@@ -592,13 +590,6 @@ describe('digest keys stored under the older automatic Mod treatments', () => {
     'switch:default': 'digest:ao79c9',
     'switch:custom': 'digest:t93b6',
   }
-  const FIRST_OVERRIDE_KEYS: Record<'slider' | 'dial' | 'pad' | 'matrix', string> = {
-    slider: 'digest:5c942w',
-    dial: 'digest:1gfblhl',
-    pad: 'digest:2p0wis',
-    matrix: 'digest:1yuykr7',
-  }
-
   const at = { x: 0, y: 0 }
 
   const mods = (): Record<ModMemberKind, NonNullable<Card['modV2']>> => ({
@@ -655,13 +646,7 @@ describe('digest keys stored under the older automatic Mod treatments', () => {
     },
   } as unknown as Record<ModMemberKind, NonNullable<Card['modV2']>>)
 
-  type Edit = Readonly<{
-    treatOverride?: string
-    factsText?: string
-    modV2?: (mod: NonNullable<Card['modV2']>) => NonNullable<Card['modV2']>
-  }>
-
-  const fixture = (kind: Kind, compressionPrompt: string | undefined, edit: Edit = {}) => {
+  const fixture = (kind: Kind, compressionPrompt: string | undefined) => {
     const group: Card = {
       id: 'legacy-group',
       kind: 'group',
@@ -676,7 +661,7 @@ describe('digest keys stored under the older automatic Mod treatments', () => {
       title: 'Launch facts',
       position: at,
       groupId: 'legacy-group',
-      blocks: [{ id: 'legacy-facts-block', text: edit.factsText ?? 'Desktop passes at 99.4%.' }],
+      blocks: [{ id: 'legacy-facts-block', text: 'Desktop passes at 99.4%.' }],
     }
     let member: Card
     if (kind === 'note') {
@@ -689,14 +674,13 @@ describe('digest keys stored under the older automatic Mod treatments', () => {
         blocks: [{ id: 'legacy-member-block', text: 'Three P1 retry bugs remain.' }],
       }
     } else {
-      const base = { ...mods()[kind], treatOverride: edit.treatOverride ?? null } as NonNullable<Card['modV2']>
       member = {
         id: 'legacy-member',
         kind: 'mod',
         position: at,
         groupId: 'legacy-group',
         blocks: [{ id: 'legacy-member-block', text: '' }],
-        modV2: edit.modV2 ? edit.modV2(base) : base,
+        modV2: mods()[kind],
       }
     }
     const board: SavedBoard = {
@@ -742,63 +726,16 @@ describe('digest keys stored under the older automatic Mod treatments', () => {
       [],
     )
 
-  it('keeps all 12 unchanged Groups current under their exact first keys', () => {
+  it('keeps a Group without Mods current, and refreshes a Group with Mods once', () => {
     for (const kind of KINDS) {
       for (const [label, prompt] of PROMPTS) {
         const name = `${kind}:${label}` as const
         const input = fixture(kind, prompt)
         const keys = compatibleKeys(input)
         expect(keys[0], name).toBe(groupDigestCacheKey(input.board, input.group, input.members, MODEL))
-        expect(keys, name).toContain(FIRST_KEYS[name])
         expect(new Set(keys).size, name).toBe(keys.length)
-        expect(currentUnder(FIRST_KEYS[name], input), name).toBe(true)
-      }
-    }
-  })
-
-  it('only offers older treatment wording for automatic Slider, Dial, Pad and Matrix treatments', () => {
-    const noteKeys = compatibleKeys(fixture('note', undefined))
-    const switchKeys = compatibleKeys(fixture('switch', undefined))
-    const sliderKeys = compatibleKeys(fixture('slider', undefined))
-    expect(sliderKeys.length).toBeGreaterThan(noteKeys.length)
-    expect(switchKeys).toHaveLength(noteKeys.length)
-  })
-
-  it('keeps a custom Mod treatment exact and never matches the automatic key', () => {
-    for (const kind of ['slider', 'dial', 'pad', 'matrix'] as const) {
-      const custom = fixture(kind, undefined, { treatOverride: CUSTOM_TREATMENT })
-      expect(currentUnder(FIRST_OVERRIDE_KEYS[kind], custom), `${kind} custom`).toBe(true)
-      expect(compatibleKeys(custom), `${kind} custom`).not.toContain(FIRST_KEYS[`${kind}:default`])
-      expect(currentUnder(FIRST_KEYS[`${kind}:default`], custom), `${kind} custom`).toBe(false)
-      expect(currentUnder(FIRST_OVERRIDE_KEYS[kind], fixture(kind, undefined)), `${kind} automatic`).toBe(false)
-      const spelledOut = fixture(kind, undefined, { treatOverride: 'Each value applies only where it is named.' })
-      expect(currentUnder(FIRST_KEYS[`${kind}:default`], spelledOut), `${kind} spelled out`).toBe(false)
-    }
-  })
-
-  it('turns stale when member content or a Mod value changes', () => {
-    const edits: Array<[string, Edit]> = [
-      ['member text', { factsText: 'Desktop passes at 98%.' }],
-      ['Mod title', { modV2: (mod) => ({ ...mod, title: `${mod.title} edited` }) as NonNullable<Card['modV2']> }],
-      ['Mod value', {
-        modV2: (mod) => {
-          const copy = JSON.parse(JSON.stringify(mod)) as { state: Record<string, unknown> } & NonNullable<Card['modV2']>
-          const state = copy.state as Record<string, unknown>
-          if (Array.isArray(state.items)) (state.items as Array<{ v: number }>)[0]!.v += 7
-          else if (state.v && typeof state.v === 'object') (state.v as { x: number }).x += 7
-          else if (Array.isArray(state.cells)) (state.cells as number[][])[1]![0] = 2
-          return copy
-        },
-      }],
-    ]
-    for (const kind of ['slider', 'dial', 'pad', 'matrix'] as const) {
-      for (const [label, prompt] of PROMPTS) {
-        const name = `${kind}:${label}` as const
-        expect(currentUnder(FIRST_KEYS[name], fixture(kind, prompt)), name).toBe(true)
-        for (const [change, edit] of edits) {
-          expect(currentUnder(FIRST_KEYS[name], fixture(kind, prompt, edit)), `${name}: ${change}`).toBe(false)
-        }
-        expect(currentUnder(FIRST_KEYS[name], fixture(kind, `${CUSTOM_PROMPT} Also dates.`)), `${name}: prompt`).toBe(false)
+        expect(currentUnder(FIRST_KEYS[name], input), name).toBe(kind === 'note')
+        expect(currentUnder(keys[0]!, input), name).toBe(true)
       }
     }
   })

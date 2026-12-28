@@ -16,17 +16,20 @@ import type {
 import {
   gatherConnectedThought,
   hasContextEntry,
-  renderAlreadyExploredSection,
+  renderTask,
   type CompiledAsset,
   type CompiledInstruction,
   type ContextEntry,
 } from './compiler'
+import type { ModContext } from '../mods/prompt'
+import { renderCard, renderCardsBlock } from './cardBlock'
+import { renderModsBlock } from './modBlock'
 import { transcriptForPrompt } from './transcript'
 
 const STYLE_GUIDANCE: Record<ConversationStyle, string> = {
   debate:
     'This is a debate. Argue your own position with conviction, engage directly with what others said, ' +
-    'and press on weak points \u2014 but stay honest and on-topic.',
+    'and press on weak points but stay honest and on-topic.',
   critique:
     'This is a critique. Examine the topic and the points already raised carefully, name strengths and ' +
     'weaknesses, and suggest concrete improvements rather than just reacting.',
@@ -56,6 +59,8 @@ export type SharedContextEntry = {
   cardId: string
   label: string
   text: string
+  strength?: 'strong' | 'light'
+  groupMode?: ContextEntry['groupMode']
 }
 
 export type ConversationModGuidance = {
@@ -70,6 +75,7 @@ export type ResolvedConversation = {
   sharedContext: SharedContextEntry[]
   alreadyExplored: ContextEntry[]
   topLevelMods: ConversationModGuidance[]
+  topLevelModContexts: ModContext[]
   appliedMods: AppliedMod[]
   sharedAssets: CompiledAsset[]
   alreadyExploredAssets: CompiledAsset[]
@@ -187,7 +193,13 @@ export function resolveConversation(
     }
 
     if (hasContextEntry(entry)) {
-      sharedContext.push({ cardId: entry.cardId, label: entry.label, text: entry.text })
+      sharedContext.push({
+        cardId: entry.cardId,
+        label: entry.label,
+        text: entry.text,
+        strength: entry.relation === 'direct' ? 'strong' : 'light',
+        ...(entry.groupMode ? { groupMode: entry.groupMode } : {}),
+      })
     }
     for (const asset of entry.assets) {
       sharedAssets.push({
@@ -218,6 +230,7 @@ export function resolveConversation(
     sharedContext,
     alreadyExplored,
     topLevelMods,
+    topLevelModContexts: topLevelContext.sections.mods,
     appliedMods: [
       ...topLevelContext.appliedMods,
       ...participants.flatMap((participant) =>
@@ -269,106 +282,47 @@ export type TurnPromptInput = {
   speakerName: string
   sharedContext: SharedContextEntry[]
   alreadyExplored?: ContextEntry[]
-  topLevelMods: ConversationModGuidance[]
+  topLevelModContexts: ModContext[]
   transcript: TranscriptMessage[]
   turn: { currentTurn: number; totalTurns: number; isFinalTurn: boolean }
 }
 
-function privateContextLines(compiled: CompiledInstruction): string[] {
-  const lines: string[] = []
-  const push = (entries: ContextEntry[]) => {
-    for (const e of entries) {
-      const body = e.text.trim()
-      if (body) lines.push(e.label && e.label !== body ? `- ${e.label}: ${body}` : `- ${body}`)
-    }
-  }
-  push(compiled.sections.buildOn)
-  push(compiled.sections.influences)
-  if (compiled.sections.leftOut) lines.push(`- ${compiled.sections.leftOut}`)
-  return lines
-}
-
-function privateAlreadyExploredSection(compiled: CompiledInstruction): string | undefined {
-  return renderAlreadyExploredSection(compiled.sections.alreadyExplored, {
-    heading: '## YOUR ALREADY EXPLORED \u2014 do not retread',
-  })
+function sharedCards(sharedContext: readonly SharedContextEntry[], alreadyExplored: readonly ContextEntry[]): string {
+  const said = sharedContext.filter((entry) => entry.text.trim())
+  const cards = [
+    ...said.filter((entry) => entry.strength !== 'strong').map((entry) => renderCard(entry, entry.strength)),
+    ...said.filter((entry) => entry.strength === 'strong').map((entry) => renderCard(entry, 'strong')),
+    ...alreadyExplored.map((entry) => renderCard(entry, 'avoid')),
+  ]
+  return cards.length ? `## CARDS (everyone can see these)\n${cards.join('\n\n')}` : ''
 }
 
 export function buildTurnPrompt(input: TurnPromptInput): string {
-  const { settings, participant, speakerName, sharedContext, topLevelMods, transcript, turn } = input
-  const parts: string[] = []
+  const { settings, participant, speakerName, sharedContext, topLevelModContexts, transcript, turn } = input
   const remaining = Math.max(0, turn.totalTurns - turn.currentTurn)
-
-  parts.push(
-    `You are "${speakerName}", one participant in a multi-turn conversation. ` +
-      'Write only your own next message, in your own voice. Do not narrate the conversation, ' +
-      'speak for anyone else, or write a summary or final verdict for the whole exchange.',
-  )
-
-  parts.push('## TOPIC\n' + (settings.topic.trim() || '(No topic written \u2014 discuss the points raised.)'))
-
-  parts.push('## CONVERSATION STYLE\n' + STYLE_GUIDANCE[settings.style])
-
   const turnLines = [
     `You get ${turn.totalTurns} turn(s) in total in this conversation.`,
     `This is your turn ${turn.currentTurn} of ${turn.totalTurns}.`,
     `You have ${remaining} turn(s) remaining after this one.`,
     turn.isFinalTurn
-      ? 'This is your FINAL turn \u2014 bring your contribution to a close rather than opening new threads.'
-      : 'This is not your final turn \u2014 you can leave threads open for later turns.',
+      ? 'This is your FINAL turn. Bring your contribution to a close rather than opening new threads.'
+      : 'This is not your final turn. You can leave threads open for later turns.',
   ]
-  parts.push('## YOUR TURN\n' + turnLines.map((l) => `- ${l}`).join('\n'))
 
-  if (participant.role.trim()) {
-    parts.push('## YOUR ROLE\n' + participant.role.trim())
-  }
-
-  const privateLines = privateContextLines(participant.privateContext)
-  if (privateLines.length) {
-    parts.push(
-      '## YOUR PRIVATE CONTEXT (only you can see this)\n' + privateLines.join('\n'),
-    )
-  }
-  const privateAlreadyExplored = privateAlreadyExploredSection(participant.privateContext)
-  if (privateAlreadyExplored) parts.push(privateAlreadyExplored)
-
-  if (participant.participantMods.length) {
-    const modLines = participant.participantMods.flatMap((mod) => mod.instructions)
-    if (modLines.length) {
-      parts.push(
-        '## YOUR GUIDANCE (applies only to you)\n' + modLines.map((line) => `- ${line}`).join('\n'),
-      )
-    }
-  }
-
-  if (topLevelMods.length) {
-    const modLines = topLevelMods.flatMap((m) => m.instructions)
-    if (modLines.length) {
-      parts.push(
-        '## CONVERSATION GUIDANCE (applies to everyone)\n' + modLines.map((l) => `- ${l}`).join('\n'),
-      )
-    }
-  }
-
-  if (sharedContext.length) {
-    const lines = sharedContext
-      .filter((c) => c.text.trim())
-      .map((c) => `- ${c.label}: ${c.text.trim()}`)
-    if (lines.length) {
-      parts.push('## SHARED CONTEXT (everyone can see this)\n' + lines.join('\n'))
-    }
-  }
-
-  const alreadyExplored = renderAlreadyExploredSection(input.alreadyExplored ?? [])
-  if (alreadyExplored) parts.push(alreadyExplored)
-
-  const said = transcriptForPrompt(transcript)
-  parts.push(
-    '## CONVERSATION SO FAR\n' +
-      (said || '(Nothing said yet \u2014 you are opening the conversation.)'),
-  )
-
-  parts.push(`Now write your next message as "${speakerName}".`)
-
-  return parts.join('\n\n')
+  return [
+    `You are "${speakerName}", one participant in a multi-turn conversation. ` +
+      'Write only your own next message, in your own voice. Do not narrate the conversation, ' +
+      'speak for anyone else, or write a summary or final verdict for the whole exchange.',
+    '## CONVERSATION STYLE\n' + STYLE_GUIDANCE[settings.style],
+    '## YOUR TURN\n' + turnLines.map((line) => `- ${line}`).join('\n'),
+    participant.role.trim() ? '## YOUR ROLE\n' + participant.role.trim() : '',
+    sharedCards(sharedContext, input.alreadyExplored ?? []),
+    renderCardsBlock(participant.privateContext.sections, '## YOUR PRIVATE CARDS (only you can see these)'),
+    '## CONVERSATION SO FAR\n' + (transcriptForPrompt(transcript) || '(Nothing said yet. You are opening the conversation.)'),
+    renderModsBlock([...topLevelModContexts, ...participant.privateContext.sections.mods]),
+    renderTask([
+      settings.topic.trim() || '(No topic written. Discuss the points raised.)',
+      `Now write your next message as "${speakerName}".`,
+    ].join('\n\n')),
+  ].filter(Boolean).join('\n\n')
 }
