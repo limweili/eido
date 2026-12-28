@@ -3,7 +3,7 @@ import type { Card, CardAsset, Connection, Output, SavedBoard } from '../graph/t
 import { UNREADABLE_KEY, unavailableAssetUrl } from '../graph/unreadable'
 import { localProviderCompletions } from './aiProvider'
 import { roomParticipants } from './askMode'
-import { privateBriefText } from './askV3Prompt'
+import { composeMessage, privateBriefText } from './askV3Prompt'
 import { resolveConversation } from './conversationCompiler'
 import { roomDeliveryContext } from './roomDeliveryContext'
 import { gatherConnectedThought } from './compiler'
@@ -169,16 +169,16 @@ describe('what AI is told when Eido could not read something', () => {
       } as never)
       const value = withKept([into('ask')])
       const first = deliver(value)
-      expect(first.current.instruction).toContain(ONE)
+      expect(composeMessage(first.current)).toContain(ONE)
       const history = [{
         id: 'reply', role: 'assistant', participantId: 'default', text: 'Reply', createdAt: '',
         delivery: { historyHash: 'h', checkpoint: 'c', receipt: first.receipt },
       }] as never[]
-      expect(deliver(value, history).delta.instruction).toBe('')
+      expect(composeMessage(deliver(value, history).delta)).toBe('')
       const revised = { ...value, cards: value.cards.map((item) => (
         item.id === 'plan' ? { ...item, blocks: [{ id: 'plan-b', text: 'revised' }] } : item)) }
-      expect(deliver(revised, history).delta.instruction).toContain('revised')
-      expect(deliver(revised, history).delta.instruction).toContain(ONE)
+      expect(composeMessage(deliver(revised, history).delta)).toContain('revised')
+      expect(composeMessage(deliver(revised, history).delta)).toContain(ONE)
     })
 
     it('says so to everyone in a Conversation', () => {

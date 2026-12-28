@@ -7,10 +7,12 @@ import {
   type DebateParticipant, type RoomMessage,
 } from './askMode'
 import { askInlineOutputText } from './askOutput'
-import { compileChatContext, compileDebateSharedContext, debateSpeakerPrompt, DEBATE_TURN_DIRECTIVE } from './askV3Prompt'
-import { gatherConnectedThought, renderInstructionContext } from './compiler'
+import { chatPrompt, compileChatContext, compileDebateSharedContext, composeMessage, debateSpeakerPrompt, DEBATE_TURN_DIRECTIVE } from './askV3Prompt'
+import { gatherConnectedThought } from './compiler'
 import { groupDigestCacheKey } from './groupDigestFreshness'
-import { roomDeliveryContext, type RoomContextReceipt } from './roomDeliveryContext'
+import { roomDeliveryContext, type RoomContextPrompt, type RoomContextReceipt } from './roomDeliveryContext'
+
+const text = (prompt: RoomContextPrompt) => composeMessage(prompt)
 
 const createdAt = '2026-01-01T00:00:00.000Z'
 const budget = { budgetTokens: 1_000_000, mode: 'when-needed' as const }
@@ -70,8 +72,8 @@ describe('Context delivered to a native AI', () => {
     ])
     const compiled = compileChatContext(board, 'ask', budget)
     const first = turn(board)
-    expect(first.current.instruction).toBe(renderInstructionContext(compiled.sections))
-    expect(first.current.instruction).toContain('Already tested')
+    expect(text(first.current)).toBe(chatPrompt(compiled, [], '').instruction)
+    expect(text(first.current)).toContain('Already tested')
     expect(first.current.assets.map(a => a.name)).toEqual(['one.png'])
     expect(first.delta).toEqual(first.current)
     expect(first.receipt.version).toBe(2)
@@ -80,8 +82,23 @@ describe('Context delivered to a native AI', () => {
     const next = turn(board, [answer(first.receipt)])
     expect(next.reset).toBe(false)
     expect(next.changedIds).toEqual([])
-    expect(next.delta).toEqual({ instruction: '', assets: [] })
+    expect(next.delta).toEqual({ lead: '', cards: '', mods: first.current.mods, assets: [] })
+    expect(next.delta.mods).toContain('## MODS')
     expect(next.current).toEqual(first.current)
+  })
+
+  it('repeats current Mods every turn and says so once none are set', () => {
+    const tone = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch') })
+    const board = scene([card('strong', 'Alpha'), tone])
+    const first = turn(board)
+    const history = [answer(first.receipt)]
+    expect(text(turn(board, history).delta)).toBe(first.current.mods)
+    expect(first.current.mods).toContain('- CITE SOURCES.')
+
+    const muted = { ...tone.modV2!, state: { items: (tone.modV2!.state as { items: { on: boolean }[] }).items.map(item => ({ ...item, on: false })) } }
+    const off = scene([card('strong', 'Alpha'), { ...tone, modV2: muted as never }])
+    expect(text(turn(off, history).delta)).toBe('## MODS\nNone are set now. Earlier Mods no longer apply.')
+    expect(turn(off).current.mods).toBe('')
   })
 
   it('delivers new and edited material once, drops removals, and includes reconnected material', () => {
@@ -90,27 +107,27 @@ describe('Context delivered to a native AI', () => {
     const first = turn(scene([a]))
     const history = [answer(first.receipt)]
     const added = turn(scene([a, b]), history)
-    expect(added.delta.instruction).toContain('Otter')
-    expect(added.delta.instruction).not.toContain('Teal')
+    expect(text(added.delta)).toContain('Otter')
+    expect(text(added.delta)).not.toContain('Teal')
     expect(added.delta.assets.map(a => a.name)).toEqual(['b.png'])
     history.push(answer(added.receipt))
     const revised = card('b', 'Coral')
     const edited = turn(scene([a, revised]), history)
     expect(edited.changedIds).toEqual(['b'])
-    expect(edited.current.instruction).not.toContain('Otter')
-    expect(edited.delta.instruction).toContain('Coral')
+    expect(text(edited.current)).not.toContain('Otter')
+    expect(text(edited.delta)).toContain('Coral')
     expect(edited.delta.assets).toEqual([])
     history.push(answer(edited.receipt))
-    expect(turn(scene([a, revised]), history).delta.instruction).toBe('')
+    expect(text(turn(scene([a, revised]), history).delta)).toBe('')
     const removed = turn(scene([revised]), history)
     expect(removed.reset).toBe(true)
-    expect(removed.current.instruction).not.toContain('Teal')
+    expect(text(removed.current)).not.toContain('Teal')
     expect(removed.current.assets).toEqual([])
     history.push(answer(removed.receipt))
     const connected = turn(scene([a, revised]), history)
     expect(connected.reset).toBe(false)
     expect(connected.changedIds).toEqual(['a'])
-    expect(connected.delta.instruction).not.toContain('Coral')
+    expect(text(connected.delta)).not.toContain('Coral')
   })
 
   it('never advances the inventory for an unsuccessful turn', () => {
@@ -119,7 +136,7 @@ describe('Context delivered to a native AI', () => {
     const pending = answer(turn(board, [first]).receipt)
     for (const status of [{ streaming: true }, { error: 'failed' }, { provisional: true }, { text: '' }]) {
       const result = turn(board, [first, { ...pending, ...status }])
-      expect(result.delta.instruction).toContain('Pending copy')
+      expect(text(result.delta)).toContain('Pending copy')
     }
   })
 
@@ -137,8 +154,8 @@ describe('Context delivered to a native AI', () => {
     const compiled = compact(new Map([['long', 'Short summary']]))
     const update = roomDeliveryContext({ ...input, compiled })
     expect(update.receipt).toEqual(pending.receipt)
-    expect(update.delta.instruction).toContain('Short summary')
-    expect(update.current.instruction).not.toContain('Source')
+    expect(text(update.delta)).toContain('Short summary')
+    expect(text(update.current)).not.toContain('Source')
   })
 
   it('compares the permitted members of a Group, and resets when a member leaves', () => {
@@ -152,14 +169,14 @@ describe('Context delivered to a native AI', () => {
       versions: [{ id: 'digest', number: 1, text: 'Summary', digestKey, fromRunId: 'run', createdAt }],
     })
     const settled = turn(board)
-    expect(settled.delta.instruction).toContain('Summary')
+    expect(text(settled.delta)).toContain('Summary')
     expect(settled.receipt).toEqual(pending.receipt)
     const history = [answer(settled.receipt)]
     const changed = board.cards.map(c => c.id === 'member' ? card('member', 'Changed', { groupId: group.id }) : c)
     expect(turn({ ...board, cards: changed }, history).changedIds).toEqual(['collection'])
     const removed = turn({ ...board, cards: board.cards.filter(c => c.id !== 'member') }, history)
     expect(removed.reset).toBe(true)
-    expect(removed.delta.instruction).not.toContain('Summary')
+    expect(text(removed.delta)).not.toContain('Summary')
   })
 })
 
@@ -176,16 +193,16 @@ describe('Native room privacy', () => {
     const first = turn(board, [], seats)
     const shared = compileDebateSharedContext(board, 'ask', seats, budget)
     const full = debateSpeakerPrompt({ board, participants: seats, participant: left, shared, messages: [], pending: '' })
-    expect(first.current.instruction + '\n\n' + DEBATE_TURN_DIRECTIVE).toBe(full.instruction)
+    expect(composeMessage({ ...first.current, task: DEBATE_TURN_DIRECTIVE })).toBe(full.instruction)
     const other = turn(board, [answer(first.receipt, left)], seats, right)
-    expect(other.current.instruction).toContain('Right only')
-    expect(other.current.instruction).not.toContain('Left')
+    expect(text(other.current)).toContain('Right only')
+    expect(text(other.current)).not.toContain('Left')
     const history = [answer(first.receipt, left), answer(other.receipt, right)]
     const changed = { ...board, cards: board.cards.map(c => c.id === 'upstream' ? card('upstream', 'Revised') : c) }
     const later = turn(changed, history, seats)
     expect(later.changedIds).toEqual(['left'])
-    expect(later.delta.instruction).toContain('Revised')
-    expect(later.delta.instruction).not.toContain('Shared facts')
+    expect(text(later.delta)).toContain('Revised')
+    expect(text(later.delta)).not.toContain('Shared facts')
     expect(turn(changed, history, seats, right).changedIds).toEqual([])
   })
 
@@ -201,11 +218,11 @@ describe('Native room privacy', () => {
       feed('off-mod', 'left', { role: 'modifies', polarity: 'pushesAgainst' }),
     ])
     const heard = (speaker: DebateParticipant) => {
-      const { instruction } = turn(tuned, [], seats, speaker).current
+      const instruction = text(turn(tuned, [], seats, speaker).current)
       return ['light-mod', 'inside-mod', 'both-mod', 'split-mod', 'off-mod'].map(name => instruction.split(name).length - 1)
     }
-    const once = (text: string) => text.split('light-mod').length - 1
-    const unit = once(turn(tuned, [], seats, right).current.instruction)
+    const once = (sent: string) => sent.split('light-mod').length - 1
+    const unit = once(text(turn(tuned, [], seats, right).current))
     expect(unit).toBeGreaterThan(0)
     expect(heard(left)).toEqual([unit, unit, unit, unit, 0])
     expect(heard(right)).toEqual([unit, unit, unit, 0, 0])
@@ -218,14 +235,14 @@ describe('Native room privacy', () => {
       feed('upstream-mod', 'upstream', { role: 'modifies' }), feed('common-mod', 'common', { role: 'modifies' }),
     ])
     const heard = (speaker: DebateParticipant) => {
-      const { instruction } = turn(tuned, [], seats, speaker).current
+      const instruction = text(turn(tuned, [], seats, speaker).current)
       return ['left-mod', 'upstream-mod', 'common-mod'].filter(name => instruction.includes(name))
     }
     expect(heard(left)).toEqual(['left-mod', 'upstream-mod', 'common-mod'])
     expect(heard(right)).toEqual(['common-mod'])
     const history = [answer(turn(tuned, [], seats).receipt, left), answer(turn(tuned, [], seats, right).receipt, right)]
     const changed = { ...tuned, cards: tuned.cards.map(c => c.id === 'left-mod' ? { ...tone('left-mod-new'), id: 'left-mod' } : c) }
-    expect(turn(changed, history, seats).delta.instruction).toContain('left-mod-new')
+    expect(text(turn(changed, history, seats).delta)).toContain('left-mod-new')
     expect(turn(changed, history, seats, right).changedIds).toEqual([])
   })
 
@@ -235,8 +252,8 @@ describe('Native room privacy', () => {
       ? feed('common', 'left') : c) }
     const next = turn(privateNow, [answer(first.receipt, right)], seats, right)
     expect(next.reset).toBe(true)
-    expect(next.current.instruction).not.toContain('Shared facts')
-    expect(next.current.instruction).not.toContain('Left detail')
+    expect(text(next.current)).not.toContain('Shared facts')
+    expect(text(next.current)).not.toContain('Left detail')
     expect(next.delta).toEqual(next.current)
   })
 
@@ -268,7 +285,7 @@ describe('Native room privacy', () => {
     for (const broken of [{ ...receipt, version: 1, parts: [{ text: 'Retired' }] }, { ...receipt, parts: [null] }]) {
       const current = turn(board, [answer(broken as unknown as RoomContextReceipt, left)], seats)
       expect(current.reset).toBe(true)
-      expect(current.current.instruction).not.toMatch(/Right only|Retired/)
+      expect(text(current.current)).not.toMatch(/Right only|Retired/)
     }
   })
 })

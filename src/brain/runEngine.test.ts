@@ -184,12 +184,7 @@ describe('runEngine Ask AI', () => {
 
     expect(outcome).toMatchObject({ ok: true, status: 'done' })
     expect(sent).toContain(
-      '## MODS\n' +
-      'Mods are hand-set controls the user tuned for this request. Each one\n' +
-      'states how to read its values, then speaks them. Follow them exactly.\n\n' +
-      '### AUDIENCE\n' +
-      'How to read it: One option is picked at a time. Follow its prompt and ignore the rest.\n' +
-      '- Audience: founder.',
+      '## MODS\n\n### AUDIENCE\nHow to read it: The option the user chose.\n- AUDIENCE: FOUNDER.\n\n## TASK\nWrite',
     )
     const run = useGraph.getState().runs.find((candidate) => candidate.kind === 'ask')!
     expect(run.appliedMods).toEqual([{
@@ -197,8 +192,8 @@ describe('runEngine Ask AI', () => {
       modCardId: 'audience',
       controlValues: snapshotModValues(mod),
       appliedInstructions: [
-        'One option is picked at a time. Follow its prompt and ignore the rest.',
-        'Audience: founder.',
+        'The option the user chose.',
+        'AUDIENCE: FOUNDER.',
       ],
     }])
     expect(run.modIds).toEqual(['audience'])

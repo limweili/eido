@@ -59,6 +59,26 @@ describe('explicit follow-up context snapshots', () => {
     expect(state(live, 'unrelated')?.suggested).toBe(false)
   })
 
+  it('recognizes what answers from earlier Eido versions already received', () => {
+    const mod = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch') })
+    const before = frozenBoard(
+      [card('source', 'Original fact'), card('mood', 'Slow mornings'), card('dead', '20% off'), mod],
+      [connection('source'), connection('mood', 'ask', { strength: 'weak' }),
+        connection('dead', 'ask', { polarity: 'pushesAgainst', reason: 'Felt cheap' }), connection('tone', 'ask', { role: 'modifies' })],
+    )
+    const legacy = { ...before, runs: [{ ...before.runs[0]!, compiledInstruction: [
+      '## TASK\nExplain the evidence', '## MODS\nOld wording', '## BUILD ON\nOld framing\n- source: Original fact',
+      '## INFLUENCES\nOld framing\n- mood: Slow mornings',
+      '## ALREADY EXPLORED \u2014 do not retread\nOld framing\n- dead: 20% off\n  Reason this path died: Felt cheap',
+    ].join('\n\n') }] }
+    for (const board of [before, legacy]) {
+      for (const id of ['source', 'mood', 'dead', 'tone']) expect(state(board, id)?.state, id).toBe('already-included')
+    }
+    const misplaced = { ...legacy, runs: [{ ...legacy.runs[0]!,
+      compiledInstruction: legacy.runs[0]!.compiledInstruction.replace('- source: Original fact', '- source: Something else') }] }
+    expect(state(misplaced, 'source')?.state).toBe('changed')
+  })
+
   it('does not traverse new cards into their own upstream context', () => {
     const before = frozenBoard([], [])
     const live = { ...before, cards: [...before.cards, card('new', 'New'), card('upstream', 'Private')],

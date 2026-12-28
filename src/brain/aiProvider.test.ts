@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useGraph } from '../graph/store'
 import { localProviderCompletions } from './aiProvider'
 import { compactionModelForSettings } from './contextCompaction'
+import { EIDO_SYSTEM_PROMPT } from '../shared/openRouterProtocol'
 
 describe('AI provider routing', () => {
   it('honours a device pause at admission and again before launching a later turn', async () => {
@@ -133,7 +134,7 @@ describe('AI provider routing', () => {
     })
     vi.stubGlobal('window', { eidoAiHarness: { run }, eidoWorkspaces: { skills } })
     const completion = localProviderCompletions({}).codex!
-    const send = () => completion('Debate so far:\nYou: /draft poster\n\nYour turn.', {
+    const send = () => completion('## CONVERSATION\nYou: Earlier\n\n## MODS\n\n### TONE\n- WARMTH.\n\n## TASK\n/draft poster', {
       provider: 'codex', model: 'default', reasoningEffort: 'medium', systemPrompt: '', onChunk: vi.fn(),
       cli: { workKey: 'one', task: '/draft poster', assertWorkspace },
     })
@@ -143,6 +144,22 @@ describe('AI provider routing', () => {
     await expect(send()).resolves.toBe('ok')
     expect(run.mock.calls[0][0]).toMatchObject({ skill: { name: 'draft', args: 'poster' } })
     expect(run.mock.calls[0][0].prompt).not.toContain('/draft poster')
+    expect(run.mock.calls[0][0].prompt).toContain('- WARMTH.\n\n## TASK\n')
+  })
+
+  it('gives a CLI the Eido prompt, room rules and guidance in that order, before the message', async () => {
+    const run = vi.fn(async (_request: { prompt: string }) => ({ ok: true as const, text: 'ok' }))
+    vi.stubGlobal('window', { eidoAiHarness: { run } })
+    await localProviderCompletions({}).codex!('## TASK\nShip', {
+      provider: 'codex', model: 'default', reasoningEffort: 'medium', onChunk: vi.fn(),
+      systemPrompt: 'Be warm.', roomRules: 'You are @Codex.', variationNote: 'Try another angle.',
+    })
+    const { prompt } = run.mock.calls[0]![0]
+    const at = [EIDO_SYSTEM_PROMPT, 'You are @Codex.', "The user's standing guidance:\nBe warm.", 'Try another angle.', '## TASK\nShip']
+      .map((part) => prompt.indexOf(part))
+    expect(at[0]).toBe(0)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+    expect(at).not.toContain(-1)
   })
 
   it('uses a configured local harness without requiring an API key', async () => {

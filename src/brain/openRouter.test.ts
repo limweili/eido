@@ -1,3 +1,4 @@
+import { EIDO_SYSTEM_PROMPT } from '../shared/openRouterProtocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { unavailableAssetUrl } from '../graph/unreadable'
 import {
@@ -88,7 +89,7 @@ describe('OpenRouter completion boundary', () => {
     expect(body).not.toContain('eido-unavailable')
   })
 
-  it('injects the Idea system prompt before the default framing and the compiled instruction', async () => {
+  it('sends the Eido prompt first, then the user guidance, then the message', async () => {
     const requests: RequestInit[] = []
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, request?: RequestInit) => {
       requests.push(request ?? {})
@@ -114,15 +115,12 @@ describe('OpenRouter completion boundary', () => {
     expect(body.messages).toEqual([
       {
         role: 'system',
-        content: 'Keep answers concise. This Idea is a neighborhood bakery.',
-      },
-      {
-        role: 'system',
-        content: expect.stringContaining('Extend their thinking'),
+        content: EIDO_SYSTEM_PROMPT
+          + "\n\nThe user's standing guidance:\nKeep answers concise. This Idea is a neighborhood bakery."
+          + '\n\nOffer a substantially different direction.',
       },
       { role: 'user', content: 'Compiled card instruction' },
     ])
-    expect(body.messages[1].content).toContain('Offer a substantially different direction.')
   })
 
   it('fails closed before network egress when review receives any other model', async () => {

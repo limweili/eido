@@ -786,13 +786,13 @@ describe('owned context surfaces', () => {
     expect(modRow.querySelector('.context-item__signal .context-item__mod-dot')).toBeInTheDocument()
     const modTrigger = disclosure(modRow)
     expect(modTrigger).toHaveAttribute('aria-expanded', 'false')
-    expect(within(modTrigger).getByText('Cite sources · End with a summary')).toBeVisible()
+    expect(within(modTrigger).getByText('CITE SOURCES · END WITH A SUMMARY')).toBeVisible()
     expect(mods.querySelector('.context-surface__mod-projection')).toBeNull()
     fireEvent.click(modTrigger)
     const modProjection = mods.querySelector<HTMLElement>('.context-surface__mod-projection')!
     expect(within(modProjection).getByRole('heading', { level: 3 })).toHaveTextContent('SWITCHES')
-    expect(within(modProjection).getAllByRole('listitem')).toHaveLength(3)
-    expect(within(modProjection).getByText('Cite sources.')).toBeVisible()
+    expect(within(modProjection).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(modProjection).getByText('CITE SOURCES.')).toBeVisible()
 
     for (const cardId of ['direct-one', 'direct-two', 'light-note', 'avoid-note', 'tone-mod']) {
       expect(rowByCard(cardId).querySelectorAll(':scope > .context-item__head .context-item__go-to')).toHaveLength(1)

@@ -73,7 +73,7 @@ export type StreamOptions = {
   conversation?: Omit<AiHarnessConversation, 'context'>
   cli?: {
     workKey: string
-    groupChat?: { systemPrompt?: string }
+    promptEdition?: string
     inputText?: (message: import('./roomInput').LiveMessage) => string | undefined
     onInput?: (message: import('./roomInput').LiveMessage) => void
     ideaId?: string
@@ -96,6 +96,7 @@ export type StreamOptions = {
     | 'speaker-name'
   reasoningEffort: ReasoningEffort
   systemPrompt: string
+  roomRules?: string
   variationNote?: string
   assets?: CompletionAsset[]
   temperature?: number

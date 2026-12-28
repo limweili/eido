@@ -110,7 +110,7 @@ describe('group-aware compiler', () => {
     })
     expect(compiled.sections.buildOn[0].text).toContain('Sound calm and precise.')
     expect(compiled.sections.buildOn[0].text).toContain('Avoid breathless hype.')
-    expect(compiled.text).toContain('- Brand voice:')
+    expect(compiled.text).toContain('<card title="Brand voice" strength="strong">')
     expect(compiled.usedCardIds).toEqual(expect.arrayContaining(['group-1', 'note-a', 'note-b']))
   })
 
@@ -187,7 +187,7 @@ describe('group-aware compiler', () => {
       { ...emptied, cards: emptied.cards.filter((card) => card.groupId !== 'group-1') },
       'ask-1',
     )
-    expect(compiled.text).toContain('- Brand voice: KEYLESS-DIGEST: kept as written.')
+    expect(compiled.text).toContain('<card title="Brand voice" strength="strong">\nKEYLESS-DIGEST: kept as written.\n</card>')
   })
 
   it('puts a negative Compress group in already explored anti-context', () => {
@@ -206,7 +206,7 @@ describe('group-aware compiler', () => {
 
     expect(compiled.sections.alreadyExplored).toHaveLength(1)
     expect(compiled.sections.alreadyExplored[0].text).toBe('Never sound like a generic SaaS page.')
-    expect(compiled.text).toContain('## ALREADY EXPLORED \u2014 do not retread')
+    expect(compiled.text).toContain('<card title="Brand voice" strength="avoid">\nNever sound like a generic SaaS page.\n</card>')
   })
 
   it('honours context ordering for a group connection', () => {
@@ -557,12 +557,13 @@ function resultBoard(thread?: FollowUpMessage[]): SavedBoard {
 }
 
 const PINNED_THREADLESS_INSTRUCTION =
-  '## TASK\n' +
-  'Summarize the discussion.\n' +
+  '## CARDS\n' +
+  '<card title="Ship the beta on Friday." strength="strong">\n' +
+  'Ship the beta on Friday.\nHold the mobile build.\n' +
+  '</card>\n' +
   '\n' +
-  '## BUILD ON\n' +
-  "Use this as primary material. Preserve the user's framing and build directly from it.\n" +
-  '- Ship the beta on Friday.\nHold the mobile build.'
+  '## TASK\n' +
+  'Summarize the discussion.'
 
 describe('result card follow-up context', () => {
   it('compiles a thread-less result byte-identically to the pinned baseline (characterization)', () => {

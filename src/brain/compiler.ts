@@ -13,7 +13,7 @@ import type {
   SavedBoard,
 } from '../graph/types'
 import { isV2ModCard } from '../mods/card'
-import { readModContext, type ModContext } from '../mods/prompt'
+import { readModContext, sentSentences, type ModContext } from '../mods/prompt'
 import { snapshotModValues } from '../mods/snapshot'
 import { estimateTokens } from '../shared/tokenEstimate'
 import { chatHistoryLabel } from '../shared/words'
@@ -23,6 +23,7 @@ import { askInlineOutputText, askOutputMessageCount, resolvedLegacyResultOutput 
 import { followUpDiscussionSection } from './followUpThread'
 import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from './leftOut'
 import { chosenDigestVersion, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
+import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 
 export type CompiledInstruction = {
@@ -130,13 +131,6 @@ type ModApplication = {
   appliedMod: AppliedMod
   context: ModContext
 }
-
-export const BUILD_ON_FRAMING = "Use this as primary material. Preserve the user's framing and build directly from it."
-export const INFLUENCES_FRAMING =
-  'Use these as ambient color and secondary signals. Let them subtly shape tone, associations, and options, but do not treat them as requirements or make them the focal point.'
-export const ALREADY_EXPLORED_HEADING = '## ALREADY EXPLORED \u2014 do not retread'
-export const ALREADY_EXPLORED_FRAMING =
-  'These are explored dead ends. Do not reuse their approach or merely avoid their exact words; steer toward structurally different directions.'
 
 function chosenVersion(board: SavedBoard, resultCardId: string): OutputVersion | undefined {
   const output = board.outputs.find((o) => o.resultCardId === resultCardId)
@@ -284,6 +278,11 @@ export function hasContextEntry(entry: ContextEntry): boolean {
   return Boolean(entry.text || entry.assets.length)
 }
 
+function appliedInstructions(context: ModContext): string[] {
+  const sent = sentSentences(context).map(({ text }) => text)
+  return sent.length ? [context.treatment, ...sent] : []
+}
+
 export function gatherConnectedThought(
   board: SavedBoard,
   askAiCardId: string,
@@ -360,10 +359,7 @@ function assembleConnectedThought(
         modVersion: 2,
         modCardId: input.card.id,
         controlValues: snapshotModValues(input.card.modV2),
-        appliedInstructions: [
-          context.treatment,
-          ...context.sentences.map(({ text }) => text),
-        ],
+        appliedInstructions: appliedInstructions(context),
       },
     }]
   })
@@ -407,7 +403,9 @@ function assembleConnectedThought(
   const leftOut = leftOutConnectionsLine(board, [askAiCardId, ...selection.usedCardIds])
 
   const sections: CompiledInstruction['sections'] = {
-    mods: modApplications.map(({ context }) => context),
+    mods: modApplications
+      .filter(({ input }, index) => modIds.indexOf(input.card.id) === index)
+      .map(({ context }) => context),
     buildOn,
     influences,
     alreadyExplored,
@@ -432,12 +430,12 @@ function assembleConnectedThought(
       cardId: entry.cardId,
       strength: entry.strength ?? 'weak',
       orderIndex: entry.orderIndex ?? 0,
-      fullTokens: estimateTokens(contextEntryBullet(entry)),
+      fullTokens: estimateTokens(renderCard(entry, 'strong')),
       compactTokens: estimateTokens(
-        contextEntryBullet({
+        renderCard({
           ...entry,
           text: budgetOpts.summaries.get(entry.cardId) ?? 'x'.repeat(COMPACTION_TARGET_CHARS),
-        }),
+        }, 'strong'),
       ),
     }))
     const fixedTokens = estimateTokens(
@@ -547,73 +545,16 @@ function connectionPreviewLabel(board: SavedBoard, source: Card, connectionId: s
   return viaLabel && viaLabel !== sourceLabel ? `From ${sourceLabel} via ${viaLabel}` : `From ${sourceLabel}`
 }
 
-export function contextEntryBullet(entry: ContextEntry, opts: { includeReason?: boolean } = {}): string {
-  const firstLine = entry.text.split('\n')[0]?.trim() ?? ''
-  const labelDiffers = entry.label.trim() && entry.label.trim() !== firstLine
-  const body = entry.text.trim()
-  const assetSuffix = entry.assets.length
-    ? ` ${entry.assets.map((asset) => `[${asset.kind}: ${asset.name}]`).join(' ')}`
-    : ''
-  const line = !body
-    ? `- ${entry.label || 'Attached context'}:${assetSuffix}`
-    : labelDiffers
-    ? `- ${entry.label}: ${body}${assetSuffix}`
-    : `- ${body}${assetSuffix}`
-  if (!opts.includeReason || !entry.reason) return line
-  return `${line}\n  Reason this path died: ${entry.reason}`
-}
+export const MISSING_TASK = '(No task written yet.)'
 
-export function renderAlreadyExploredSection(
-  entries: ContextEntry[],
-  opts: { heading?: string } = {},
-): string | undefined {
-  if (!entries.length) return undefined
-  return (
-    `${opts.heading ?? ALREADY_EXPLORED_HEADING}\n` +
-    `${ALREADY_EXPLORED_FRAMING}\n` +
-    entries.map((entry) => contextEntryBullet(entry, { includeReason: true })).join('\n')
-  )
+export function renderTask(task: string): string {
+  return `## TASK\n${task}`
 }
 
 function assembleInstruction(sections: CompiledInstruction['sections']): string {
-  const parts: string[] = []
-
-  parts.push('## TASK\n' + (sections.task || '(No task written yet \u2014 say what AI should do.)'))
-
-  const context = renderInstructionContext(sections)
-  if (context) parts.push(context)
-
-  return parts.join('\n\n')
-}
-
-export function renderInstructionContext(sections: Omit<CompiledInstruction['sections'], 'task'>): string {
-  const parts: string[] = []
-
-  const modsBlock = renderModsBlock(sections.mods)
-  if (modsBlock) parts.push(modsBlock)
-
-  if (sections.buildOn.length) {
-    parts.push(
-      '## BUILD ON\n' +
-        BUILD_ON_FRAMING +
-        '\n' +
-        sections.buildOn.map((entry) => contextEntryBullet(entry)).join('\n'),
-    )
-  }
-
-  if (sections.influences.length) {
-    parts.push(
-      '## INFLUENCES\n' +
-        INFLUENCES_FRAMING +
-        '\n' +
-        sections.influences.map((entry) => contextEntryBullet(entry)).join('\n'),
-    )
-  }
-
-  const alreadyExplored = renderAlreadyExploredSection(sections.alreadyExplored)
-  if (alreadyExplored) parts.push(alreadyExplored)
-
-  if (sections.leftOut) parts.push(sections.leftOut)
-
-  return parts.join('\n\n')
+  return [
+    renderCardsBlock(sections),
+    renderModsBlock(sections.mods),
+    renderTask(sections.task || MISSING_TASK),
+  ].filter(Boolean).join('\n\n')
 }

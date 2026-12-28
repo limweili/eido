@@ -34,12 +34,8 @@ function board(cards: Card[], connections: Connection[]): SavedBoard {
   return { version: 1, cards, connections, outputs: [], runs: [], updatedAt: '' }
 }
 
-const PREAMBLE =
-  'Mods are hand-set controls the user tuned for this request. Each one\n' +
-  'states how to read its values, then speaks them. Follow them exactly.'
-
 describe('v2 Mods in Ask compilation', () => {
-  it('emits exact ordered entries per connection, including duplicate wires and visible silence', () => {
+  it('emits exact ordered entries per connection, sending a Mod with duplicate wires once and leaving out what is off', () => {
     const switches = createSeedMod('switch')
     const slider = createSeedMod('slider')
     const saved = board(
@@ -62,23 +58,21 @@ describe('v2 Mods in Ask compilation', () => {
     const compiled = gatherConnectedThought(saved, 'ask')
     const switchEntry =
       '### SWITCHES\n' +
-      'How to read it: Only statements switched on apply. Off means left out on purpose, do not infer it.\n' +
-      '- Cite sources.\n' +
-      '- End with a summary.\n' +
-      '- allow jargon is off, says nothing.'
+      'How to read it: These are on.\n' +
+      '- CITE SOURCES.\n' +
+      '- END WITH A SUMMARY.'
     const sliderEntry =
       '### SLIDER\n' +
-      'How to read it: Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.\n' +
-      '- Warmth: 62%.\n' +
-      '- Formality: 35%.'
+      'How to read it: How much of each to use, from none to the most that fits.\n' +
+      '- WARMTH: 62 out of 100.\n' +
+      '- FORMALITY: 35 out of 100.'
 
     expect(compiled.text).toBe(
-      `## TASK\nDraft the launch note.\n\n## MODS\n${PREAMBLE}\n\n` +
-      `${switchEntry}\n\n${sliderEntry}\n\n${sliderEntry}`,
+      `## MODS\n\n${switchEntry}\n\n${sliderEntry}\n\n## TASK\nDraft the launch note.`,
     )
     expect(compiled.modIds).toEqual(['switches', 'slider', 'slider'])
     expect(compiled.usedConnectionIds).toEqual(['switch-first', 'slider-first', 'slider-second'])
-    expect(compiled.sections.mods.map(({ title }) => title)).toEqual(['SWITCHES', 'SLIDER', 'SLIDER'])
+    expect(compiled.sections.mods.map(({ title }) => title)).toEqual(['SWITCHES', 'SLIDER'])
     expect(compiled.preview.mods.map(({ cardId, connectionId, modVersion }) => ({
       cardId,
       connectionId,
@@ -94,10 +88,9 @@ describe('v2 Mods in Ask compilation', () => {
         modCardId: 'switches',
         controlValues: snapshotModValues(switches),
         appliedInstructions: [
-          'Only statements switched on apply. Off means left out on purpose, do not infer it.',
-          'Cite sources.',
-          'End with a summary.',
-          'allow jargon is off, says nothing.',
+          'These are on.',
+          'CITE SOURCES.',
+          'END WITH A SUMMARY.',
         ],
       },
       {
@@ -105,9 +98,9 @@ describe('v2 Mods in Ask compilation', () => {
         modCardId: 'slider',
         controlValues: snapshotModValues(slider),
         appliedInstructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Warmth: 62%.',
-          'Formality: 35%.',
+          'How much of each to use, from none to the most that fits.',
+          'WARMTH: 62 out of 100.',
+          'FORMALITY: 35 out of 100.',
         ],
       },
       {
@@ -115,9 +108,9 @@ describe('v2 Mods in Ask compilation', () => {
         modCardId: 'slider',
         controlValues: snapshotModValues(slider),
         appliedInstructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Warmth: 62%.',
-          'Formality: 35%.',
+          'How much of each to use, from none to the most that fits.',
+          'WARMTH: 62 out of 100.',
+          'FORMALITY: 35 out of 100.',
         ],
       },
     ])
@@ -145,10 +138,10 @@ describe('v2 Mods in Ask compilation', () => {
     })
 
     expect(compiled.text).toBe(
-      `## TASK\nAnswer briefly.\n\n## MODS\n${PREAMBLE}\n\n` +
-      '### AUDIENCE\n' +
-      'How to read it: One option is picked at a time. Follow its prompt and ignore the rest.\n' +
-      '- Audience: founder.',
+      '## MODS\n\n### AUDIENCE\n' +
+      'How to read it: The option the user chose.\n' +
+      '- AUDIENCE: FOUNDER.\n\n' +
+      '## TASK\nAnswer briefly.',
     )
     expect(compiled.text).not.toContain(noteText.slice(0, 100))
     expect(compiled.budget?.droppedCardIds).toEqual(['note'])

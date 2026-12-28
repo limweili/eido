@@ -40,13 +40,7 @@ function board(cards: Card[], connections: Connection[], outputs: Output[] = [])
   }
 }
 
-const BUILD_ON_FRAMING = "Use this as primary material. Preserve the user's framing and build directly from it."
-const INFLUENCES_FRAMING =
-  'Use these as ambient color and secondary signals. Let them subtly shape tone, associations, and options, but do not treat them as requirements or make them the focal point.'
-const ALREADY_EXPLORED_FRAMING =
-  'These are explored dead ends. Do not reuse their approach or merely avoid their exact words; steer toward structurally different directions.'
-
-describe('compiler golden prompts (new section architecture)', () => {
+describe('compiler golden prompts (Cards, then Task)', () => {
   it('locks strong, light, avoid, groups, result versions, note bodies, and reasons', () => {
     const ask = card('ask', 'askAi', 'Draft the launch narrative for Eido.')
     const audience = card(
@@ -135,40 +129,46 @@ describe('compiler golden prompts (new section architecture)', () => {
 
     const compiled = gatherConnectedThought(saved, 'ask')
 
-    expect(compiled.text).toBe(
-      '## TASK\n' +
-        'Draft the launch narrative for Eido.\n' +
-        '\n' +
-        '## BUILD ON\n' +
-        BUILD_ON_FRAMING +
-        '\n' +
-        '- Audience: Independent product builders who dislike prompt fiddling.\n' +
-        '- Chosen route: spatial thinking partner.\n' +
-        'Make the board feel like arranging thought.\n' +
-        '- Voice stack: Calm voice\n' +
-        'Type: Note\n' +
-        'Title: Calm voice\n' +
-        'Text:\n' +
-        'Keep sentences short and composed.\n' +
-        '\n' +
-        'Concrete detail\n' +
-        'Type: Note\n' +
-        'Title: Concrete detail\n' +
-        'Text:\n' +
-        'Use tangible workflow details.\n' +
-        '- Prior research: Digest: local-first users want visible provenance.\n' +
-        '\n' +
-        '## INFLUENCES\n' +
-        INFLUENCES_FRAMING +
-        '\n' +
-        '- Reference mood: Quiet tools that feel precise rather than theatrical.\n' +
-        '\n' +
-        '## ALREADY EXPLORED \u2014 do not retread\n' +
-        ALREADY_EXPLORED_FRAMING +
-        '\n' +
-        '- Rejected angle: Position Eido as an AI project manager with dashboards.\n' +
-        '  Reason this path died: too operational and generic',
-    )
+    expect(compiled.text).toBe([
+      '## CARDS',
+      '<card title="Reference mood" strength="light">',
+      'Quiet tools that feel precise rather than theatrical.',
+      '</card>',
+      '',
+      '<card title="Audience" strength="strong">',
+      'Independent product builders who dislike prompt fiddling.',
+      '</card>',
+      '',
+      '<card title="Chosen route: spatial thinking partner." strength="strong">',
+      'Chosen route: spatial thinking partner.',
+      'Make the board feel like arranging thought.',
+      '</card>',
+      '',
+      '<card title="Voice stack" strength="strong">',
+      'Calm voice',
+      'Type: Note',
+      'Title: Calm voice',
+      'Text:',
+      'Keep sentences short and composed.',
+      '',
+      'Concrete detail',
+      'Type: Note',
+      'Title: Concrete detail',
+      'Text:',
+      'Use tangible workflow details.',
+      '</card>',
+      '',
+      '<card title="Prior research" strength="strong">',
+      'Digest: local-first users want visible provenance.',
+      '</card>',
+      '',
+      '<card title="Rejected angle" strength="avoid" reason="too operational and generic">',
+      'Position Eido as an AI project manager with dashboards.',
+      '</card>',
+      '',
+      '## TASK',
+      'Draft the launch narrative for Eido.',
+    ].join('\n'))
   })
 
   it('locks budget compaction against the new context sections', () => {
@@ -202,20 +202,19 @@ describe('compiler golden prompts (new section architecture)', () => {
       summaries: new Map([['light-budget', 'Compact light summary: keep this only as atmosphere.']]),
     })
 
-    expect(compiled.text).toBe(
-      '## TASK\n' +
-        'Synthesize the plan without dropping the request.\n' +
-        '\n' +
-        '## BUILD ON\n' +
-        BUILD_ON_FRAMING +
-        '\n' +
-        '- Primary material: Primary material stays full even when another card is compacted.\n' +
-        '\n' +
-        '## INFLUENCES\n' +
-        INFLUENCES_FRAMING +
-        '\n' +
-        '- Ambient detail: Compact light summary: keep this only as atmosphere.',
-    )
+    expect(compiled.text).toBe([
+      '## CARDS',
+      '<card title="Ambient detail" strength="light">',
+      'Compact light summary: keep this only as atmosphere.',
+      '</card>',
+      '',
+      '<card title="Primary material" strength="strong">',
+      'Primary material stays full even when another card is compacted.',
+      '</card>',
+      '',
+      '## TASK',
+      'Synthesize the plan without dropping the request.',
+    ].join('\n'))
     expect(compiled.budget?.compactedCardIds).toEqual(['light-budget'])
     expect(compiled.compactionInputs).toEqual({
       'light-budget': 'Light background detail that can safely become a compact cached summary.',

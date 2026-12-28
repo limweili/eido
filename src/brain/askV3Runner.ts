@@ -843,7 +843,6 @@ async function executeRoom(
       }, { signal })
       assertValid()
       if (!access.ok) throw new AiError(native ? 'harness-unavailable' : 'no-key')
-      if (delivery && addressed) delivery.cli.groupChat = { systemPrompt: turnState.settings.systemPrompt }
       if (delivery && !group && !options.implicitTask && userText && !files?.length) {
         delivery.cli.inputText = input => {
           if (everyone().length > 1) return undefined
@@ -865,11 +864,8 @@ async function executeRoom(
         ...(delivery ? { conversation: delivery.conversation, cli: { ...delivery.cli, ideaId: origin ?? undefined, assertWorkspace: assertBeforeLaunch } } : {}),
         ...(reach !== 'off' ? { agentic: true } : {}),
         ...(eidoTools ? { eidoTools } : {}),
-        systemPrompt: addressed
-          ? [turnState.settings.systemPrompt, roomGuidance(names, participant.id)].filter(Boolean).join('\n\n')
-          : turnState.settings.systemPrompt || (group
-          ? 'You are participating in a focused multi-perspective debate. Be direct, concrete, and concise.'
-          : 'Be concise, clear, and practical.'),
+        systemPrompt: turnState.settings.systemPrompt ?? '',
+        ...(addressed ? { roomRules: roomGuidance(names, participant.id) } : {}),
         onAnswerRestart: () => {
           if (signal.aborted) return
           answer.drop()

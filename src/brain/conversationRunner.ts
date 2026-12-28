@@ -744,7 +744,7 @@ async function runConversationVariation(
         speakerName,
         sharedContext: resolved.sharedContext,
         alreadyExplored: resolved.alreadyExplored,
-        topLevelMods: resolved.topLevelMods,
+        topLevelModContexts: resolved.topLevelModContexts,
         transcript: currentTranscript(versionId),
         turn,
       })

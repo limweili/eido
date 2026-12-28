@@ -222,25 +222,17 @@ describe('resolveConversation', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
     })
 
-    expect(text).toContain('## ALREADY EXPLORED \u2014 do not retread')
     expect(text).toContain(
-      'These are explored dead ends. Do not reuse their approach or merely avoid their exact words; steer toward structurally different directions.',
+      '<card title="Rejected direction" strength="avoid" '
+        + 'reason="too enterprise and administrative">\nMake the launch about dashboards and management reporting.\n</card>',
     )
-    expect(text).toContain('Make the launch about dashboards and management reporting.')
-    expect(text).toContain('Reason this path died: too enterprise and administrative')
-    expect(text).toContain('Rejected prior output: make it sound like generic enterprise software.')
-    expect(text).toContain('Reason this path died: sounds like generic software positioning')
-
-    const sharedStart = text.indexOf('## SHARED CONTEXT')
-    const sharedEnd = text.indexOf('## ALREADY EXPLORED')
-    const sharedSection = text.slice(sharedStart, sharedEnd)
-    expect(sharedSection).not.toContain('Make the launch about dashboards and management reporting.')
-    expect(sharedSection).not.toContain('Rejected prior output: make it sound like generic enterprise software.')
+    expect(text).toContain('strength="avoid" reason="sounds like generic software positioning">\nRejected prior output:')
+    expect(text.match(/Make the launch about dashboards and management reporting\.\n/g)).toHaveLength(1)
   })
 
   it('carries an upstream result follow-up thread into Shared Context via the context-text seam', () => {
@@ -289,7 +281,7 @@ describe('resolveConversation', () => {
     const resolved = resolveConversation(board(), 'conv')
     expect(resolved.topLevelMods).toHaveLength(1)
     expect(resolved.topLevelMods[0].label).toBe('Rigor')
-    expect(resolved.topLevelMods[0].instructions.join(' ')).toContain('Rigor')
+    expect(resolved.topLevelMods[0].instructions.join(' ')).toContain('RIGOR')
 
     const participant = resolved.participants.find((p) => p.cardId === 'pro')!
     const prompt = buildTurnPrompt({
@@ -298,19 +290,17 @@ describe('resolveConversation', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
     })
     expect(prompt).toContain(
-      '## CONVERSATION GUIDANCE (applies to everyone)\n' +
-        '- Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.\n' +
-        '- Rigor: 80%.\n\n' +
-        '## SHARED CONTEXT (everyone can see this)',
+      '\n\n## MODS\n\n### Rigor\nHow to read it: How much of each to use, from none to the most that fits.\n'
+        + '- RIGOR: 80 out of 100.\n\n## TASK\nShould we ship on Friday?\n\nNow write your next message as "Pro".',
     )
   })
 
-  it('flows treatment and visible-silence sentences through conversation guidance', () => {
+  it('flows the guide and only what is on through conversation guidance', () => {
     const saved = board()
     saved.cards = saved.cards.map((card) =>
       card.id === 'mod'
@@ -338,7 +328,6 @@ describe('resolveConversation', () => {
     expect(resolved.topLevelMods[0].instructions).toEqual([
       'Treat the switches as explicit instructions.',
       'Support every claim rigorously.',
-      'push back is off, says nothing.',
     ])
   })
 
@@ -383,28 +372,27 @@ describe('resolveConversation', () => {
         cardId: 'room-switch',
         label: 'SWITCHES',
         instructions: [
-          'Only statements switched on apply. Off means left out on purpose, do not infer it.',
-          'Cite sources.',
-          'End with a summary.',
-          'allow jargon is off, says nothing.',
+          'These are on.',
+          'CITE SOURCES.',
+          'END WITH A SUMMARY.',
         ],
       },
       {
         cardId: 'room-slider',
         label: 'SLIDER',
         instructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Warmth: 62%.',
-          'Formality: 35%.',
+          'How much of each to use, from none to the most that fits.',
+          'WARMTH: 62 out of 100.',
+          'FORMALITY: 35 out of 100.',
         ],
       },
       {
         cardId: 'room-slider',
         label: 'SLIDER',
         instructions: [
-          'Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.',
-          'Warmth: 62%.',
-          'Formality: 35%.',
+          'How much of each to use, from none to the most that fits.',
+          'WARMTH: 62 out of 100.',
+          'FORMALITY: 35 out of 100.',
         ],
       },
     ])
@@ -413,8 +401,8 @@ describe('resolveConversation', () => {
         cardId: 'participant-select',
         label: 'AUDIENCE',
         instructions: [
-          'One option is picked at a time. Follow its prompt and ignore the rest.',
-          'Audience: founder.',
+          'The option the user chose.',
+          'AUDIENCE: FOUNDER.',
         ],
       },
     ])
@@ -434,27 +422,13 @@ describe('resolveConversation', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
     })
-    expect(prompt).toContain(
-      '## YOUR GUIDANCE (applies only to you)\n' +
-        '- One option is picked at a time. Follow its prompt and ignore the rest.\n' +
-        '- Audience: founder.\n\n' +
-        '## CONVERSATION GUIDANCE (applies to everyone)\n' +
-        '- Only statements switched on apply. Off means left out on purpose, do not infer it.\n' +
-        '- Cite sources.\n' +
-        '- End with a summary.\n' +
-        '- allow jargon is off, says nothing.\n' +
-        '- Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.\n' +
-        '- Warmth: 62%.\n' +
-        '- Formality: 35%.\n' +
-        '- Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.\n' +
-        '- Warmth: 62%.\n' +
-        '- Formality: 35%.\n\n' +
-        '## SHARED CONTEXT (everyone can see this)',
-    )
+    const mods = prompt.slice(prompt.indexOf('## MODS'), prompt.indexOf('## TASK'))
+    expect(mods.match(/^### .+$/gm)).toEqual(['### SWITCHES', '### SLIDER', '### AUDIENCE'])
+    expect(mods).toContain('- AUDIENCE: FOUNDER.')
   })
 
   it('keeps participant context private to each participant', () => {
@@ -485,7 +459,7 @@ describe('resolveConversation', () => {
         speakerName,
         sharedContext: resolved.sharedContext,
         alreadyExplored: resolved.alreadyExplored,
-        topLevelMods: resolved.topLevelMods,
+        topLevelModContexts: resolved.topLevelModContexts,
         transcript: [],
         turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
       })
@@ -495,7 +469,7 @@ describe('resolveConversation', () => {
         cardId: 'pro-mod',
         label: 'Devil’s advocate',
         instructions: [
-          'Only statements switched on apply. Off means left out on purpose, do not infer it.',
+          'These are on.',
           'Challenge the assumptions behind confident claims.',
         ],
       },
@@ -505,22 +479,11 @@ describe('resolveConversation', () => {
     const proPrompt = turnPrompt(proP, 'Pro')
     const conPrompt = turnPrompt(conP, 'Con')
     expect(proPrompt).toContain(
-      '## YOUR GUIDANCE (applies only to you)\n' +
-        '- Only statements switched on apply. Off means left out on purpose, do not infer it.\n' +
-        '- Challenge the assumptions behind confident claims.',
+      '### Rigor\nHow to read it: How much of each to use, from none to the most that fits.\n- RIGOR: 80 out of 100.\n\n'
+        + '### Devil’s advocate\nHow to read it: These are on.\n- Challenge the assumptions behind confident claims.\n\n## TASK',
     )
+    expect(conPrompt).toContain('### Rigor')
     expect(conPrompt).not.toContain('Challenge the assumptions behind confident claims.')
-
-    const roomGuidance = proPrompt.slice(
-      proPrompt.indexOf('## CONVERSATION GUIDANCE'),
-      proPrompt.indexOf('## SHARED CONTEXT'),
-    )
-    expect(roomGuidance).toBe(
-      '## CONVERSATION GUIDANCE (applies to everyone)\n' +
-        '- Each value runs 0 to 100. 0 means not at all, 100 means as much as possible.\n' +
-        '- Rigor: 80%.\n\n',
-    )
-    expect(roomGuidance).not.toContain('Challenge the assumptions behind confident claims.')
   })
 
   it('makes an Avoid Mod connected to a participant contribute nothing', () => {
@@ -547,7 +510,7 @@ describe('resolveConversation', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
     })
@@ -577,7 +540,7 @@ describe('resolveConversation', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
     })
@@ -649,7 +612,7 @@ describe('buildTurnPrompt - Turn Aware assembly', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn, totalTurns, isFinalTurn: currentTurn === totalTurns },
     })
@@ -673,7 +636,8 @@ describe('buildTurnPrompt - Turn Aware assembly', () => {
     expect(text).toContain('debate')
     expect(text).toContain('Argue in favour of shipping.')
     expect(text).toContain('The release is for paying customers.')
-    expect(text).toContain('CONVERSATION GUIDANCE')
+    expect(text).toContain('### Rigor')
+    expect(text.indexOf('## MODS')).toBeLessThan(text.indexOf('## TASK'))
   })
 
   it('never mentions highlights - they are visual-only and stay out of AI context', () => {
@@ -690,7 +654,7 @@ describe('buildTurnPrompt - Turn Aware assembly', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [],
       turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
     })
@@ -706,6 +670,25 @@ describe('buildTurnPrompt - Turn Aware assembly', () => {
     expect(text).not.toContain('Tests are still flaky.')
   })
 
+  it('keeps Strong and Light Cards apart, Light first', () => {
+    const saved = board()
+    saved.connections = saved.connections.map((wire) => wire.id === 'c-shared-note' ? { ...wire, strength: 'weak' } : wire)
+    const mixed = resolveConversation(saved, 'conv')
+    const text = buildTurnPrompt({
+      settings: mixed.settings,
+      participant: mixed.participants[0]!,
+      speakerName: 'Pro',
+      sharedContext: mixed.sharedContext,
+      topLevelModContexts: [],
+      transcript: [],
+      turn: { currentTurn: 1, totalTurns: 5, isFinalTurn: false },
+    })
+    const light = text.search(/strength="light">\nThe release is for paying customers\./)
+    const strong = text.search(/strength="strong">\nEarlier analysis: churn is rising\./)
+    expect(light).toBeGreaterThan(0)
+    expect(strong).toBeGreaterThan(light)
+  })
+
   it('includes the public transcript so far', () => {
     const said = {
       ...startParticipantMessage({ participantCardId: 'con', speakerName: 'Con', turnNumber: 1 }),
@@ -718,7 +701,7 @@ describe('buildTurnPrompt - Turn Aware assembly', () => {
       speakerName: 'Pro',
       sharedContext: resolved.sharedContext,
       alreadyExplored: resolved.alreadyExplored,
-      topLevelMods: resolved.topLevelMods,
+      topLevelModContexts: resolved.topLevelModContexts,
       transcript: [said],
       turn: { currentTurn: 2, totalTurns: 5, isFinalTurn: false },
     })

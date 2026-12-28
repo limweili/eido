@@ -6,13 +6,13 @@ import type { AiProvider } from './aiProviderTypes'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import { publicRoomMessage } from './askOutput'
 import {
-  answerPrompt, CHAT_TRANSCRIPT_HEADING, chatTranscript, DEBATE_TURN_DIRECTIVE,
-  debateTranscript, type AskPrompt,
+  answerPrompt, chatMessageParts, composeMessage, DEBATE_TURN_DIRECTIVE,
+  debateTranscript, type AskPrompt, type MessageParts,
 } from './askV3Prompt'
 import type { CompiledInstruction } from './compiler'
 import { extendCheckpoint } from './followUpDelivery'
 import { AiError, type StreamOptions } from './openRouter'
-import { roomDeliveryContext, type RoomContextReceipt } from './roomDeliveryContext'
+import { roomDeliveryContext, type RoomContextPrompt, type RoomContextReceipt } from './roomDeliveryContext'
 
 export type RoomDelivery = Readonly<{
   checkpoint: string
@@ -100,26 +100,26 @@ export function roomTurnPrompt(input: RoomTurnInput) {
     || (through !== undefined && (seen < 0 || seen >= index))
     || delivery.historyHash !== publicHash(prefix)
   ))
-  const prompt = (context: AskPrompt, messages: RoomMessage[], resumed: boolean): AskPrompt => {
+  const prompt = ({ assets, ...material }: RoomContextPrompt, messages: RoomMessage[], resumed: boolean): AskPrompt => {
     if (!group && !followUp && !previous) return answerPrompt(compiled)
+    const send = (parts: MessageParts) => ({ instruction: composeMessage({ ...material, ...parts }), assets })
     const body = withReplyContext(messages, history)
     if (group && input.addressed) {
-      const transcript = addressedTranscript(body, input.addressed.roster, input.addressed.triggers, pending, input.addressed.known)
       const update = resumed && guidanceHash !== delivery?.guidanceHash ? guidance : ''
-      return { instruction: [update, context.instruction, transcript].filter(Boolean).join('\n\n'), assets: context.assets }
+      return send({
+        lead: [update, material.lead].filter(Boolean).join('\n\n'),
+        ...addressedTranscript(body, input.addressed.roster, input.addressed.triggers, pending, input.addressed.known),
+      })
     }
-    const transcript = group
-      ? debateTranscript(messages.map(m => ({ ...m, role: m.role === 'user' ? 'user' : 'speaker' })), pending)
-      : resumed ? pending || body.find(m => m.role === 'user' && m.replyTo)?.text || input.task : chatTranscript(body.map(m => ({
-        ...m, role: m.role === 'user' ? 'user' : 'assistant',
-      })), pending)
-    const heading = group ? 'Debate so far:' : CHAT_TRANSCRIPT_HEADING
-    const question = resumed || !transcript ? transcript : heading + '\n' + transcript
-    const directive = group && (!resumed || !transcript) ? DEBATE_TURN_DIRECTIVE : ''
-    return {
-      instruction: [context.instruction, question, directive].filter(Boolean).join('\n\n'),
-      assets: context.assets,
+    if (group) {
+      const conversation = debateTranscript(messages.map(m => ({ ...m, role: m.role === 'user' ? 'user' : 'speaker' })), pending)
+      return send({ conversation, task: DEBATE_TURN_DIRECTIVE })
     }
+    if (!resumed) return send(chatMessageParts(body.map(m => ({
+      ...m, role: m.role === 'user' ? 'user' : 'assistant',
+    })), pending))
+    const question = pending || body.find(m => m.role === 'user' && m.replyTo)?.text || input.task
+    return material.lead || material.cards || material.mods ? send({ task: question }) : { instruction: question, assets }
   }
   const current = prompt(context.current, history, false)
   const unread = history.slice(seen + 1).filter(m => m !== previous)
@@ -133,6 +133,8 @@ export function roomTurnPrompt(input: RoomTurnInput) {
     unread: unread.filter(m => !input.addressed?.triggers.includes(m.id)),
   }
 }
+
+const ROOM_PROMPT_EDITION = 'eido-mods-first-v1'
 
 type DeliveryOptions = {
   ideaId: string | null
@@ -168,7 +170,7 @@ export async function prepareRoomDelivery(
   }
   options.assertValid()
   const cli: StreamOptions['cli'] = {
-    workKey, cardId, task, workspaceId,
+    workKey, cardId, task, workspaceId, promptEdition: ROOM_PROMPT_EDITION,
     async recover() {
       await validate()
       sent = await options.restore()

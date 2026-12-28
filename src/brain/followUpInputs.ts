@@ -6,13 +6,18 @@ import { readModContext } from '../mods/prompt'
 import { FOLLOW_UP_INPUT_LIMITS } from '../shared/followUpInputLimits'
 import { noteLinkPreviews } from '../shared/linkPreview'
 import { stableContentHash } from '../shared/stableHash'
-import {
-  ALREADY_EXPLORED_FRAMING, BUILD_ON_FRAMING, INFLUENCES_FRAMING,
-  contextEntryBullet, contextEntryForCard, contextLabel, type ContextEntry,
-} from './compiler'
+import { snapshotModValues } from '../mods/snapshot'
+import { renderCard } from './cardBlock'
+import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
 import { renderModBlockEntry } from './modBlock'
 import { completedDiscussion } from './followUpDelivery'
 import { createSourceContextSnapshot } from './sourceContext'
+
+const BUILD_ON_FRAMING = "Use this as primary material. Preserve the user's framing and build directly from it."
+const INFLUENCES_FRAMING =
+  'Use these as ambient color and secondary signals. Let them subtly shape tone, associations, and options, but do not treat them as requirements or make them the focal point.'
+const ALREADY_EXPLORED_FRAMING =
+  'These are explored dead ends. Do not reuse their approach or merely avoid their exact words; steer toward structurally different directions.'
 
 export type FollowUpInputState = 'available' | 'changed' | 'summarized' | 'already-included' | 'empty' | 'too-large'
 export type FollowUpInputCandidate = Readonly<{
@@ -221,14 +226,35 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
 }
 
 function originalContains(run: RunRecord, card: Card, entry: ContextEntry, body: string, role: FollowUpInputCandidate['role']): boolean {
-  if (card.id === run.askAiCardId) return run.compiledInstruction.includes(`## TASK\n${body}`)
-  const heading = role === 'mod' ? '## MODS' : role === 'avoid' ? '## ALREADY EXPLORED'
-    : role === 'light' ? '## INFLUENCES' : '## BUILD ON'
-  const start = run.compiledInstruction.indexOf(heading)
-  if (start < 0) return false
-  const end = run.compiledInstruction.indexOf('\n\n## ', start + heading.length)
-  const section = run.compiledInstruction.slice(start, end < 0 ? undefined : end)
-  return section.includes(role === 'mod' ? body : contextEntryBullet(entry, { includeReason: role === 'avoid' }))
+  const sent = run.compiledInstruction
+  if (card.id === run.askAiCardId) return sent.includes(renderTask(body))
+  if (role === 'mod') {
+    const applied = run.appliedMods.find((mod) => mod.modCardId === card.id)
+    return isV2ModCard(card) && applied !== undefined
+      && stableContentHash(applied.controlValues) === stableContentHash(snapshotModValues(card.modV2))
+  }
+  const strength = role === 'direct' ? 'strong' : role
+  return sent.includes(renderCard(entry, strength)) || legacySection(sent, role).includes(legacyBullet(entry, role))
+}
+
+const LEGACY_HEADINGS = { direct: '## BUILD ON', light: '## INFLUENCES', avoid: '## ALREADY EXPLORED' } as const
+
+function legacySection(sent: string, role: keyof typeof LEGACY_HEADINGS): string {
+  const heading = LEGACY_HEADINGS[role]
+  const start = sent.indexOf(heading)
+  if (start < 0) return ''
+  const end = sent.indexOf('\n\n## ', start + heading.length)
+  return sent.slice(start, end < 0 ? undefined : end)
+}
+
+function legacyBullet(entry: ContextEntry, role: keyof typeof LEGACY_HEADINGS): string {
+  const body = entry.text.trim()
+  const label = entry.label.trim()
+  const assets = entry.assets.map((asset) => ` [${asset.kind}: ${asset.name}]`).join('')
+  const line = !body
+    ? `- ${entry.label || 'Attached context'}:${assets}`
+    : label && label !== entry.text.split('\n')[0]?.trim() ? `- ${entry.label}: ${body}${assets}` : `- ${body}${assets}`
+  return role === 'avoid' && entry.reason ? `${line}\n  Reason this path died: ${entry.reason}` : line
 }
 
 function savedLinkText(card: Card, body: string): string[] {

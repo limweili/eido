@@ -15,7 +15,7 @@ import { openRoomInput } from './roomInput'
 import { startCliWork } from './cliWork'
 import { parseCliSkill } from './cliSkill'
 import { createAiHarnessRunRequest, validAiHarnessAssets } from '../../electron/aiHarnessBridgeContract'
-import { THINKING_PARTNER_GUIDANCE } from '../shared/openRouterProtocol'
+import { eidoSystemPrompt } from '../shared/openRouterProtocol'
 import { isProfileReviewExecution } from '../shared/profileReviewPolicy'
 import { useGraph } from '../graph/store'
 
@@ -81,14 +81,12 @@ async function streamHarnessCompletion(
       const content = available.text
       const prompt = thread?.checkpoint
         ? (skill ? content : 'Continue')
-        : cli?.groupChat
-          ? [options.systemPrompt, FILE_GUIDANCE, SOURCE_GUIDANCE, options.variationNote, content].filter(Boolean).join('\n\n')
-          : harnessPrompt(content, options.systemPrompt, options.variationNote, !!ideaId)
+        : harnessPrompt(content, options, !!ideaId)
       const request = createAiHarnessRunRequest(
         provider, command, options.model, options.reasoningEffort, prompt,
         (available.assets ?? []).map(({ kind, name, mimeType, dataUrl }) => ({ kind, name, mimeType, dataUrl })),
         undefined,
-        thread && { ...thread, context: JSON.stringify(['eido-thinking-partner-v2', cli?.groupChat ? cli.groupChat.systemPrompt ?? '' : options.systemPrompt]) },
+        thread && { ...thread, context: JSON.stringify([cli?.promptEdition ?? 'eido-thinking-partner-v2', options.systemPrompt]) },
       )
       if (!validAiHarnessAssets(request.assets)) throw new AiError('harness-attachments')
       if (cli?.assertWorkspace) await cli.assertWorkspace()
@@ -174,13 +172,11 @@ const FILE_GUIDANCE =
 
 const SOURCE_GUIDANCE = 'Name a web source by its site. Link only its normal page address, never a long redirect link.'
 
-function harnessPrompt(instruction: string, systemPrompt: string, variationNote: string | undefined, files: boolean): string {
+function harnessPrompt(instruction: string, options: StreamOptions, files: boolean): string {
   return [
-    systemPrompt.trim() ? `Additional guidance:\n${systemPrompt.trim()}` : '',
-    THINKING_PARTNER_GUIDANCE,
+    eidoSystemPrompt(options),
     files ? FILE_GUIDANCE : '',
     SOURCE_GUIDANCE,
-    variationNote?.trim() ? variationNote.trim() : '',
     '## INSTRUCTION',
     instruction,
   ].filter(Boolean).join('\n\n')
