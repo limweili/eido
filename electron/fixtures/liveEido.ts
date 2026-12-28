@@ -41,6 +41,11 @@ let persistence: ReturnType<typeof createProfileRendererPersistence>
 let stopListening: () => void
 let editBeforeAgentUpdate: () => void = () => undefined
 const refusedSaves: string[] = []
+let eachMessage: () => void | Promise<void> = () => undefined
+
+export function onEachProfileMessage(step: typeof eachMessage) {
+  eachMessage = step
+}
 
 export const store = () => useGraph.getState()
 
@@ -134,8 +139,10 @@ async function startEido() {
     }),
   })
   const bridge = createInstalledProfileBridge(async (_channel, request) => {
+    await eachMessage()
     const response = await host.route(request as ProfileBridgeRequest)
     if (!response.ok && response.operation === 'commit-gui-projection') refusedSaves.push(response.error.code)
+    await eachMessage()
     return response
   })
   resetGraphPersistenceForTests()
@@ -233,6 +240,7 @@ export function useLiveEido() {
   beforeEach(async () => {
     root = mkdtempSync(path.join(tmpdir(), 'eido-live-'))
     refusedSaves.length = 0
+    onEachProfileMessage(() => undefined)
     await startEido()
   })
 
