@@ -595,11 +595,12 @@ describe('native workspace binding and preview', () => {
 
     it('gives a drawn page only the files in this Board’s folders', async () => {
       const seen: Record<string, string | null> = {}
-      const outside = path.join(root, 'outside.png')
+      const outside = path.join(await realpath(root), 'outside.png')
+      const linked = await realpath(workspace)
       const renderPage = vi.fn(async (_html: string, source?: ReportPageSource) => {
         const folder = path.dirname(source!.path)
         for (const file of [
-          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(workspace, 'app.js'),
+          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(linked, 'app.js'),
           path.join(folder, 'gone.png'), path.join(folder, 'notes.md'), path.join(folder, '.hidden.png'),
           path.join(folder, 'credentials.js'), path.join(folder, 'folder.png'), path.join(folder, 'large.png'), outside,
         ]) {
