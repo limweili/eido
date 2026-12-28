@@ -993,10 +993,12 @@ WHERE record_id = 'card-note'`)
     writeFileSync(first!, 'reads copies')
     writeFileSync(second!, 'reads copies differently')
 
-    expect(identifyReader(first!)).toMatch(/^[0-9a-f]{64}$/)
-    expect(identifyReader(first!)).toBe(identifyReader(first!))
-    expect(identifyReader(second!)).not.toBe(identifyReader(first!))
-    expect(identifyReader(path.join(folder, 'missing.cjs'))).toBeUndefined()
+    const firstId = identifyReader(() => first!)
+    expect(firstId).toMatch(/^[0-9a-f]{64}$/)
+    expect(identifyReader(() => first!)).toBe(firstId)
+    expect(identifyReader(() => second!)).not.toBe(firstId)
+    expect(identifyReader(() => path.join(folder, 'missing.cjs'))).toBeUndefined()
+    expect(identifyReader(() => { throw new ReferenceError('__filename is not defined') })).toBeUndefined()
   })
 
   it('is recorded for the version that was running when the Profile opened', async () => {

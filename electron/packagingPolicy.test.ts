@@ -73,7 +73,7 @@ describe('test package policy', () => {
 
     expect(others).toEqual([])
     expect(bundle.output.map((file) => file.fileName)).toEqual(['profile-utility.cjs'])
-    expect(bundle.output[0].code.match(/\(__filename\)/g)).toEqual(['(__filename)'])
+    expect(bundle.output[0].code.match(/=>\s*__filename\b/g)).toHaveLength(1)
     expect(bundle.output[0].code.includes('profile_recovery_read_copies')).toBe(true)
   })
 
