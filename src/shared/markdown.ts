@@ -344,9 +344,12 @@ function listMarker(line: string): MarkdownListMarker | null {
   }
 }
 
+const MAX_LIST_DEPTH = 100
+
 function parseListGroup(
   markers: readonly MarkdownListMarker[],
   startIndex: number,
+  depth = 1,
 ): { group: MarkdownListGroup; nextIndex: number } {
   const first = markers[startIndex]
   const group: MarkdownListGroup = { type: first.type, start: first.start, items: [] }
@@ -354,13 +357,14 @@ function parseListGroup(
 
   while (index < markers.length) {
     const marker = markers[index]
-    if (marker.indent !== first.indent || marker.type !== first.type) break
+    const deeper = marker.indent > first.indent && depth === MAX_LIST_DEPTH
+    if ((marker.indent !== first.indent && !deeper) || marker.type !== first.type) break
     const item: MarkdownListItem = { ...marker, children: [] }
     group.items.push(item)
     index += 1
 
-    while (index < markers.length && markers[index].indent > first.indent) {
-      const nested = parseListGroup(markers, index)
+    while (depth < MAX_LIST_DEPTH && index < markers.length && markers[index].indent > first.indent) {
+      const nested = parseListGroup(markers, index, depth + 1)
       item.children.push(nested.group)
       index = nested.nextIndex
     }

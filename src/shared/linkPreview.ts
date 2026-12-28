@@ -110,19 +110,34 @@ export function explicitWebUrlFromClipboardText(value: string): string | null {
 export const LINK_PREVIEW_MAX_PER_NOTE = 4
 export const LINK_PREVIEW_MAX_CONCURRENT = 8
 
-const WEB_URL_IN_PROSE = new RegExp([
-  /\[[^\]\n]*\]\(\s*(?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))/,
-  /<(https?:\/\/[^\s<>\\]+)>/,
-  /(https?:\/\/[^\s<]*[^\s<>\\.,:;!?'")\]}])/,
-].map((part) => part.source).join('|'), 'gi')
+function* linkTargetsInProse(prose: string): Generator<string> {
+  const start = /\[|<(https?:\/\/[^\s<>\\]+)>|(https?:\/\/[^\s<]*[^\s<>\\.,:;!?'")\]}])/gi
+  const link = /[^\]\n]*\]\(\s*(?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))/y
+  const labelEnd = /[\]\n]|$/g
+  let match: RegExpExecArray | null
+  while ((match = start.exec(prose))) {
+    if (match[0] !== '[') {
+      yield match[1] ?? match[2]
+      continue
+    }
+    if (match.index < labelEnd.lastIndex) continue
+    link.lastIndex = start.lastIndex
+    const target = link.exec(prose)
+    if (target) {
+      start.lastIndex = link.lastIndex
+      yield target[1] ?? target[2]
+    } else {
+      labelEnd.lastIndex = start.lastIndex
+      labelEnd.exec(prose)
+    }
+  }
+}
 
 export function webUrlsInText(text: string, limit = LINK_PREVIEW_MAX_PER_NOTE): string[] {
   const found: string[] = []
   if (limit < 1) return found
-  for (const match of markdownProseOnly(text).matchAll(WEB_URL_IN_PROSE)) {
-    const candidate = explicitWebUrlFromClipboardText(
-      unescapeMarkdownPunctuation(match[1] ?? match[2] ?? match[3] ?? match[4] ?? ''),
-    )
+  for (const target of linkTargetsInProse(markdownProseOnly(text))) {
+    const candidate = explicitWebUrlFromClipboardText(unescapeMarkdownPunctuation(target))
     if (!candidate || found.includes(candidate)) continue
     found.push(candidate)
     if (found.length >= limit) break

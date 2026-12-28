@@ -277,6 +277,13 @@ describe('renderMarkdown', () => {
     )
   })
 
+  it('keeps every item of a list nested too deeply to draw', () => {
+    const nested = (levels: number) => renderMarkdown(Array.from({ length: levels }, (_, level) => `${'\t'.repeat(level)}- a`).join('\n'))
+    expect(nested(100).match(/<ul>/g)).toHaveLength(100)
+    expect(nested(400).match(/<ul>/g)).toHaveLength(100)
+    expect(nested(400).match(/<li>/g)).toHaveLength(400)
+  })
+
   it('escapes highlighted text before rendering the mark', () => {
     expect(renderMarkdown('Keep ==<script>alert(1)</script>== safe.')).toContain(
       '<mark>&lt;script&gt;alert(1)&lt;/script&gt;</mark>',
