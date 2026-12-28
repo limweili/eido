@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
@@ -9,6 +9,7 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 import { callsFailingAs, runRejectingUntagged } from '../src/shared/promiseBoundary'
 import { BOARD_FILES_ID, WORKSPACE_ID, validWorkspaceBoardId, type BoardFolders, type FolderRefusal, type WorkspaceDescription, type WorkspaceFileReference, type WorkspaceOpenMode, type WorkspacePreview, type WorkspaceRoots, type WorkspaceSkill } from './workspaceBridgeContract'
 import { discoverWorkspaceSkills } from './workspaceSkillCatalog'
+import { NetworkSilent, lstat, realpath, stat } from './networkFiles'
 import { resolveWorkspaceAssetPath, resolveWorkspacePreviewPath, sameWorkspacePath } from './workspacePaths'
 import type { ReportAsset, ReportPageSource } from './reportPageAssets'
 
@@ -184,11 +185,11 @@ export function createWorkspaceService(options: Readonly<{
 
   const boardRoots = Effect.fnUntraced(function* (ideaId: string) {
     yield* load
-    const roots: { id: string; root: string }[] = []
-    for (const binding of boards.get(ideaId)?.folders ?? []) {
-      const root = yield* Effect.orElseSucceed(resolveBinding(binding), () => undefined)
-      if (root) roots.push({ id: binding.id, root })
-    }
+    const found = yield* Effect.forEach(boards.get(ideaId)?.folders ?? [], (binding) => Effect.match(resolveBinding(binding), {
+      onSuccess: (root) => [{ id: binding.id, root }],
+      onFailure: () => [],
+    }), { concurrency: 'unbounded' })
+    const roots = found.flat()
     const own = yield* existingBoardFiles(ideaId)
     if (own) roots.push({ id: BOARD_FILES_ID, root: own })
     return roots
@@ -562,8 +563,9 @@ export function isProtectedWorkspacePath(
     || protectedDirectories.some(directory => contains(folder, directory) || contains(directory, folder))
 }
 
-const canonicalLocation = (candidate: string): Effect.Effect<string> => files(() => realpath(candidate)).pipe(
-  Effect.catch(() => {
+const canonicalLocation = (candidate: string): Effect.Effect<string, WorkspaceFilesFailed> => files(() => realpath(candidate)).pipe(
+  Effect.catch((failure) => {
+    if (failure.cause instanceof NetworkSilent) return Effect.fail(failure)
     const parent = path.dirname(candidate)
     return parent === candidate
       ? Effect.succeed(path.resolve(candidate))
