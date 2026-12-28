@@ -45,7 +45,10 @@ export async function checkAi(provider: LocalHarnessId, action: CliSetupAction =
   publish(provider, { ...previous, pending: action })
   let result: CliSetupResult
   try {
-    result = await window.eidoCliSetup!.request(provider, action)
+    result = await window.eidoCliSetup!.request(provider, action, () => {
+      const current = snapshot[provider]
+      if (current?.pending) publish(provider, { ...current, stopping: true })
+    })
   } catch {
     result = 'failed'
   }

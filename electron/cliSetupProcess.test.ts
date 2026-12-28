@@ -446,6 +446,34 @@ describe('setup cancellation and deadlines', () => {
     expect(execFile).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['login', 'timeout', 'timeout'],
+    ['login', 'cancelled', 'cancelled'],
+    ['install', 'timeout', 'still-running'],
+  ] as const)('reports only its own time limit, before the tool has ended (%s, %s)', async (action, reason, answer) => {
+    vi.useFakeTimers()
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ PATH: 'C:\\synthetic bin', LOCALAPPDATA: syntheticEnvironment.LOCALAPPDATA })
+    vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
+    const child = fakeChild(44205)
+    vi.mocked(child.kill).mockReturnValue(true)
+    vi.mocked(crossSpawn).mockReturnValueOnce(child)
+    const controller = new AbortController()
+    const events: string[] = []
+    const running = runCliSetup('codex', action, controller.signal, () => events.push('stopping'))
+    void running.then(result => events.push(result))
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(299_000)
+    expect(events).toEqual([])
+    if (reason === 'cancelled') controller.abort()
+    await vi.advanceTimersByTimeAsync(1_100)
+    const before = reason === 'timeout' ? ['stopping'] : []
+    expect(events).toEqual(before)
+    child.finish(1)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(events).toEqual([...before, answer])
+  })
+
   it('times out a stalled status process and joins its POSIX group', async () => {
     vi.useFakeTimers()
     const child = fakeChild(44201)

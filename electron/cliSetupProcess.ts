@@ -141,7 +141,9 @@ const performSetup = Effect.fnUntraced(function* (provider: LocalHarnessId, acti
   return yield* install(provider, directory, environment)
 })
 
-export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal): Promise<CliSetupResult> {
+export function runCliSetup(
+  provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal, onStopping: () => void = () => undefined,
+): Promise<CliSetupResult> {
   const failed = () => Effect.succeed<CliSetupResult>('failed')
   let stillRunning = false
   const setup = Effect.acquireUseRelease(
@@ -151,7 +153,7 @@ export function runCliSetup(provider: LocalHarnessId, action: CliSetupAction, si
   )
   return Effect.runPromise(Effect.raceAllFirst([
     Effect.as(aborted(signal), 'cancelled' as const),
-    Effect.as(Effect.sleep(ACTION_TIMEOUT_MS[action]), 'timeout' as const),
+    Effect.sleep(ACTION_TIMEOUT_MS[action]).pipe(Effect.andThen(Effect.sync(onStopping)), Effect.as('timeout' as const)),
     setup.pipe(Effect.catch(failed), Effect.catchDefect(failed)),
   ]).pipe(
     Effect.provideService(ReportStillRunning, () => { stillRunning = true }),

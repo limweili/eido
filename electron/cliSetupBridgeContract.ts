@@ -3,11 +3,12 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 export type CliSetupAction = 'status' | 'login' | 'install'
 export type CliSetupResult = 'ready' | 'signed-out' | 'missing' | 'unknown' | 'failed' | 'installed' | 'cancelled' | 'timeout' | 'still-running'
 export const CLI_SETUP_CHANNEL = 'eido:cli-setup:v1' as const
+export const CLI_SETUP_STOPPING_CHANNEL = 'eido:cli-setup:stopping:v1' as const
 export type CliSetupOperation = CliSetupAction | 'cancel' | 'models'
 export type CliModel = Readonly<{ id: string; name: string }>
 type Request = Readonly<{ version: 1; provider: LocalHarnessId; operation: CliSetupOperation }>
 export type InstalledCliSetupBridge = Readonly<{
-  request(provider: LocalHarnessId, operation: Exclude<CliSetupOperation, 'models'>): Promise<CliSetupResult>
+  request(provider: LocalHarnessId, operation: Exclude<CliSetupOperation, 'models'>, onStopping?: () => void): Promise<CliSetupResult>
   models(provider: LocalHarnessId): Promise<readonly CliModel[]>
 }>
 
@@ -37,10 +38,15 @@ export function assertCliSetupRequest(value: unknown): Request {
 
 export function createInstalledCliSetupBridge(
   invoke: (request: Request) => Promise<unknown>,
+  subscribe: (listener: (provider: unknown) => void) => void,
 ): InstalledCliSetupBridge {
+  const listeners = new Map<unknown, () => void>()
+  subscribe((provider) => listeners.get(provider)?.())
   return Object.freeze({
-    async request(provider, operation) {
-      const result = await invoke(assertCliSetupRequest({ version: 1, provider, operation }))
+    async request(provider, operation, onStopping) {
+      const request = assertCliSetupRequest({ version: 1, provider, operation })
+      if (onStopping) listeners.set(provider, onStopping)
+      const result = await invoke(request).finally(() => { if (onStopping) listeners.delete(provider) })
       if (!['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout', 'still-running']
         .includes(result as string)) throw new Error('Unexpected AI setup response')
       return result as CliSetupResult

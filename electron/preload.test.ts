@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { CLI_SETUP_STOPPING_CHANNEL, type InstalledCliSetupBridge } from './cliSetupBridgeContract'
 import {
   createBrowserFallbackCliMcpSnapshot,
   EIDO_CLI_MCP_BRIDGE_CHANNEL,
@@ -326,6 +327,22 @@ describe('packaged preload boundary', () => {
       PROFILE_AGENT_RUN_BRIDGE_CHANNEL,
       responseFromRenderer,
     )
+  })
+
+  it('tells an AI setup row when Eido starts to stop its tool', async () => {
+    vi.resetModules()
+    electronBoundary.exposed.length = 0
+    electronBoundary.on.mockClear()
+    electronBoundary.invoke.mockResolvedValueOnce('timeout')
+    vi.stubGlobal('window', new EventTarget())
+    await import('./preload')
+    const setup = electronBoundary.exposed.find(([name]) => name === 'eidoCliSetup')?.[1] as InstalledCliSetupBridge
+    const stopping = vi.fn()
+    const signIn = setup.request('codex', 'login', stopping)
+    electronBoundary.on.mock.calls.find(([channel]) => channel === CLI_SETUP_STOPPING_CHANNEL)?.[1](null, 'codex')
+    expect(stopping).toHaveBeenCalledOnce()
+    await expect(signIn).resolves.toBe('timeout')
+    vi.unstubAllGlobals()
   })
 
   it('omits provider setup and retains command inspection for read-only Profile review', async () => {
