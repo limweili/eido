@@ -33,7 +33,7 @@ export function registerProfileAgentMutationBarrierHandler(
     | 'beginAuthoritativeMutation'
     | 'sealAuthoritativeMutation'
     | 'finishAuthoritativeMutation'
-  > & Partial<Pick<ProfileRendererPersistence, 'captureAuthoritativeMutationProgress'>>,
+  > & Partial<Pick<ProfileRendererPersistence, 'captureAuthoritativeMutationProgress' | 'waitForProfileOperation'>>,
   captureCurrentState: () => ProfileRendererCommitState,
   options: ProfileAgentMutationBarrierOptions = {},
 ): () => void {
@@ -41,6 +41,8 @@ export function registerProfileAgentMutationBarrierHandler(
   const waitForRetry = options.waitForRetry ?? nextTask
   let registered = true
   let activeToken: string | undefined
+  let waiting: { token: string; stopped: boolean } | undefined
+  let cancelledWait: Promise<void> | undefined
   let activeCheckpoint: Awaited<ReturnType<ProfileRendererPersistence['beginAuthoritativeMutation']>> | undefined
   let sealedCheckpoint: Awaited<ReturnType<ProfileRendererPersistence['sealAuthoritativeMutation']>> | undefined
   let appliedAcknowledgement: Readonly<{ epoch: string; revision: number }> | undefined
@@ -143,8 +145,25 @@ export function registerProfileAgentMutationBarrierHandler(
         }
         activeToken = request.token
         acquiredBeginOwnership = true
-        releaseExecutionLease = await options.acquireExecutionLease?.()
-        await options.waitForRendererTransition?.()
+        const wait = { token: request.token, stopped: false }
+        waiting = wait
+        try {
+          if (cancelledWait) await cancelledWait
+          if (wait.stopped) return
+          const release = await options.acquireExecutionLease?.()
+          if (wait.stopped) {
+            release?.()
+            return
+          }
+          releaseExecutionLease = release
+          await options.waitForRendererTransition?.()
+          const runningOperation = persistence.waitForProfileOperation?.()
+          if (runningOperation) await runningOperation
+        } catch (error) {
+          if (!wait.stopped) throw error
+        }
+        if (wait.stopped) return
+        waiting = undefined
         const checkpoint = await persistence.beginAuthoritativeMutation(
           captureCurrentState(),
           captureCurrentState,
@@ -204,6 +223,7 @@ export function registerProfileAgentMutationBarrierHandler(
       await finishActiveBarrier(request)
     } catch (error) {
       if (request.phase === 'begin' && acquiredBeginOwnership) {
+        completed = Object.freeze({ token: request.token, phase: 'cancel' as const })
         const pendingCancel = pendingCancelToken === request.token
         pendingCancelToken = undefined
         activeToken = undefined
@@ -213,7 +233,7 @@ export function registerProfileAgentMutationBarrierHandler(
         releaseExecutionLease = undefined
         release?.()
         if (pendingCancel) {
-          acknowledge(Object.freeze({ token: request.token, phase: 'cancel', ok: false }))
+          acknowledge(Object.freeze({ token: request.token, phase: 'cancel', ok: true }))
         }
       }
       fail(request, error)
@@ -232,6 +252,15 @@ export function registerProfileAgentMutationBarrierHandler(
         fail(request, new Error('Completed Profile Agent barriers cannot replay seal'))
         return
       }
+      acknowledge(Object.freeze({ token: request.token, phase: request.phase, ok: true }))
+      return
+    }
+    if (request.phase === 'cancel' && waiting?.token === request.token) {
+      waiting.stopped = true
+      waiting = undefined
+      cancelledWait = inFlight?.promise
+      inFlight = undefined
+      clearActiveBarrier(request)
       acknowledge(Object.freeze({ token: request.token, phase: request.phase, ok: true }))
       return
     }

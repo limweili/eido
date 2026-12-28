@@ -15,6 +15,10 @@ export class RendererProfileBarrierRollbackUncertainError extends Error {
   override readonly name = 'RendererProfileBarrierRollbackUncertainError'
 }
 
+export class RendererProfileBarrierBusyError extends Error {
+  override readonly name = 'RendererProfileBarrierBusyError'
+}
+
 export type ProfileRendererAgentBarrierIpc = Readonly<{
   on(
     channel: typeof PROFILE_BRIDGE_CHANNEL,
@@ -84,7 +88,10 @@ export async function requestRendererProfileAgentBarrier({
         { cause: cancelError },
       )
     }
-    throw beginError
+    throw new RendererProfileBarrierBusyError(
+      beginError instanceof Error ? beginError.message : 'Renderer Profile Agent barrier did not begin',
+      { cause: beginError },
+    )
   }
   let finishIntent: Readonly<{ phase: 'complete' | 'cancel'; revision?: number }> | undefined
   let finished = false

@@ -41,7 +41,10 @@ import {
 import type { ProfileUtilityClient, ProfileUtilityExit } from './profileUtilityClient'
 import { terminateAndJoinProfileUtility } from './profileUtilityLifecycle'
 import type { ProfileUtilityOperationResults } from './profileUtilityProtocol'
-import type { InstalledProfileAgentMutationBarrier } from './profileRendererAgentBarrier'
+import {
+  RendererProfileBarrierBusyError,
+  type InstalledProfileAgentMutationBarrier,
+} from './profileRendererAgentBarrier'
 
 export type InstalledProfileRouterOptions = Readonly<{
   client: ProfileUtilityClient
@@ -1047,6 +1050,7 @@ export async function createInstalledProfileRouter(
         try {
           barrier = await acquireBarrier()
         } catch (error) {
+          if (error instanceof RendererProfileBarrierBusyError) return profileServiceFailure('busy')
           reportBarrierFailure(error)
           return profileServiceFailure('internal')
         }

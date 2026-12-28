@@ -41,12 +41,23 @@ let persistence: ReturnType<typeof createProfileRendererPersistence>
 let stopListening: () => void
 let editBeforeAgentUpdate: () => void = () => undefined
 const refusedSaves: string[] = []
+const submittedSaves: string[] = []
+const reasonsToClose: string[] = []
+let agentWaitMs: number | undefined
+let chooseExportFile: () => Promise<string | undefined> = async () => undefined
 let eachMessage: () => void | Promise<void> = () => undefined
 
 export function onEachProfileMessage(step: typeof eachMessage) {
   eachMessage = step
 }
-const submittedSaves: string[] = []
+
+export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
+  chooseExportFile = choose
+}
+
+export function letAgentsWaitFor(ms: number) {
+  agentWaitMs = ms
+}
 
 export const store = () => useGraph.getState()
 
@@ -137,7 +148,11 @@ async function startEido() {
       ipc,
       target: contents as never,
       createToken: randomUUID,
+      timeoutMs: agentWaitMs,
     }),
+    choosePortableExportPath: () => chooseExportFile(),
+    chooseIdeaExportPath: () => chooseExportFile(),
+    onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
   })
   const bridge = createInstalledProfileBridge(async (_channel, request) => {
     await eachMessage()
@@ -268,8 +283,11 @@ export function useLiveEido() {
   beforeEach(async () => {
     root = mkdtempSync(path.join(tmpdir(), 'eido-live-'))
     refusedSaves.length = 0
+    reasonsToClose.length = 0
+    agentWaitMs = undefined
     onEachProfileMessage(() => undefined)
     submittedSaves.length = 0
+    whenChoosingAnExportFile(async () => undefined)
     await startEido()
   })
 
@@ -280,5 +298,5 @@ export function useLiveEido() {
     rmSync(root, { recursive: true, force: true })
   })
 
-  return { refusedSaves, submittedSaves }
+  return { refusedSaves, submittedSaves, reasonsToClose }
 }
