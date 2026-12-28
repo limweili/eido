@@ -332,6 +332,18 @@ describe('explicit follow-up context snapshots', () => {
       expect(state(live, 'fresh')).toMatchObject({ state: 'available', suggested: false })
     })
 
+    it('are checked against their own Group when there are two', () => {
+      const second = card('second', '', { kind: 'group' })
+      const resident = card('resident', 'Other fact', { groupId: 'second' })
+      const huge = card('huge', 'x'.repeat(FOLLOW_UP_INPUT_LIMITS.maxTextLength), { groupId: 'second' })
+      const news = [{ id: 'new', text: 'New fact' }]
+      for (const links of [['group', 'second'], ['second', 'group']]) {
+        const before = frozenBoard([group, member, second, resident, huge], links.map((id) => connection(id)))
+        const live = swap(swap(before, { ...member, blocks: news }), { ...resident, blocks: news })
+        expect(suggested(live).sort()).toEqual(['group', 'resident'])
+      }
+    })
+
     it('take the strength of their Group when a person adds one', () => {
       const board = frozenBoard([group, member], [connection('group', 'ask', { strength: 'weak' })])
       expect(state(board, 'member')?.role).toBe('light')
