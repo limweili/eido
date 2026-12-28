@@ -56,7 +56,7 @@ export const stopToolsScript = (shell: number, owner: number, shellName: string)
     $known = $null -ne $process.StartTime
     if ($known -and [Math]::Abs(($process.StartTime - $tool.CreationDate).TotalMilliseconds) -ge 1) { continue }
     $tool.ProcessId
-    if ($known) { Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue }
+    if ($known) { try { Stop-Process -InputObject $process -Force } catch { } }
   }`,
 ].join('\n')
 

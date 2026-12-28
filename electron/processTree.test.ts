@@ -260,13 +260,13 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
 
   const OPEN_PROCESS = '$found = $processes | Where-Object { $_.ProcessId -eq $Id }; $start = $found.CreationDate.AddTicks(2)'
 
-  async function run(scripts: string[], lookup = LIST_PROCESSES, open = OPEN_PROCESS) {
+  async function run(scripts: string[], lookup = LIST_PROCESSES, open = OPEN_PROCESS, stop = '') {
     const { execFile: start } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
     const script = [
       `$processes = @(${PROCESSES.join('; ')})`,
       `function Get-CimInstance { param($Class, $Filter) ${lookup} }`,
       `function Get-Process { param($Id, $ErrorAction) ${open}; [pscustomobject]@{ Id = $Id; StartTime = $start } | Add-Member -PassThru ScriptProperty Handle { $global:held += @($this.Id) } }`,
-      'function Stop-Process { param($InputObject, [switch]$Force, $ErrorAction) if ($held -contains $InputObject.Id) { "stopped $($InputObject.Id)" } }',
+      `function Stop-Process { param($InputObject, [switch]$Force, $ErrorAction) ${stop}; if ($held -contains $InputObject.Id) { "stopped $($InputObject.Id)" } }`,
       ...scripts,
     ].join('\n')
     return new Promise<{ failed: boolean; lines: string[] }>((resolve) => {
@@ -291,6 +291,13 @@ describe.skipIf(process.platform !== 'win32')('the script that stops the tools o
     ['a tool that Eido may not look into', '$start = $null', ['102', '103', '104']],
   ])('does not end %s', async (_what, open, lines) => {
     await expect(run([stopToolsScript(100, EIDO, 'cmd.exe')], LIST_PROCESSES, open)).resolves.toEqual({ failed: false, lines: ['starter found', ...lines] })
+  }, 30_000)
+
+  it('goes on when a tool ends by itself just before its stop', async () => {
+    const stop = "if ($InputObject.Id -eq 102) { throw 'has exited' }"
+    await expect(run([stopToolsScript(100, EIDO, 'cmd.exe')], LIST_PROCESSES, OPEN_PROCESS, stop)).resolves.toEqual({
+      failed: false, lines: ['starter found', '102', '103', 'stopped 103', '104', 'stopped 104'],
+    })
   }, 30_000)
 
   it('fails when Windows does not list the tools', async () => {
