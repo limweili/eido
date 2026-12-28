@@ -93,12 +93,14 @@ describe('Board limit for one run', () => {
     ['a highlight', { kind: 'highlight', payload: { cardId: 'card-0' } }, 2],
     ['a result', { kind: 'output', payload: { resultCardId: 'card-0' } }, 2],
     ['a new version of its result', { kind: 'output-version', parentId: 'result', payload: {} }, 2],
+    ['a message about its result', { kind: 'follow-up-message', parentId: 'version', payload: {} }, 2],
+    ['an answer about its result', { kind: 'transcript-message', parentId: 'version', payload: {} }, 2],
     ['a Connection between other Cards', { kind: 'connection', payload: { from: { cardId: 'other' }, to: { cardId: 'another' } } }, 1],
   ])('counts what would go with an approved Card: %s', async (_name, added, questions) => {
     const { ask, attached, remove } = deleting({ applied: vi.fn(async () => ({ ok: false })) })
-    attached.push({ kind: 'output', recordId: 'result', parentId: 'board:own', payload: { resultCardId: 'card-0' } })
+    attached.push({ kind: 'output-version', recordId: 'version', parentId: 'result', payload: {} }, { kind: 'output', recordId: 'result', parentId: 'board:own', payload: { resultCardId: 'card-0' } })
     await remove()
-    attached.push({ recordId: 'added', parentId: 'board:own', ...added })
+    attached.unshift({ recordId: 'added', parentId: 'board:own', ...added })
     await remove()
     expect(ask).toHaveBeenCalledTimes(questions)
   })

@@ -16,6 +16,7 @@ export const BOARD_RUN_OPERATIONS = [
   'agent.capabilities', 'graph.neighbors', 'graph.bounds', 'result.inspect',
 ] as const satisfies readonly ProfileGatewayOperationName[]
 
+const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
@@ -46,10 +47,10 @@ export function createBoardRunService(
   async function records(
     recordKinds: readonly ProfileQueryableRecordKind[],
     filter: Pick<NormalizedProfileQuery, 'recordIds' | 'parentIds'>,
+    projection = ['from', 'kind', 'text', 'title', 'to'],
   ): Promise<Readonly<{ items: readonly ProfileQueryItem[]; complete: boolean }>> {
     const page = await base.query({
-      recordKinds, ownerIds: [boardId], ...filter, limit: 200, byteLimit: 256 * 1024,
-      projection: ['cardId', 'from', 'kind', 'resultCardId', 'text', 'title', 'to'],
+      recordKinds, ownerIds: [boardId], ...filter, limit: 200, byteLimit: 256 * 1024, projection,
     })
     return page.ok ? { items: page.value.items, complete: !page.value.truncated } : { items: [], complete: false }
   }
@@ -68,18 +69,9 @@ export function createBoardRunService(
     return { name: name.length > 80 ? `${name.slice(0, 79)}…` : name, found: true, content }
   }
 
-  async function deletedWith(cardId: string): Promise<readonly string[] | undefined> {
-    const { items, complete } = await records(['connection', 'highlight', 'output', 'output-version'], {})
-    if (!complete) return undefined
-    const attached = new Set(items.filter(({ payload }) => (
-      [field(payload, 'cardId'), field(payload, 'resultCardId'), anchorCard(payload, 'from'), anchorCard(payload, 'to')].includes(cardId)
-    )).map(({ recordId }) => recordId))
-    return items.filter(({ recordId, parentId }) => attached.has(recordId) || (parentId !== null && attached.has(parentId))).map(({ recordId }) => recordId).sort()
-  }
-
-  async function describeCard(cardId: string): Promise<Described> {
-    const [described, attached] = await Promise.all([describeCardText(cardId), deletedWith(cardId)])
-    return { ...described, content: described.content && attached && JSON.stringify([described.content, attached]) }
+  async function describeCard(cardId: string, others: Awaited<ReturnType<typeof records>>): Promise<Described> {
+    const described = await describeCardText(cardId)
+    return { ...described, content: described.content && others.complete ? JSON.stringify([described.content, deletedWith(cardId, others.items)]) : undefined }
   }
 
   async function describeCardText(cardId: string): Promise<Described> {
@@ -121,8 +113,9 @@ export function createBoardRunService(
       else return refuse(DELETE_REFUSED)
     }
     const unapproved = ({ key, content }: Described) => content === undefined || memory.approvedDeletes.get(key) !== content
+    const others = cards.size ? await records(DELETED_WITH_CARDS, {}, ['cardId', 'from', 'resultCardId', 'to']) : { items: [], complete: true }
     const [askedCards, askedConnections] = await Promise.all([
-      Promise.all([...cards].map(describeCard)).then(items => items.filter(unapproved)),
+      Promise.all([...cards].map(id => describeCard(id, others))).then(items => items.filter(unapproved)),
       Promise.all([...connections].map(describeConnection)).then(items => items.filter(unapproved)),
     ])
     const asked = [...askedCards, ...askedConnections]
@@ -165,6 +158,18 @@ export function createBoardRunService(
     },
     close: async () => undefined,
   })
+}
+
+function deletedWith(cardId: string, others: readonly ProfileQueryItem[]): readonly string[] {
+  const deleted = new Set([cardId])
+  for (const { recordId, payload } of others) {
+    if ([field(payload, 'cardId'), field(payload, 'resultCardId'), anchorCard(payload, 'from'), anchorCard(payload, 'to')].includes(cardId)) deleted.add(recordId)
+  }
+  for (let before = 0; before < deleted.size;) {
+    before = deleted.size
+    for (const { recordId, parentId } of others) if (parentId !== null && deleted.has(parentId)) deleted.add(recordId)
+  }
+  return [...deleted].sort()
 }
 
 function queryOnBoard(request: NormalizedProfileQuery, ideaId: string, boardId: string): NormalizedProfileQuery | undefined {
