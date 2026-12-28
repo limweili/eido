@@ -148,7 +148,7 @@ describe('Board folder access', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reconnect the drive'))
   })
 
-  it.each([['protected', 'not your home folder'], ['unchecked', 'If your home folder or Eido’s data is on a network computer'], ['silent', 'didn’t answer, so nothing changed'], ['unusable', 'Check that it still exists']] as const)('says why a folder was refused as %s instead of only that it failed', async (refused, reason) => {
+  it.each([['protected', 'not your home folder'], ['unchecked', 'If your home folder or Eido’s data is on a network computer'], ['silent', 'Eido couldn’t reach that folder'], ['unusable', 'Check that it still exists']] as const)('says why a folder was refused as %s instead of only that it failed', async (refused, reason) => {
     addBoardFolder.mockResolvedValueOnce({ ...empty, refused })
     render(<BoardFolderButton />)
     fireEvent.click(await screen.findByRole('button', { name: 'Board folders' }))
@@ -210,11 +210,11 @@ describe('Board folder access', () => {
       expect(screen.getByText('Can edit')).toBeVisible()
     })
 
-    it('drops the reason that a folder was not checked once Eido can check again', async () => {
+    it.each(['unchecked', 'silent'] as const)('drops the reason that a folder was %s once no other folder has that problem', async (refused) => {
       await openMenu()
-      const unchecked = { ...silent, folders: [{ ...silent.folders[0]!, unchecked: true as const }] }
-      boardFolders.mockResolvedValue(unchecked)
-      addBoardFolder.mockResolvedValueOnce({ ...unchecked, refused: 'unchecked' })
+      const affected = { ...silent, folders: [{ ...silent.folders[0]!, [refused]: true as const }] }
+      boardFolders.mockResolvedValue(affected)
+      addBoardFolder.mockResolvedValueOnce({ ...affected, refused })
       fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('so nothing changed'))
       await later(3_000)

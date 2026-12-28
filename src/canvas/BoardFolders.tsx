@@ -19,7 +19,7 @@ const REFUSALS: Record<FolderRefusal, string> = {
   network: 'AI tools can’t read a network folder as read-only. Copy it to this computer first.',
   protected: 'Choose a project folder, not your home folder, a whole drive or share, or Eido’s own data.',
   unchecked: 'Eido couldn’t compare this folder with your home folder and its own data, so nothing changed. Check that you can open the folders that contain it. If your home folder or Eido’s data is on a network computer, check that it is on. If the folder is on this computer, choose it by its path here.',
-  silent: 'The computer or drive of that folder didn’t answer, so nothing changed. Check that it is on and connected, then try again.',
+  silent: 'Eido couldn’t reach that folder, so nothing changed. Check that its computer or drive is on and connected, and that the folder is still shared.',
   unusable: 'Eido couldn’t use that folder, so nothing changed. Check that it still exists and that you can open it, or choose another one.',
 }
 

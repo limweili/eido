@@ -27,7 +27,7 @@ vi.mock('node:fs/promises', async (original) => {
         await disk.wait
       }
       const info = await actual.stat(...args)
-      if (args[0] === disk.mounted) return Object.assign(info, { dev: 42n })
+      if (args[0] === disk.mounted) return Object.assign(info, { dev: BigInt(info.dev) + 1n })
       return disk.shareDevice && String(args[0]).startsWith('\\\\') ? Object.assign(info, { dev: disk.shareDevice }) : info
     },
   }
