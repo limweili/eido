@@ -14,6 +14,7 @@ import type {
   TranscriptMessage,
 } from '../graph/types'
 import {
+  boardSharedWith,
   gatherConnectedThought,
   hasContextEntry,
   renderTask,
@@ -123,7 +124,9 @@ export function conversationGroupsToCompact(board: SavedBoard, conversationCardI
   })
   const entries = [
     ...linked,
-    ...participants.flatMap(({ cardId }) => gatherContext(board, cardId, PARTICIPANT_PRIVATE_CONTEXT_POLICY).entries),
+    ...participants.flatMap(({ cardId }) => (
+      gatherContext(boardSharedWith(board, cardId), cardId, PARTICIPANT_PRIVATE_CONTEXT_POLICY).entries
+    )),
   ]
   const groupIds = new Set(entries.filter((entry) => entry.groupMode === 'compress').map((entry) => entry.cardId))
   return [...groupIds].filter((groupId) => {

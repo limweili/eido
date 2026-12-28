@@ -244,7 +244,9 @@ it('knows a follow-up, also when another version is on screen and while a questi
 it('knows a new Conversation message until the Conversation has it', async () => {
   showResult('conversation')
   let finish!: () => void
-  vi.spyOn(conversationRunner, 'runConversation').mockImplementation(() => new Promise((resolve) => {
+  let saved: (() => void) | undefined
+  vi.spyOn(conversationRunner, 'runConversation').mockImplementation((_id, options) => new Promise((resolve) => {
+    saved = options?.onMessageSaved
     finish = () => resolve({ ok: false, reason: 'busy' } as never)
   }))
   show(<ConversationResultCard {...nodeProps('result')} />)
@@ -257,6 +259,7 @@ it('knows a new Conversation message until the Conversation has it', async () =>
   act(() => {
     useGraph.setState({ runs: [{ ...useGraph.getState().runs[0]!, status: 'running' }] })
     useGraph.getState().appendTranscriptMessage('v2', userMessage('Look at the risk.'))
+    saved?.()
   })
   expect(restartHold()).toBeUndefined()
   await act(async () => finish())

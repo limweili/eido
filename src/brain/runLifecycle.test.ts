@@ -197,7 +197,7 @@ describe('compileUnderBudget', () => {
     expect(passSummaries[1].get('card-1')).toBe('a short summary')
   })
 
-  it('falls back to the first pass when no summary could be obtained', async () => {
+  it('compiles again when no summary could be obtained, because the Board can have changed', async () => {
     const passes: number[] = []
     const failingStream: CompletionStream = async () => {
       throw new AiError('unreachable')
@@ -205,13 +205,13 @@ describe('compileUnderBudget', () => {
     const result = await compileUnderBudget(
       (summaries) => {
         passes.push(summaries.size)
-        return { compiled: 'first-pass', compactionInputs: { 'card-1': 'a very long card text' } }
+        return { compiled: `pass-${passes.length}`, compactionInputs: { 'card-1': 'a very long card text' } }
       },
       { stream: failingStream },
     )
 
-    expect(result).toBe('first-pass')
-    expect(passes).toEqual([0])
+    expect(result).toBe('pass-2')
+    expect(passes).toEqual([0, 0])
   })
 
   it('reuses a valid cached summary without calling the summariser again', async () => {

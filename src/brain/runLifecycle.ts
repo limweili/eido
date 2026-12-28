@@ -83,7 +83,5 @@ export async function compileUnderBudget<T>(
   const first = compile(new Map())
   if (Object.keys(first.compactionInputs).length === 0) return first.compiled
   const summaries = await ensureCompactionSummaries(first.compactionInputs, opts)
-  if (opts.shouldContinue && !opts.shouldContinue()) return compile(summaries).compiled
-  if (summaries.size === 0) return first.compiled
   return compile(summaries).compiled
 }

@@ -2,11 +2,8 @@ import type { NodeProps } from '@xyflow/react'
 import { ArrowUp, Check, Copy, Eye, FilePlus2, GitBranch, MoreHorizontal } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useGraph } from '../../graph/store'
-import {
-  cancelConversation,
-  makeConversationVariations,
-  runConversation,
-} from '../../brain/conversationRunner'
+import { cancelConversation } from '../../brain/conversationRunner'
+import { startConversation, startConversationVariations, takeBackConversationMessage } from '../../brain/conversationStarts'
 import { flattenTranscript, userMessage } from '../../brain/transcript'
 import { modelLabel } from '../../brain/models'
 import { chosenVersion, textHasContent } from '../../graph/graphHelpers'
@@ -33,6 +30,7 @@ import {
 import { BudgetMarker } from './BudgetMarker'
 import { CardShell } from './CardShell'
 import { SourceChangedBadge } from './SourceChangedBadge'
+import { useConversationStart } from './useConversationStart'
 import { useCardHighlights } from './useCardHighlights'
 import { VersionSwitcher } from './VersionSwitcher'
 import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
@@ -51,15 +49,13 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
   const setVersionAccepted = useGraph((s) => s.setVersionAccepted)
   const createVersionNote = useGraph((s) => s.createVersionNote)
   const appendTranscriptMessage = useGraph((s) => s.appendTranscriptMessage)
-  const setKeyPromptOpen = useGraph((s) => s.setKeyPromptOpen)
   const dismissSourceChanges = useGraph((s) => s.dismissSourceChanges)
   const activeTool = useGraph((s) => s.activeTool)
 
   const [draft, setDraft] = useState('')
-  const [sending, setSending] = useState('')
-  const [error, setError] = useState('')
+  const start = useConversationStart(conversationCardId)
+  const error = start?.startedFrom === id ? start.error : undefined
   const [copied, setCopied] = useState(false)
-  const [varying, setVarying] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
   const [footActionsOpen, setFootActionsOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -113,8 +109,14 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
     ),
   )
 
-  const preparing = Boolean(sending) && !running
-  useUnsentText([draft, running ? '' : sending])
+  const preparing = Boolean(start?.active) && !running
+  const busy = running || preparing
+  useUnsentText([draft])
+  const returned = start?.startedFrom === id && !start.active && start.message !== undefined
+  useEffect(() => {
+    const text = returned && conversationCardId ? takeBackConversationMessage(conversationCardId) : undefined
+    if (text !== undefined) setDraft((current) => current.trim() ? `${text} ${current}` : text)
+  }, [conversationCardId, returned])
 
   useCardHighlights(id, scrollRef, renderedTranscript)
 
@@ -141,7 +143,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
   const budgetCardLabel = makeBudgetLabel()
   const showKeepAction = Boolean(versions.length > 1 && chosen)
   const showContextAction = Boolean(chosenRun)
-  const footActionCount = 3 + Number(showKeepAction) + Number(running || varying || preparing) + Number(showContextAction)
+  const footActionCount = 3 + Number(showKeepAction) + Number(busy) + Number(showContextAction)
   const overflowContext = showContextAction && footActionCount > 5
   const overflowVariations = footActionCount - Number(overflowContext) > 5
   const showActionOverflow = overflowContext || overflowVariations
@@ -166,45 +168,25 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
     createVersionNote(chosen.id, chosenText, { x: position.x + 300, y: position.y }, 'conversation')
   }
 
-  const showFailure = ({ reason, message }: { reason: string; message: string }) => {
-    if (reason === 'no-key') setKeyPromptOpen(true)
-    else setError(words[message as keyof typeof words] ?? words.errGeneric)
-  }
-
   const onMakeVariations = async () => {
-    if (!conversationCardId || varying || running || preparing) return
-    setVarying(true)
-    setError('')
-    let outcome: Awaited<ReturnType<typeof makeConversationVariations>> | undefined
-    try {
-      outcome = await makeConversationVariations(conversationCardId, 3)
-    } finally {
-      setVarying(false)
-    }
-    if (outcome && !outcome.ok) showFailure(outcome)
+    if (conversationCardId && !busy) await startConversationVariations(conversationCardId, id, 3)
   }
 
   const onSend = async () => {
     const text = draft.trim()
     if (!text || !chosen || preparing) return
-    setDraft('')
     if (running) {
+      setDraft('')
       appendTranscriptMessage(chosen.id, userMessage(text, words.you))
       return
     }
+    setDraft('')
     if (!conversationCardId) return
-    const messageCount = () => useGraph.getState().graph().versionById(chosen.id)?.version.transcript?.length ?? 0
-    const before = messageCount()
-    setSending(text)
-    setError('')
-    const outcome = await runConversation(conversationCardId, {
+    await startConversation(conversationCardId, id, {
       continueInVersionId: chosen.id,
       leadingUserMessage: text,
       rounds: 1,
-    }).finally(() => setSending(''))
-    if (outcome.ok && outcome.status === 'done') return
-    if (messageCount() === before) setDraft((current) => current.trim() ? `${text} ${current}` : text)
-    if (!outcome.ok) showFailure(outcome)
+    })
   }
 
   return (
@@ -243,7 +225,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
           ref={transcriptWheelGate}
           onScroll={onTranscriptScroll}
         >
-          <ConversationTranscript messages={renderedTranscript} running={running || varying || preparing} />
+          <ConversationTranscript messages={renderedTranscript} running={busy} />
         </div>
 
         {showFailedProvisional ? (
@@ -308,7 +290,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             icon={<GitBranch aria-hidden="true" />}
             size="compact"
             onClick={onMakeVariations}
-            disabled={!conversationCardId || varying || running || preparing}
+            disabled={!conversationCardId || busy}
           />
         )}
         {showKeepAction && chosen && (
@@ -322,7 +304,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             onClick={() => output && setVersionAccepted(output.id, chosen.id, !chosen.accepted)}
           />
         )}
-        {(running || varying || preparing) && conversationCardId && (
+        {busy && conversationCardId && (
           <Button
             variant="quiet"
             size="compact"
@@ -354,7 +336,7 @@ export const ConversationResultCard = memo(function ConversationResultCard({ id,
             <Menu ariaLabel={words.resultActions}>
               {overflowVariations && (
                 <MenuItem
-                  disabled={!conversationCardId || varying || running || preparing}
+                  disabled={!conversationCardId || busy}
                   onClick={() => {
                     setFootActionsOpen(false)
                     void onMakeVariations()

@@ -1,5 +1,5 @@
 import { isProfileMutationAdmitted, registerConversationStopper, useGraph } from '../graph/store'
-import { incomingConnections } from '../graph/graphHelpers'
+import { cardLabel, incomingConnections } from '../graph/graphHelpers'
 import {
   DEFAULT_COMPACTION_MODE,
   nearestReasoningEffort,
@@ -49,6 +49,7 @@ import { localProviderCompletions } from './aiProvider'
 import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
 import { conversationProviders } from './conversationProviderIdentity'
 import { resolveCardAiSettings } from './cardAiSettings'
+import { words } from '../shared/words'
 
 export type ConversationStream = (
   instruction: string,
@@ -67,6 +68,7 @@ export type ConversationStream = (
 export type ConversationRunOptions = {
   continueInVersionId?: string
   leadingUserMessage?: string
+  onMessageSaved?: () => void
   rounds?: number
   variationNote?: string
   temperature?: number
@@ -95,6 +97,7 @@ export type ConversationOutcome =
       ok: false
       reason: 'no-key' | 'no-participants' | 'plan-changed' | 'failed'
       message: string
+      group?: Readonly<{ label: string; cause: string }>
       artifacts: readonly AgentRunArtifactReference[]
     }
   | (AiAccessFailure & Readonly<{
@@ -113,7 +116,10 @@ export type AgentConversationRunOptions = Readonly<{
 }>
 
 class ConversationPlanChanged extends Error {}
-class LinkedGroupChanged extends Error {}
+class ConversationGone extends Error {}
+class LinkedGroupChanged extends Error {
+  constructor(readonly groupId: string) { super('linked-group-changed') }
+}
 
 const activeRuns = createAbortRegistry()
 const writingRuns = new Map<AbortController, () => void>()
@@ -345,47 +351,60 @@ function continuesWithOtherAi(
     })
 }
 
-function willBeRefused(conversationCardId: string, opts: ConversationRunOptions): boolean {
+const CANCELED: ConversationOutcome = Object.freeze({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+const PLAN_CHANGED: ConversationOutcome = Object.freeze({
+  ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]),
+})
+
+function groupsToCompact(conversationCardId: string): string[] {
+  return conversationGroupsToCompact(useGraph.getState().snapshot(), conversationCardId)
+}
+
+function notCompacted(groupId: string, cause: string): ConversationOutcome {
+  const group = useGraph.getState().graph().cardById(groupId)
+  return {
+    ok: false,
+    reason: 'failed',
+    message: 'errGroupNotCompacted',
+    ...(group ? { group: { label: cardLabel(group), cause } } : {}),
+    artifacts: Object.freeze([]),
+  }
+}
+
+function isGone(conversationCardId: string, opts: ConversationRunOptions): boolean {
+  const graph = useGraph.getState().graph()
+  return !graph.cardById(conversationCardId)
+    || Boolean(opts.continueInVersionId && !graph.versionById(opts.continueInVersionId))
+}
+
+function willContinueWithOtherAi(conversationCardId: string, opts: ConversationRunOptions): boolean {
   const store = useGraph.getState()
   const settings = resolveCardAiSettings(undefined, store.settings)
   const preview = resolveConversation({ ...store.snapshot(), aiSettings: settings }, conversationCardId)
-  return !preview.participants.length || continuesWithOtherAi(preview, opts.continueInVersionId, settings)
+  return continuesWithOtherAi(preview, opts.continueInVersionId, settings)
 }
 
 async function compactLinkedGroups(
   conversationCardId: string,
   opts: ConversationRunOptions,
+  signal: AbortSignal,
 ): Promise<ConversationOutcome | undefined> {
   const ideaId = useGraph.getState().currentIdeaId
-  const staleGroups = () => conversationGroupsToCompact(useGraph.getState().snapshot(), conversationCardId)
-  const notCompacted: ConversationOutcome = {
-    ok: false, reason: 'failed', message: 'errGroupNotCompacted', artifacts: Object.freeze([]),
-  }
-  if (!staleGroups().length || willBeRefused(conversationCardId, opts)) return undefined
-  if (opts.admittedPlan) return notCompacted
-  const controller = new AbortController()
-  activeRuns.add(conversationCardId, controller)
-  try {
-    const attempted = new Set<string>()
-    for (;;) {
-      const groupId = staleGroups().find((id) => !attempted.has(id))
-      if (!groupId) return staleGroups().length ? notCompacted : undefined
-      attempted.add(groupId)
-      const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal: controller.signal })
-      if (controller.signal.aborted || (outcome.ok && outcome.status === 'canceled')) {
-        return { ok: true, status: 'canceled', artifacts: Object.freeze([]) }
-      }
-      if (useGraph.getState().currentIdeaId !== ideaId) {
-        return { ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]) }
-      }
-      if (!outcome.ok) {
-        return outcome.reason === 'no-key'
-          ? { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
-          : notCompacted
-      }
+  const attempted = new Set<string>()
+  for (;;) {
+    const waiting = groupsToCompact(conversationCardId)
+    if (!waiting.length) return undefined
+    const groupId = waiting.find((id) => !attempted.has(id))
+    if (!groupId || opts.admittedPlan) return notCompacted(waiting[0]!, words.groupChangedMeanwhile)
+    attempted.add(groupId)
+    const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal })
+    if (signal.aborted) return CANCELED
+    if (useGraph.getState().currentIdeaId !== ideaId || isGone(conversationCardId, opts)) return PLAN_CHANGED
+    if (!outcome.ok && outcome.reason === 'no-key') {
+      return { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
     }
-  } finally {
-    activeRuns.remove(conversationCardId, controller)
+    if (!outcome.ok) return notCompacted(groupId, words[outcome.message as keyof typeof words] ?? words.errGeneric)
+    if (outcome.status === 'canceled') return notCompacted(groupId, words.groupCompactionStopped)
   }
 }
 
@@ -394,10 +413,32 @@ async function runConversationBatch(
   opts: ConversationRunOptions,
   variations: readonly ConversationVariation[],
 ): Promise<ConversationOutcome> {
-  const stopped = await compactLinkedGroups(conversationCardId, opts)
-  if (stopped) return stopped
-  const admission = await admitConversationBatch(conversationCardId, opts, variations.length)
+  const controller = new AbortController()
+  activeRuns.add(conversationCardId, controller)
+  try {
+    return await runAdmittedConversation(conversationCardId, opts, variations, controller.signal)
+  } finally {
+    activeRuns.remove(conversationCardId, controller)
+  }
+}
+
+async function runAdmittedConversation(
+  conversationCardId: string,
+  opts: ConversationRunOptions,
+  variations: readonly ConversationVariation[],
+  signal: AbortSignal,
+): Promise<ConversationOutcome> {
+  let admission = await admitConversationBatch(conversationCardId, opts, variations.length)
+  if (signal.aborted) return CANCELED
   if (!admission.admitted) return admission.outcome
+  if (groupsToCompact(conversationCardId).length && !willContinueWithOtherAi(conversationCardId, opts)) {
+    await admission.executionBatch.finish()
+    const stopped = await compactLinkedGroups(conversationCardId, opts, signal)
+    if (stopped) return stopped
+    admission = await admitConversationBatch(conversationCardId, opts, variations.length)
+    if (signal.aborted) return CANCELED
+    if (!admission.admitted) return admission.outcome
+  }
   let last: ConversationOutcome = {
     ok: false,
     reason: 'failed',
@@ -406,7 +447,7 @@ async function runConversationBatch(
   }
   try {
     for (const [index, variation] of variations.entries()) {
-      const stoppedVariation = index ? await compactLinkedGroups(conversationCardId, opts) : undefined
+      const stoppedVariation = index ? await compactLinkedGroups(conversationCardId, opts, signal) : undefined
       if (stoppedVariation) return stoppedVariation
       try {
         last = await runConversationVariation(
@@ -534,25 +575,18 @@ async function runConversationVariation(
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
     }
-    if (conversationGroupsToCompact(useGraph.getState().snapshot(), conversationCardId).length) throw new LinkedGroupChanged()
+    if (isGone(conversationCardId, opts)) throw new ConversationGone()
+    const [changedGroup] = groupsToCompact(conversationCardId)
+    if (changedGroup) throw new LinkedGroupChanged(changedGroup)
   } catch (error) {
     const cancelled = controller.signal.aborted
     await executionBatch.release(cancelled ? 'cancelled' : 'failed')
     activeRuns.remove(conversationCardId, controller)
-    if (error instanceof ConversationPlanChanged) {
-      return {
-        ok: false,
-        reason: 'plan-changed',
-        message: 'chainPlanChanged',
-        artifacts: Object.freeze([]),
-      }
-    }
-    return cancelled
-      ? { ok: true, status: 'canceled', artifacts: Object.freeze([]) }
-      : {
-          ok: false, reason: 'failed', artifacts: Object.freeze([]),
-          message: error instanceof LinkedGroupChanged ? 'errGroupNotCompacted' : plainError(error),
-        }
+    if (cancelled) return CANCELED
+    if (error instanceof ConversationPlanChanged || error instanceof ConversationGone) return PLAN_CHANGED
+    return error instanceof LinkedGroupChanged
+      ? notCompacted(error.groupId, words.groupChangedMeanwhile)
+      : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }
   }
   if (resolved.participants.length === 0) {
     await executionBatch.release('failed')
@@ -715,6 +749,7 @@ async function runConversationVariation(
 
   if (opts.leadingUserMessage?.trim()) {
     useGraph.getState().appendTranscriptMessage(versionId, userMessage(opts.leadingUserMessage))
+    opts.onMessageSaved?.()
   }
 
   let generatedAny = false

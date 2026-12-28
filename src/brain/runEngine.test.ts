@@ -455,6 +455,35 @@ describe('runEngine context budget', () => {
     })
   }
 
+  it.each(['fails', 'is empty'])('does not send the old summary of a Group that changed while shortening a Card %s', async (how) => {
+    budgetBoard()
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards,
+        card('group', 'group', { title: 'Facts' }),
+        card('kept', 'note', { groupId: 'group', blocks: [{ id: 'k', text: 'KEPT-FACT' }] }),
+        card('private', 'note', { groupId: 'group', blocks: [{ id: 'p', text: 'PRIVATE-FACT' }] }),
+      ],
+      connections: [...state.connections, feed('c3', 'group', 'ask', { groupMode: 'compress' })],
+    }))
+    const sent: string[] = []
+    const stream: CompletionStream = async (instruction, opts) => {
+      sent.push(instruction)
+      if (sent.length === 1) {
+        opts.onChunk('SUMMARY of PRIVATE-FACT')
+        return 'SUMMARY of PRIVATE-FACT'
+      }
+      useGraph.setState((state) => ({
+        cards: state.cards.map((item) => item.id === 'private' ? { ...item, groupId: undefined } : item),
+      }))
+      if (how === 'fails') throw new Error('offline')
+      return ''
+    }
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(sent.length).toBeGreaterThan(1)
+    expect(sent.slice(1).join('\n')).not.toContain('PRIVATE-FACT')
+  })
+
   function budgetStream(calls: { compaction: string[]; main: string[] }): CompletionStream {
     return async (instruction, opts) => {
       if (instruction.startsWith('Shorten the following context')) {
