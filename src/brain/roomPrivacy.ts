@@ -1,4 +1,5 @@
-import { membersOf } from '../graph/graphHelpers'
+import { gatherContext } from '../graph/contextQuery'
+import { membersOf, resultCardFor } from '../graph/graphHelpers'
 import type { Card, Connection, SavedBoard } from '../graph/types'
 import type { DebateParticipant } from './askMode'
 import { isV2ModCard } from '../mods/card'
@@ -175,17 +176,18 @@ export function debateSpeakerSeat(
   const { note, privateNotes, blocked, read } = seatReading(participant, board, participants)
   const askWires = board.connections.filter((wire) => wire.to.cardId === askAiCardId)
   const wiredToAsk = new Set(askWires.map((wire) => wire.from.cardId))
-  const helpsAsk = new Set(askWires.filter((wire) => wire.polarity === 'helps').map((wire) => wire.from.cardId))
   const seatIds = assignedSeatNoteIds([participant, ...participants])
   const shared = (id: string) => wiredToAsk.has(id) && !seatIds.has(id)
   const othersRead = new Set(participants
     .filter((other) => other.id !== participant.id)
     .flatMap((other) => [...seatReading(other, board, participants).read]))
-  const ownMembers = new Set(note?.kind === 'group'
-    ? membersOf(board, note.id).map((card) => card.id).filter((id) => !blocked.has(id))
-    : [])
-  const hidden = (card: Card) => !read.has(card.id) && !ownMembers.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
-    || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId)))
+  const members = note?.kind === 'group' ? membersOf(board, note.id) : []
+  const answers = [...(note ? [note] : []), ...privateNotes, ...members]
+    .filter((card) => card.kind === 'askAi' && !blocked.has(card.id))
+    .flatMap((card) => resultCardFor(board, card.id) ?? [])
+  const own = new Set([...members, ...answers].map((card) => card.id).filter((id) => !blocked.has(id)))
+  const hidden = (card: Card) => !read.has(card.id) && !own.has(card.id) && !shared(card.id) && (blocked.has(card.id) || othersRead.has(card.id)
+    || (card.groupId !== undefined && othersRead.has(card.groupId) && !read.has(card.groupId) && !shared(card.groupId)))
   const hiddenIds = new Set(board.cards.filter(hidden).map((card) => card.id))
   if (!note) return { note, privateNotes, mods: [], readableIds: read, hiddenIds }
 
@@ -197,8 +199,16 @@ export function debateSpeakerSeat(
 
   const readByAny = (id: string | undefined) => id !== undefined && (seatIds.has(id) || read.has(id) || othersRead.has(id))
   const owned = (id: string | undefined) => id !== undefined && readByAny(id) && !shared(id)
-  const sentToAll = (card: Card) => !owned(card.id) && !owned(card.groupId)
-    && (helpsAsk.has(card.id) || (card.groupId !== undefined && helpsAsk.has(card.groupId)))
+  const open = board.cards.filter((card) => !owned(card.id) && (shared(card.id) || !owned(card.groupId)))
+  const reached = new Set(askAiCardId
+    ? gatherContext({ cards: open, connections: board.connections }, askAiCardId).entries
+      .filter((entry) => entry.relation === 'feeds-strong' || entry.relation === 'feeds-weak')
+      .map((entry) => entry.cardId)
+    : [])
+  const sentToAll = (card: Card) => reached.has(card.id)
+    || (card.groupId !== undefined && reached.has(card.groupId) && !owned(card.id))
+  const mine = (card: Card) => card.id === note.id || ((read.has(card.id) || tuned.has(card.id))
+    && (owned(card.id) || (owned(card.groupId) && !shared(card.id))))
   const openToAll = (mod: Card, targets: readonly Card[]) => !owned(mod.groupId) && targets.some(sentToAll)
     && targets.every((card) => sentToAll(card) || !(readByAny(card.id) || readByAny(card.groupId)))
 
@@ -208,17 +218,14 @@ export function debateSpeakerSeat(
       .filter((wire) => wire.from.cardId === card.id && wire.role === 'modifies' && wire.polarity === 'helps')
       .map((wire) => wire.to.cardId))
     const targets = board.cards.filter((target) => targetIds.has(target.id))
-    if (openToAll(card, targets)) return false
-    const reachesAll = targets.some(sentToAll) || (card.groupId !== undefined && shared(card.groupId) && helpsAsk.has(card.groupId))
-    if (reachesAll && targets.some((target) => target.id === note.id || (read.has(target.id) && owned(target.id)))) return true
+    if (openToAll(card, targets) || (hiddenIds.has(card.id) && !targets.some(mine))) return false
+    const inReachedGroup = card.groupId !== undefined && reached.has(card.groupId)
+    if ((inReachedGroup || targets.some(sentToAll)) && targets.some(mine)) return true
     return targets.some((target) => tuned.has(target.id)) || (card.groupId !== undefined && read.has(card.groupId)
-      && !(shared(card.groupId) && helpsAsk.has(card.groupId)) && !targets.some((target) => hiddenIds.has(target.id)))
+      && !inReachedGroup && !targets.some((target) => hiddenIds.has(target.id)))
   })
-  const upstreamOfAsk = new Set(askAiCardId
-    ? gatherUpstreamNotes(askAiCardId, board.cards, board.connections).map((card) => card.id)
-    : [])
   return {
     note, privateNotes, mods, hiddenIds,
-    readableIds: new Set([...tuned, ...inReach((id) => shared(id) || upstreamOfAsk.has(id))]),
+    readableIds: new Set([...tuned, ...inReach((id) => shared(id) || reached.has(id))]),
   }
 }
