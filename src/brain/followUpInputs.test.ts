@@ -191,6 +191,32 @@ describe('explicit follow-up context snapshots', () => {
     expect(materializeFollowUpInput(live, 'version', 'large')).toEqual({ ok: false, reason: 'too-large' })
     expect(listFollowUpInputCandidates(live, 'version').map((candidate) => candidate.sourceId)).not.toContain('title')
   })
+  it('sends the Mods in a Group beside its Cards, once, tied to the Group', () => {
+    const before = frozenBoard([], [])
+    const tone = card('tone', '', { kind: 'mod', modV2: createSeedMod('switch'), groupId: 'group' })
+    const member = card('member', 'Group material', { groupId: 'group' })
+    const live = (cards: Card[], extra: Partial<Connection> = {}) => ({ ...before,
+      cards: [...before.cards, card('group', '', { kind: 'group' }), ...cards], connections: [connection('group', 'result', extra)] })
+    const both = added(live([member, tone]), 'group').text
+    expect(both).toContain('### SWITCHES (only for how you use "group")')
+    expect(both.match(/CITE SOURCES/g)).toHaveLength(1)
+    expect(added(live([tone]), 'group').text).toContain('CITE SOURCES')
+    expect(added(live([member, tone], { polarity: 'pushesAgainst' }), 'group').text).not.toContain('CITE SOURCES')
+    expect(state(live([member, tone], { meta: { groupMode: 'compress' } }), 'group')?.state).toBe('empty')
+  })
+
+  it('knows a Full Group from an earlier answer that carried its Mods inside the Group text', () => {
+    const before = frozenBoard(
+      [card('group', '', { kind: 'group' }), card('member', 'Group material', { groupId: 'group' }),
+        card('tone', '', { kind: 'mod', modV2: createSeedMod('switch'), groupId: 'group' })],
+      [connection('group', 'ask', { meta: { groupMode: 'full' } })],
+    )
+    const sent = (text: string) => ({ ...before, runs: [{ ...before.runs[0]!, compiledInstruction: text }] })
+    expect(state(before, 'group')?.state).toBe('already-included')
+    expect(state(sent('## TASK\nGo\n\n## BUILD ON\nOld framing\n- group: 1. member\nType: Note\nTitle: member\nText:\nGroup material\n2. Switches'), 'group')?.state).toBe('already-included')
+    expect(state(sent('## TASK\nGo\n\n## BUILD ON\nOld framing\n- group: 1. member\nSomething else'), 'group')?.state).toBe('changed')
+  })
+
   it('uses a Group saved digest only when its connection requests compression', () => {
     const before = frozenBoard([], [])
     const live: SavedBoard = { ...before, cards: [...before.cards,

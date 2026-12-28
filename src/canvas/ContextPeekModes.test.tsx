@@ -1215,7 +1215,7 @@ describe('budget status', () => {
     expect(budgetStrip()).toBeNull()
   })
 
-  it('validates a cached summary against the Board model and system prompt', async () => {
+  it('keeps a summary written without Guidance for AI, and an older one only while its guidance is unchanged', async () => {
     const user = userEvent.setup()
     const fullText = 'Ambient fact that can be compacted.'
     useGraph.setState(({ settings }) => ({ settings: { ...settings, compactionMode: 'eager', systemPrompt: 'Be precise' } }))
@@ -1245,7 +1245,7 @@ describe('budget status', () => {
     expect(within(row('wire:w-ambient')).getByText(fullText)).toBeVisible()
 
     act(() => useGraph.setState({ compactionSummaries: [summary('')] }))
-    expect(chipText(row('wire:w-ambient'))).toEqual([words.peekStatusPending])
+    expect(chipText(row('wire:w-ambient'))).toEqual([words.peekStatusCompacted])
     act(() => useGraph.setState(({ settings }) => ({ settings: { ...settings, systemPrompt: '' } })))
     expect(chipText(row('wire:w-ambient'))).toEqual([words.peekStatusCompacted])
 

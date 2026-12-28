@@ -97,6 +97,7 @@ export type StreamOptions = {
   reasoningEffort: ReasoningEffort
   systemPrompt: string
   roomRules?: string
+  purpose?: 'summary'
   variationNote?: string
   assets?: CompletionAsset[]
   temperature?: number

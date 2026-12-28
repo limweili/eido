@@ -9,6 +9,7 @@ import {
   buildGroupDigestInstruction,
   DEFAULT_COMPRESSION_PROMPT,
   groupPromptForEditing,
+  groupContentMembers,
   groupRelationshipText,
 } from '../../brain/groupDigestFreshness'
 import { renderModBlockEntry } from '../../brain/modBlock'
@@ -251,7 +252,7 @@ export function GroupContentsReading({
     const group = state.graph().cardById(groupId)
     return group && unreadableCardMessage(group)
   })
-  const members = useGraph(useShallow((state) => state.graph().membersOf(groupId)))
+  const members = useGraph(useShallow((state) => groupContentMembers(state.graph().membersOf(groupId))))
   const relationships = useGroupRelationshipText(groupId)
   if (!exists) {
     return (
@@ -472,6 +473,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
     [id],
   )
   const members = useGraph((state) => groupMemberSemanticProjection(state, id, memberProjectionCache))
+  const compactable = groupContentMembers(members).length > 0
   const output = useOutputForResultCard(id)
   const setCardTitle = useGraph((s) => s.setCardTitle)
   const recordCardContentEdited = useGraph((s) => s.recordCardContentEdited)
@@ -549,7 +551,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
       cancelAiRun(id)
       return
     }
-    if (members.length === 0) return
+    if (!compactable) return
     const started = startLaunch(latestRun)
     setLaunch(started)
     const outcome = await runGroupCompression(id)
@@ -781,7 +783,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
                       promptValue={promptValue}
                       inputRef={promptFieldRef}
                       onSubmit={() => {
-                        if (!runningCompression && members.length > 0) void onRunCompression()
+                        if (!runningCompression && compactable) void onRunCompression()
                       }}
                     />
                     <div className="ask-composer-bar">
@@ -829,7 +831,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
                           icon={primaryActionIcon}
                           className={`ask-primary-btn group-compaction-run ${runningCompression ? 'is-stop' : ''}`}
                           onClick={onRunCompression}
-                          disabled={!runningCompression && members.length === 0}
+                          disabled={!runningCompression && !compactable}
                         />
                       </div>
                     </div>

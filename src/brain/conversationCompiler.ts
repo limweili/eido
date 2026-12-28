@@ -60,6 +60,7 @@ export type SharedContextEntry = {
   label: string
   text: string
   strength?: 'strong' | 'light'
+  groupMode?: ContextEntry['groupMode']
 }
 
 export type ConversationModGuidance = {
@@ -197,6 +198,7 @@ export function resolveConversation(
         label: entry.label,
         text: entry.text,
         strength: entry.relation === 'direct' ? 'strong' : 'light',
+        ...(entry.groupMode ? { groupMode: entry.groupMode } : {}),
       })
     }
     for (const asset of entry.assets) {

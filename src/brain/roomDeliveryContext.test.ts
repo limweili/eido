@@ -237,6 +237,20 @@ describe('Native room privacy', () => {
     expect(mods?.match(/^### .*$/gm)).toEqual(['### own-mod', '### detail-mod (only for how you use "upstream")'])
   })
 
+  it('keeps a Mod inside a private Group with its owner, and frees it when that Group is the perspective', () => {
+    const tone = (id: string, groupId: string) => ({ ...card(id, '', { kind: 'mod' as const, groupId, modV2: { ...createSeedMod('switch'), title: id } }) })
+    const lead = { ...left, id: 'group-seat', noteId: 'crew' }
+    const people = [lead, right]
+    const tuned = scene([...board.cards.filter(c => c.id !== 'ask' && c.id !== 'left'),
+      card('crew', '', { kind: 'group' }), card('member', 'Crew fact', { groupId: 'crew' }), tone('crew-mod', 'crew'),
+      card('notes', '', { kind: 'group' }), card('detail', 'Crew detail', { groupId: 'notes' }), tone('notes-mod', 'notes'),
+    ], [feed('crew'), feed('right'), feed('common'), feed('notes', 'crew')])
+    const own = turn(tuned, [], people, lead).current
+    expect(own.mods?.match(/^### .*$/gm)).toEqual(['### crew-mod', '### notes-mod (only for how you use "notes")'])
+    expect(own.lead).not.toContain('crew-mod')
+    expect(text(turn(tuned, [], people, right).current)).not.toMatch(/crew-mod|notes-mod|Crew/)
+  })
+
   it('gives a Mod on an AI Card to that AI alone, and a Mod on a shared Note to everyone', () => {
     const tone = (id: string) => ({ ...card(id, '', { kind: 'mod' as const, modV2: { ...createSeedMod('switch'), title: id } }) })
     const tuned = scene([...board.cards.filter(c => c.id !== 'ask'), tone('left-mod'), tone('upstream-mod'), tone('common-mod')], [

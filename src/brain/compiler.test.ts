@@ -187,7 +187,7 @@ describe('group-aware compiler', () => {
       { ...emptied, cards: emptied.cards.filter((card) => card.groupId !== 'group-1') },
       'ask-1',
     )
-    expect(compiled.text).toContain('<card title="Brand voice" strength="strong">\nKEYLESS-DIGEST: kept as written.\n</card>')
+    expect(compiled.text).toContain('<card title="Brand voice" strength="strong" summarized="true">\nKEYLESS-DIGEST: kept as written.\n</card>')
   })
 
   it('puts a negative Compress group in already explored anti-context', () => {
@@ -206,7 +206,7 @@ describe('group-aware compiler', () => {
 
     expect(compiled.sections.alreadyExplored).toHaveLength(1)
     expect(compiled.sections.alreadyExplored[0].text).toBe('Never sound like a generic SaaS page.')
-    expect(compiled.text).toContain('<card title="Brand voice" strength="avoid">\nNever sound like a generic SaaS page.\n</card>')
+    expect(compiled.text).toContain('<card title="Brand voice" strength="avoid" summarized="true">\nNever sound like a generic SaaS page.\n</card>')
   })
 
   it('honours context ordering for a group connection', () => {

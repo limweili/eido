@@ -143,7 +143,10 @@ export function debateSpeakerSeat(
     && (read.has(card.id) || (card.groupId && read.has(card.groupId)))).map(card => card.id))
   const askId = board.connections.find(wire => 'wire:' + wire.id === participant.id)?.to.cardId
   const wires = board.connections.filter(wire => wire.role === 'modifies' && wire.polarity === 'helps')
-  const mods = board.cards.filter(card => isV2ModCard(card) && wires.some(wire => wire.from.cardId === card.id && tuned.has(wire.to.cardId))
-    && !wires.some(wire => wire.from.cardId === card.id && wire.to.cardId === askId))
+  const mods = board.cards.filter(card => isV2ModCard(card)
+    && (wires.some(wire => wire.from.cardId === card.id && tuned.has(wire.to.cardId))
+      ? !wires.some(wire => wire.from.cardId === card.id && wire.to.cardId === askId)
+      : card.groupId !== undefined && read.has(card.groupId)
+        && !board.connections.some(wire => wire.from.cardId === card.id && wire.to.cardId === askId)))
   return { note, privateNotes, mods }
 }

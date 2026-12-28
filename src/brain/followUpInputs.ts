@@ -9,7 +9,10 @@ import { stableContentHash } from '../shared/stableHash'
 import { snapshotModValues } from '../mods/snapshot'
 import { renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
-import { renderModBlockEntry } from './modBlock'
+import { groupContentMembers, groupMemberCompressionText } from './groupDigestFreshness'
+import { membersOf } from '../graph/graphHelpers'
+import { renderModBlockEntry, renderModsBlock } from './modBlock'
+import { quotedNames } from './modScope'
 import { completedDiscussion } from './followUpDelivery'
 import { createSourceContextSnapshot } from './sourceContext'
 
@@ -140,7 +143,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
     : connection?.strength === 'weak' ? 'light' : 'direct'
   const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
   const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
-  const { entry, sourceVersion, body, links, assets, title, text, fingerprint, sourceHash, tooLarge } =
+  const { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge } =
     projectCard(context, card, connection, groupMode, role)
   const prior = context.previous.get(card.id)
   const originallySelected = context.run.askAiCardId === card.id
@@ -150,8 +153,9 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const sawOriginal = originallySelected && !originallyDropped
   const originalMatches = sawOriginal && (original ? original.hash === sourceHash : assets.length === 0)
   const originalFull = originalMatches && links.length === 0
-    && originalContains(context.run, card, entry, body, role)
-  const state: FollowUpInputState = !body.trim() && assets.length === 0 && links.length === 0 ? 'empty'
+    && originalContains(context, card, entry, body, role)
+  const onlyMods = groupMods !== '' && !groupContentMembers(context.graph.membersOf(card.id)).length
+  const state: FollowUpInputState = !body.trim() && assets.length === 0 && links.length === 0 && !onlyMods ? 'empty'
     : tooLarge ? 'too-large'
       : prior ? prior.fingerprint === fingerprint ? 'already-included' : 'changed'
         : originalFull ? 'already-included' : sawOriginal && originallySummarized ? 'summarized'
@@ -159,7 +163,7 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const replaces = prior?.fingerprint ?? (sawOriginal ? original?.hash : undefined)
   return {
     candidate: {
-      sourceId: card.id, title, kind: card.kind, preview: [body, ...links].filter(Boolean).join('\n\n').slice(0, 220),
+      sourceId: card.id, title, kind: card.kind, preview: [body, ...links, groupMods].filter(Boolean).join('\n\n').slice(0, 220),
       state, suggested: context.connections.has(card.id) || Boolean(prior) || sawOriginal,
       role, ...(sourceVersion ? { versionNumber: sourceVersion.number } : {}), assetCount: assets.length,
     },
@@ -207,8 +211,9 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
   const groupLabel = groupMode === 'compress' ? ' · saved digest' : groupMode === 'full' ? ' · current members' : ''
   const framing = role === 'avoid' ? ALREADY_EXPLORED_FRAMING : role === 'light' ? INFLUENCES_FRAMING
     : role === 'mod' ? 'Apply these explicitly added Mod settings to this follow-up.' : BUILD_ON_FRAMING
+  const groupMods = card.kind === 'group' && role !== 'avoid' ? groupModsText(context.board, card, title) : ''
   const text = [
-    `${title} (${card.kind}${versionLabel}${groupLabel})`, framing, body, ...links,
+    `${title} (${card.kind}${versionLabel}${groupLabel})`, framing, body, ...links, groupMods,
     connection?.reason && role === 'avoid' ? `Reason this path died: ${connection.reason}` : '',
     assets.length ? `Attachments: ${assets.map((asset) => `${asset.name} (${asset.kind})`).join(', ')}` : '',
   ].filter(Boolean).join('\n\n')
@@ -222,10 +227,16 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
   const fingerprint = tooLarge ? '' : stableContentHash({ role, groupMode, versionNumber: sourceVersion?.number, text, assets })
   const sourceHash = tooLarge ? undefined
     : createSourceContextSnapshot(context.board, [{ cardId: card.id, groupMode }]).sources[0]?.hash
-  return { entry, sourceVersion, body, links, assets, title, text, fingerprint, sourceHash, tooLarge }
+  return { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge }
 }
 
-function originalContains(run: RunRecord, card: Card, entry: ContextEntry, body: string, role: FollowUpInputCandidate['role']): boolean {
+function groupModsText(board: SavedBoard, group: Card, title: string): string {
+  const mods = membersOf(board, group.id).flatMap((member) => isV2ModCard(member)
+    ? [{ ...readModContext(member.modV2), ...(quotedNames([title]) ? { scope: quotedNames([title]) } : {}) }] : [])
+  return renderModsBlock(mods) ?? ''
+}
+
+function originalContains({ run, board, graph }: InputContext, card: Card, entry: ContextEntry, body: string, role: FollowUpInputCandidate['role']): boolean {
   const sent = run.compiledInstruction
   if (card.id === run.askAiCardId) return sent.includes(renderTask(body))
   if (role === 'mod') {
@@ -234,7 +245,12 @@ function originalContains(run: RunRecord, card: Card, entry: ContextEntry, body:
       && stableContentHash(applied.controlValues) === stableContentHash(snapshotModValues(card.modV2))
   }
   const strength = role === 'direct' ? 'strong' : role
-  return sent.includes(renderCard(entry, strength)) || legacySection(sent, role).includes(legacyBullet(entry, role))
+  const legacy = legacySection(sent, role)
+  if (sent.includes(renderCard(entry, strength)) || legacy.includes(legacyBullet(entry, role))) return true
+  const members = entry.groupMode === 'full' ? graph.membersOf(card.id) : []
+  const content = groupContentMembers(members)
+  return content.length > 0 && content.length < members.length && legacy !== ''
+    && content.every((member) => legacy.includes(groupMemberCompressionText(board, member)))
 }
 
 const LEGACY_HEADINGS = { direct: '## BUILD ON', light: '## INFLUENCES', avoid: '## ALREADY EXPLORED' } as const

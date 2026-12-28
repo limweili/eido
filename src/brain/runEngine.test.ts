@@ -239,6 +239,47 @@ describe('runEngine Ask AI', () => {
   })
 })
 
+describe('Group summaries and Mods', () => {
+  const tone = () => card('tone', 'mod', { groupId: 'group', modV2: createSeedMod('switch') })
+  const calls: Array<{ text: string; systemPrompt: string; purpose?: string }> = []
+  const stream: CompletionStream = async (instruction, opts) => {
+    calls.push({ text: instruction, systemPrompt: opts.systemPrompt, purpose: opts.purpose })
+    opts.onChunk('done')
+    return 'done'
+  }
+  const seed = (withNote: boolean) => useGraph.setState({
+    cards: [
+      card('ask', 'askAi', { blocks: [{ id: 'ask-b', text: 'Go.' }] }),
+      card('group', 'group', { title: 'Research' }),
+      ...(withNote ? [card('note', 'note', { groupId: 'group', blocks: [{ id: 'note-b', text: 'A member thought.' }] })] : []),
+      tone(),
+    ],
+    connections: [feed('group-ask', 'group', 'ask', { groupMode: 'compress' })],
+    settings: { ...useGraph.getState().settings, systemPrompt: 'Be warm.' },
+  })
+  beforeEach(() => { calls.length = 0 })
+
+  it('summarizes the Cards alone and sends the Mod live with the answer', async () => {
+    seed(true)
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ systemPrompt: '', purpose: 'summary' })
+    expect(calls[0]!.text).toContain('A member thought.')
+    expect(calls[0]!.text).not.toMatch(/Mod|CITE SOURCES/)
+    expect(calls[1]).toMatchObject({ systemPrompt: 'Be warm.', purpose: undefined })
+    expect(calls[1]!.text).toContain('### SWITCHES (only for how you use "Research")')
+    const digest = useGraph.getState().runs.find((run) => run.kind === 'groupDigest')!
+    expect(digest.usedCardIds).toEqual(['note'])
+  })
+
+  it('makes no summary call for a Group that holds only Mods', async () => {
+    seed(false)
+    expect(await runCard('ask', { stream })).toMatchObject({ ok: true, status: 'done' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.text).toContain('CITE SOURCES')
+  })
+})
+
 describe('runEngine cancellation', () => {
   it('stops an active Ask AI stream and keeps partial output as a canceled provisional version', async () => {
     useGraph.setState({
@@ -447,7 +488,8 @@ describe('runEngine context budget', () => {
 
     expect(outcome).toMatchObject({ ok: true, status: 'done' })
     expect(calls.compaction).toHaveLength(0)
-    expect(calls.main[0]).not.toContain('A fact worth keeping. A fact worth keeping.')
+    expect(calls.main[0]!.match(/A fact worth keeping\./g)!.length).toBeLessThan(4)
+    expect(calls.main[0]).toContain('(Left out to save space: "A fact worth keeping.')
 
     const run = useGraph.getState().runs.find((r) => r.status === 'done')!
     expect(run.contextBudget?.droppedCardIds).toEqual(['huge-note'])

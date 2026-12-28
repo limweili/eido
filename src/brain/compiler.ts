@@ -22,7 +22,7 @@ import { debateSharedBoard } from './roomPrivacy'
 import { askInlineOutputText, askOutputMessageCount, resolvedLegacyResultOutput } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
 import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from './leftOut'
-import { chosenDigestVersion, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
+import { chosenDigestVersion, groupContentMembers, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
 import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { modScope } from './modScope'
@@ -40,6 +40,7 @@ export type CompiledInstruction = {
     influences: ContextEntry[]
     alreadyExplored: ContextEntry[]
     leftOut?: string
+    omitted?: string[]
     task: string
   }
   preview: {
@@ -184,11 +185,13 @@ function groupLeftOut(board: SavedBoard, group: Card, members: readonly Card[]):
 
 function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionGroupMode): string {
   const members = membersOf(board, group.id)
+  const content = groupContentMembers(members)
+  if (members.length && !content.length) return groupLeftOut(board, group, members)
   if (groupMode === 'compress') {
     const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : chosenOutputText(board, group.id)
     return digest || !members.length ? withLeftOut(digest, groupLeftOut(board, group, members)) : ''
   }
-  const memberText = members
+  const memberText = content
     .map((member) => {
       const label = contextLabel(board, member)
       const text = groupMemberCompressionText(board, member)
@@ -251,7 +254,7 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
       hop,
       groupMode: mode,
       reason,
-      memberLabels: members.map((member) => contextLabel(board, member)),
+      memberLabels: groupContentMembers(members).map((member) => contextLabel(board, member)),
       strength,
       orderIndex,
       budgetStatus,
@@ -306,6 +309,7 @@ function assembleConnectedThought(
   contextPolicy: ContextPolicy = CONNECTED_THOUGHT_POLICY,
 ): CompiledInstruction {
   const selection = gatherContext(board, askAiCardId, contextPolicy)
+  const modIsChosen = (id: string) => modCards.some(({ card }) => card.id === id)
   const strongChain = strongChainCardIds(board, selection)
   const askCard = cardById(board, askAiCardId)
 
@@ -353,6 +357,13 @@ function assembleConnectedThought(
     }
   }
 
+  for (const { card: group, groupMode, hop } of [...directHelps, ...lightHelps].sort((a, b) => a.orderIndex - b.orderIndex)) {
+    for (const member of groupMode ? membersOf(board, group.id) : []) {
+      if (!isV2ModCard(member) || modIsChosen(member.id)
+        || board.connections.some((wire) => wire.from.cardId === member.id && wire.to.cardId === askAiCardId)) continue
+      modCards.push({ card: member, connectionId: '', connectionLabel: `From ${contextLabel(board, group)}`, hop: hop + 1 })
+    }
+  }
   const scopeLabels = new Map<string, string>()
   for (const { card, groupMode } of [...directHelps, ...lightHelps]) {
     for (const member of groupMode ? membersOf(board, card.id) : []) {
@@ -503,6 +514,12 @@ function assembleConnectedThought(
       sections.influences = apply(sections.influences)
       sections.alreadyExplored = apply(sections.alreadyExplored)
     }
+  }
+
+  if (budget?.droppedCardIds.length) {
+    sections.omitted = selectedContextEntries
+      .filter((entry) => budget?.droppedCardIds.includes(entry.cardId))
+      .map((entry) => entry.label)
   }
 
   const text = assembleInstruction(sections)

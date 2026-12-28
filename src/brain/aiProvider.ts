@@ -173,6 +173,7 @@ const FILE_GUIDANCE =
 const SOURCE_GUIDANCE = 'Name a web source by its site. Link only its normal page address, never a long redirect link.'
 
 function harnessPrompt(instruction: string, options: StreamOptions, files: boolean): string {
+  if (options.purpose === 'summary') return instruction
   return [
     eidoSystemPrompt(options),
     files ? FILE_GUIDANCE : '',

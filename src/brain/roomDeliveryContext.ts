@@ -8,7 +8,7 @@ import {
 } from './askV3Prompt'
 import { CARDS_HEADING, renderCardsBlock } from './cardBlock'
 import type { CompiledAsset, CompiledInstruction } from './compiler'
-import { groupDigestCacheKey } from './groupDigestFreshness'
+import { groupContentMembers, groupDigestCacheKey } from './groupDigestFreshness'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { validRoomContextReceipt, type RoomContextReceipt } from './roomContextReceipt'
 
@@ -65,7 +65,7 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     const card = cardById(shared, entry.cardId)
     if (!card) continue
     const compact = card.kind === 'group' && entry.groupMode === 'compress'
-    if (!entry.text.trim() && !entry.assets.length && (!compact || !membersOf(shared, card.id).length)) continue
+    if (!entry.text.trim() && !entry.assets.length && (!compact || !groupContentMembers(membersOf(shared, card.id)).length)) continue
     if (card.kind === 'group') trackMembers(shared, card)
     const source = compact ? groupKey(shared, card) : compiled.compactionInputs?.[card.id] ?? entry.text
     track(card.id, [entry.relation, entry.label, source, entry.groupMode, entry.assets,
@@ -108,7 +108,7 @@ export function roomDeliveryContext(input: Input) {
       buildOn: sections.buildOn.filter(include),
       influences: sections.influences.filter(include),
       alreadyExplored: sections.alreadyExplored.filter(include),
-      ...(changed.size && sections.leftOut ? { leftOut: sections.leftOut } : {}),
+      ...(changed.size ? { leftOut: sections.leftOut, omitted: sections.omitted } : {}),
     } : sections, group ? SHARED_CARDS_HEADING : CARDS_HEADING)
     const own = !update || (receipt.seat && changed.has(receipt.seat)) ? brief : ''
     return {

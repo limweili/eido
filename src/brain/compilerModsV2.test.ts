@@ -138,6 +138,7 @@ describe('v2 Mods in Ask compilation', () => {
     })
 
     expect(compiled.text).toBe(
+      `## CARDS\n(Left out to save space: "${noteText.slice(0, 57)}…".)\n\n` +
       '## MODS\n\n### AUDIENCE\n' +
       'How to read it: The option the user chose.\n' +
       '- AUDIENCE: FOUNDER.\n\n' +
@@ -169,6 +170,48 @@ describe('v2 Mods in Ask compilation', () => {
       const wires = (groupMode: 'full' | 'compress') => [connection('w', 'pack', { meta: { groupMode } }), tunes('t', 'facts')]
       expect(heading(cards, wires('full'))).toBe('### SWITCHES (only for how you use "Facts")')
       expect(heading(cards, wires('compress'))).toBe('### SWITCHES (only for how you use "Research")')
+    })
+  })
+
+  describe('Mods inside a Group', () => {
+    const facts = card('facts', 'note', 'Sourdough only.', { title: 'Facts', groupId: 'pack' })
+    const inside = card('tone', 'mod', '', { modV2: createSeedMod('switch'), groupId: 'pack' })
+    const pack = card('pack', 'group', '', { title: 'Research' })
+    const compile = (cards: Card[], wires: Connection[], digest = '') => gatherConnectedThought({
+      ...board([card('ask', 'askAi', 'Go'), pack, ...cards], wires),
+      outputs: digest ? [{ id: 'o', resultCardId: 'pack', chosenVersionId: 'v', versions: [{ id: 'v', number: 1, text: digest, createdAt: '', fromRunId: 'r', digestKey: 'k' }] }] : [],
+    }, 'ask')
+    const wire = (groupMode: 'full' | 'compress', extra: Partial<Connection> = {}) => connection('w', 'pack', { meta: { groupMode }, ...extra })
+    const block = '## MODS\n\n### SWITCHES (only for how you use "Research")\nHow to read it: These are on.\n- CITE SOURCES.\n- END WITH A SUMMARY.'
+
+    it('sends the Mod live and once, tied to the Group, whether the Group is Full or Compacted', () => {
+      for (const [mode, digest] of [['full', ''], ['compress', 'Bread digest.']] as const) {
+        const compiled = compile([facts, inside], [wire(mode)], digest)
+        expect(compiled.text, mode).toContain(block)
+        expect(compiled.text.match(/CITE SOURCES/g), mode).toHaveLength(1)
+        expect(compiled.text, mode).not.toContain('Type: Mod')
+        expect(compiled.modIds, mode).toEqual(['tone'])
+        expect(compiled.appliedMods, mode).toHaveLength(1)
+        expect(compiled.usedConnectionIds, mode).toEqual(['w'])
+      }
+    })
+
+    it('works for a Group that holds only Mods, without asking for a summary', () => {
+      const compiled = compile([inside], [wire('compress')], 'Old digest with CITE SOURCES')
+      expect(compiled.text).toBe(`${block}\n\n## TASK\nGo`)
+    })
+
+    it('lets a direct wire win, and sends nothing from an Avoid Group or through an Avoid wire', () => {
+      const direct = connection('t', 'tone', { role: 'modifies' })
+      expect(compile([facts, inside], [wire('full'), direct]).text).toContain('### SWITCHES\n')
+      expect(compile([facts, inside], [wire('full'), direct]).text.match(/CITE SOURCES/g)).toHaveLength(1)
+      expect(compile([facts, inside], [wire('full', { polarity: 'pushesAgainst' })]).text).not.toContain('CITE SOURCES')
+      expect(compile([facts, inside], [wire('full'), { ...direct, polarity: 'pushesAgainst' }]).text).not.toContain('CITE SOURCES')
+    })
+
+    it('names the member Card when the Mod is wired to one', () => {
+      const tuned = connection('t', 'tone', { to: { cardId: 'facts' }, role: 'modifies' })
+      expect(compile([facts, inside], [wire('full'), tuned]).text).toContain('### SWITCHES (only for how you use "Facts")')
     })
   })
 

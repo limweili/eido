@@ -5,8 +5,6 @@ import {
 import { cardLabel, cardText, chosenVersion, membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
 import { unreadableCard } from '../graph/unreadable'
-import type { Mod, ModKind } from '../mods/model'
-import { readModContext } from '../mods/prompt'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import { stableContentHash } from '../shared/stableHash'
 import { isSingleAnswer, readAskV3State } from './askMode'
@@ -15,14 +13,21 @@ import { followUpDiscussionSection } from './followUpThread'
 import { leftOutLine, sendableAssets } from './leftOut'
 
 export const DEFAULT_COMPRESSION_PROMPT =
-  'Compact these cards into a short, useful version. Keep the useful distinctions, preserve constraints, and do not add new ideas.'
+  'Shorten these Cards so another AI can use them in place of the originals. Keep each Card\'s name and every fact, '
+  + 'number, requirement, decision and ruled-out direction. Cut repetition. Add nothing.'
 
-const LEGACY_DEFAULT_COMPRESSION_PROMPT =
-  'Compress these cards into a short, useful version. Keep the useful distinctions, preserve constraints, and do not add new ideas.'
+const RETIRED_DEFAULT_COMPRESSION_PROMPTS: readonly string[] = [
+  'Compact these cards into a short, useful version. Keep the useful distinctions, preserve constraints, and do not add new ideas.',
+  'Compress these cards into a short, useful version. Keep the useful distinctions, preserve constraints, and do not add new ideas.',
+]
+
+export function groupContentMembers<T extends Pick<Card, 'kind'>>(members: readonly T[]): T[] {
+  return members.filter((member) => member.kind !== 'mod')
+}
 
 export function groupPromptForEditing(group: Pick<Card, 'compressionPrompt'>): string {
   if (group.compressionPrompt === undefined) return DEFAULT_COMPRESSION_PROMPT
-  if (group.compressionPrompt === LEGACY_DEFAULT_COMPRESSION_PROMPT) return DEFAULT_COMPRESSION_PROMPT
+  if (RETIRED_DEFAULT_COMPRESSION_PROMPTS.includes(group.compressionPrompt)) return DEFAULT_COMPRESSION_PROMPT
   return group.compressionPrompt
 }
 
@@ -31,12 +36,6 @@ export function compressionPromptFor(group: Pick<Card, 'compressionPrompt'>): st
 }
 
 export function groupMemberCompressionText(board: SavedBoard, member: Card): string {
-  return memberCompressionText(board, member, 'current')
-}
-
-type TreatmentWording = 'current' | 'legacy'
-
-function memberCompressionText(board: SavedBoard, member: Card, treatmentWording: TreatmentWording): string {
   const parts: string[] = []
   const title = member.title?.trim()
   const text = cardText(member)
@@ -75,24 +74,6 @@ function memberCompressionText(board: SavedBoard, member: Card, treatmentWording
       break
     }
 
-    case 'mod':
-      parts.push('Type: Mod')
-      if (title) parts.push(`Title: ${title}`)
-      if (member.modV2) {
-        const context = readModContext(member.modV2)
-        const treatment = treatmentWording === 'legacy'
-          ? legacyAutomaticTreatment(member.modV2) ?? context.treatment
-          : context.treatment
-        parts.push(`Mod title: ${context.title}`)
-        parts.push(`How to read it: ${treatment}`)
-        parts.push(
-          context.sentences.length
-            ? `Statements:\n${context.sentences.map((sentence) => `- ${sentence.text}`).join('\n')}`
-            : 'Statements: (none)',
-        )
-      }
-      break
-
     case 'result': {
       parts.push('Type: Result')
       if (title) parts.push(`Title: ${title}`)
@@ -127,39 +108,25 @@ function memberCompressionText(board: SavedBoard, member: Card, treatmentWording
   return parts.join('\n')
 }
 
-export function groupDigestInput(board: SavedBoard, group: Card, members: Card[]): string {
-  return digestInputFor(board, group, members, 'current')
-}
-
-function digestInputFor(
-  board: SavedBoard,
-  _group: Card,
-  members: Card[],
-  treatmentWording: TreatmentWording,
-): string {
-  return members
-    .map((member, index) => {
-      const label = digestCardLabel(member, board)
-      const text = memberCompressionText(board, member, treatmentWording)
-      return `${index + 1}. ${label}\n${text}`
-    })
+export function groupDigestInput(board: SavedBoard, _group: Card, members: readonly Card[]): string {
+  return groupContentMembers(members)
+    .map((member, index) => `${index + 1}. ${digestCardLabel(member, board)}\n${groupMemberCompressionText(board, member)}`)
     .join('\n\n')
     .trim()
 }
 
-export function buildGroupDigestInstruction(board: SavedBoard, group: Card, members: Card[]): string {
-  return digestInstruction(board, group, members, compressionPromptFor(group), CURRENT_DIGEST_WORDING, 'current')
+export function buildGroupDigestInstruction(board: SavedBoard, group: Card, members: readonly Card[]): string {
+  return digestInstruction(board, group, members, compressionPromptFor(group), CURRENT_DIGEST_WORDING)
 }
 
 function digestInstruction(
   board: SavedBoard,
   group: Card,
-  members: Card[],
+  members: readonly Card[],
   prompt: string,
   wording: DigestWording,
-  treatmentWording: TreatmentWording,
 ): string {
-  const input = digestInputFor(board, group, members, treatmentWording) || '(No cards in this group.)'
+  const input = groupDigestInput(board, group, members) || '(No cards in this group.)'
   const relationships = groupRelationshipText(board, group, members) || '(No direct relationships inside this group.)'
   return (
     `${prompt}\n\n` +
@@ -176,7 +143,7 @@ export function groupRelationshipText(
   _group: Card,
   members: readonly Card[],
 ): string {
-  const memberById = new Map(members.map((member) => [member.id, member] as const))
+  const memberById = new Map(groupContentMembers(members).map((member) => [member.id, member] as const))
   const lines: string[] = []
   for (const connection of board.connections) {
     const from = memberById.get(connection.from.cardId)
@@ -199,7 +166,7 @@ export function groupDigestCacheKey(
   members: Card[],
   model?: string,
 ): string {
-  return digestCacheKeyFor(board, group, members, model, buildGroupDigestInstruction(board, group, members))
+  return digestCacheKeyFor(board, group, members, model, buildGroupDigestInstruction(board, group, members), '')
 }
 
 function digestCacheKeyFor(
@@ -208,6 +175,7 @@ function digestCacheKeyFor(
   members: Card[],
   model: string | undefined,
   instruction: string,
+  systemPrompt: string,
 ): string {
   const assets = members.flatMap((member) => sendableAssets(member).map((asset) => ({
     kind: asset.kind,
@@ -222,7 +190,7 @@ function digestCacheKeyFor(
     provider: settings.provider,
     model: model ?? group.model ?? '',
     reasoningEffort: settings.reasoningEffort,
-    systemPrompt: boardAiSettingsOf(board)?.systemPrompt ?? '',
+    systemPrompt,
     temperature: 0.2,
     assets,
   }
@@ -237,52 +205,23 @@ export function groupDigestCompatibleCacheKeys(
 ): Iterable<string> {
   return {
     *[Symbol.iterator]() {
-      const prompts = equivalentCompressionPrompts(group)
-      const treatmentWordings: TreatmentWording[] = members.some(
-        (member) => member.kind === 'mod' && member.modV2 && legacyAutomaticTreatment(member.modV2) !== undefined,
-      )
-        ? ['current', 'legacy']
-        : ['current']
-      const seen = new Set<string>()
-      for (const treatmentWording of treatmentWordings) {
-        for (const wording of [CURRENT_DIGEST_WORDING, ...LEGACY_DIGEST_WORDINGS]) {
-          for (const prompt of prompts) {
-            const key = digestCacheKeyFor(
-              board,
-              group,
-              members,
-              model,
-              digestInstruction(board, group, members, prompt, wording, treatmentWording),
-            )
-            if (seen.has(key)) continue
-            seen.add(key)
-            yield key
-          }
+      yield groupDigestCacheKey(board, group, members, model)
+      if (members.some((member) => member.kind === 'mod')) return
+      const systemPrompt = boardAiSettingsOf(board)?.systemPrompt ?? ''
+      for (const wording of LEGACY_DIGEST_WORDINGS) {
+        for (const prompt of legacyCompressionPrompts(group)) {
+          yield digestCacheKeyFor(
+            board, group, members, model, digestInstruction(board, group, members, prompt, wording), systemPrompt,
+          )
         }
       }
     },
   }
 }
 
-const LEGACY_AUTOMATIC_TREATMENTS: Partial<Record<ModKind, string>> = {
-  slider: 'Each value runs 0 to 100 \u2014 0 not at all, 100 as much as possible.',
-  dial: 'Each value runs 0 to 100 \u2014 0 not at all, 100 as much as possible.',
-  pad: 'One position on two axes. Each axis runs 0 to 100 between its two named ends \u2014 read both axes together.',
-  matrix: 'Each value applies only where it is named. Anything unmentioned is left out on purpose \u2014 do not fill it in.',
-}
-
-function legacyAutomaticTreatment(mod: Mod): string | undefined {
-  if (mod.treatOverride?.trim()) return undefined
-  return LEGACY_AUTOMATIC_TREATMENTS[mod.kind]
-}
-
-function equivalentCompressionPrompts(group: Pick<Card, 'compressionPrompt'>): string[] {
+function legacyCompressionPrompts(group: Pick<Card, 'compressionPrompt'>): readonly string[] {
   const current = compressionPromptFor(group)
-  const stored = group.compressionPrompt?.trim() ?? ''
-  const usesDefault =
-    !stored || stored === DEFAULT_COMPRESSION_PROMPT || stored === LEGACY_DEFAULT_COMPRESSION_PROMPT
-  if (!usesDefault) return [current]
-  return [...new Set([current, DEFAULT_COMPRESSION_PROMPT, LEGACY_DEFAULT_COMPRESSION_PROMPT])]
+  return current === DEFAULT_COMPRESSION_PROMPT ? RETIRED_DEFAULT_COMPRESSION_PROMPTS : [current]
 }
 
 export function chosenDigestVersion(output: Output | undefined) {
@@ -358,17 +297,18 @@ function versionText(version: OutputVersion, chosen: boolean): string {
 
 type DigestWording = Readonly<{ guide: string; closing: string }>
 
-function cardTypeGuide(askLine: string, resultLine: string, connectionLine: string): string {
+function cardTypeGuide(askLine: string, resultLine: string, connectionLine: string, modLine = ''): string {
   return [
     '- Note: source material, facts, observations, or constraints written by the user.',
     askLine,
     resultLine,
-    '- Mod: hand-set guidance. Read its treatment first, then its statements in order.',
+    modLine,
     '- Title: a board label. Ignore it unless the user deliberately includes its text.',
     connectionLine,
-  ].join('\n')
+  ].filter(Boolean).join('\n')
 }
 
+const LEGACY_MOD_GUIDE = '- Mod: hand-set guidance. Read its treatment first, then its statements in order.'
 const ASK_AI_GUIDE =
   '- Ask AI: a question or action and, when present, its AI-generated Output; compact the settled Output when present, otherwise treat the question as intent.'
 const LEGACY_ASK_AI_GUIDE =
@@ -376,6 +316,8 @@ const LEGACY_ASK_AI_GUIDE =
 const RESULT_GUIDE =
   '- Result: AI-generated output from an earlier run; compact the text itself, especially the chosen version.'
 const CONNECTION_GUIDE =
+  '- Connection: a directed relationship. Strong Connections are primary support; Light Connections are secondary support; Avoid Connections are tensions or constraints.'
+const PREVIOUS_CONNECTION_GUIDE =
   '- Connection: a directed relationship. Strong positive connections are primary support; Light positive connections are secondary support; Avoid connections are tensions or constraints; Mod connections adjust how the target should be interpreted.'
 const COMPACTED_CLOSING = 'Return only the compacted version.'
 
@@ -388,11 +330,15 @@ const LEGACY_CONNECTION_GUIDE =
   '- Connection: a directed relationship. Strong positive connections are primary support; weak positive connections are secondary support; negative connections are tensions or constraints; Mod connections adjust how the target should be interpreted.'
 const LEGACY_DIGEST_WORDINGS: readonly DigestWording[] = [
   {
-    guide: cardTypeGuide(LEGACY_ASK_AI_GUIDE, RESULT_GUIDE, CONNECTION_GUIDE),
+    guide: cardTypeGuide(ASK_AI_GUIDE, RESULT_GUIDE, PREVIOUS_CONNECTION_GUIDE, LEGACY_MOD_GUIDE),
     closing: COMPACTED_CLOSING,
   },
   {
-    guide: cardTypeGuide(LEGACY_ASK_AI_GUIDE, RESULT_GUIDE, LEGACY_CONNECTION_GUIDE),
+    guide: cardTypeGuide(LEGACY_ASK_AI_GUIDE, RESULT_GUIDE, PREVIOUS_CONNECTION_GUIDE, LEGACY_MOD_GUIDE),
+    closing: COMPACTED_CLOSING,
+  },
+  {
+    guide: cardTypeGuide(LEGACY_ASK_AI_GUIDE, RESULT_GUIDE, LEGACY_CONNECTION_GUIDE, LEGACY_MOD_GUIDE),
     closing: COMPACTED_CLOSING,
   },
   {
@@ -400,6 +346,7 @@ const LEGACY_DIGEST_WORDINGS: readonly DigestWording[] = [
       LEGACY_ASK_AI_GUIDE,
       '- Result: AI-generated output from an earlier run; compress the text itself, especially the chosen version.',
       LEGACY_CONNECTION_GUIDE,
+      LEGACY_MOD_GUIDE,
     ),
     closing: 'Return only the compressed version.',
   },
@@ -428,7 +375,6 @@ function digestCardLabel(
   card: Card,
   board?: Pick<SavedBoard, 'connections'> & Partial<Pick<SavedBoard, 'cards' | 'outputs' | 'runs'>>,
 ): string {
-  if (card.kind === 'mod' && card.modV2?.title.trim()) return card.modV2.title.trim()
   if (card.kind === 'askAi' && !card.title?.trim()) {
     let hasInlineAnswer = false
     let prompt: string | undefined

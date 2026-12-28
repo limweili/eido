@@ -191,7 +191,7 @@ function headerCount() {
 }
 
 describe('owned context surfaces', () => {
-  it('validates the cached compaction preview against the Board model and guidance', () => {
+  it('validates the cached compaction preview against the Board model, whatever the guidance', () => {
     const fullText = 'Ambient fact that can be compacted.'
     useGraph.setState((state) => ({
       cards: [
@@ -229,8 +229,8 @@ describe('owned context surfaces', () => {
     expect(within(rowByConnection('a')).queryByText(fullText)).toBeNull()
 
     act(() => useGraph.setState(({ settings }) => ({ settings: { ...settings, systemPrompt: 'Be precise' } })))
-    expect(within(rowByConnection('a')).getByText(words.peekStatusPending)).toBeVisible()
-    expect(budget()).toHaveTextContent(/^1 to compact to fit$/)
+    expect(within(rowByConnection('a')).getByText(words.peekStatusCompacted)).toBeVisible()
+    expect(budget()).toHaveTextContent(/^1 compacted to fit$/)
     act(() => useGraph.setState(({ settings }) => ({ settings: { ...settings, systemPrompt: '' } })))
     expect(within(rowByConnection('a')).getByText(words.peekStatusCompacted)).toBeVisible()
 

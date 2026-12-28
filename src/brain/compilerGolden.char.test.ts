@@ -158,7 +158,7 @@ describe('compiler golden prompts (Cards, then Task)', () => {
       'Use tangible workflow details.',
       '</card>',
       '',
-      '<card title="Prior research" strength="strong">',
+      '<card title="Prior research" strength="strong" summarized="true">',
       'Digest: local-first users want visible provenance.',
       '</card>',
       '',
@@ -204,7 +204,7 @@ describe('compiler golden prompts (Cards, then Task)', () => {
 
     expect(compiled.text).toBe([
       '## CARDS',
-      '<card title="Ambient detail" strength="light">',
+      '<card title="Ambient detail" strength="light" summarized="true">',
       'Compact light summary: keep this only as atmosphere.',
       '</card>',
       '',

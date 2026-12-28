@@ -13,6 +13,7 @@ export type OpenRouterCompletionOptions = Readonly<{
   systemPrompt: string
   roomRules?: string
   variationNote?: string
+  purpose?: 'summary'
   assets?: readonly OpenRouterCompletionAsset[]
   temperature?: number
 }>
@@ -48,7 +49,7 @@ export function buildOpenRouterCompletionBody(
     reasoning: { effort: options.reasoningEffort },
     ...(plugins ? { plugins } : {}),
     messages: [
-      { role: 'system', content: eidoSystemPrompt(options) },
+      ...(options.purpose === 'summary' ? [] : [{ role: 'system', content: eidoSystemPrompt(options) }]),
       { role: 'user', content },
     ],
   })

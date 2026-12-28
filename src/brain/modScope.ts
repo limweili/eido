@@ -9,13 +9,15 @@ export function quotedNames(labels: readonly string[]): string {
 
 export function modScope(
   board: Pick<SavedBoard, 'connections'>,
-  mod: Pick<Card, 'id'>,
+  mod: Pick<Card, 'id' | 'groupId'>,
   wholeIds: ReadonlySet<string>,
   labels: ReadonlyMap<string, string>,
 ): string | undefined {
-  const targets = board.connections
+  const wired = board.connections
     .filter((wire) => wire.from.cardId === mod.id && wire.role === 'modifies' && wire.polarity === 'helps')
     .map((wire) => wire.to.cardId)
+    .filter((id) => wholeIds.has(id) || labels.has(id))
+  const targets = wired.length || !mod.groupId ? wired : [mod.groupId]
   if (targets.some((id) => wholeIds.has(id))) return undefined
   return quotedNames(targets.flatMap((id) => labels.get(id) ?? [])) || undefined
 }

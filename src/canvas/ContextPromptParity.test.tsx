@@ -221,7 +221,7 @@ beforeEach(() => {
   streamMock.mockImplementation(async (instruction, options) => {
     if (isCompactionCall(instruction)) {
       compactionCalls.push(instruction)
-      const text = instruction.startsWith('Shorten') ? CARD_SUMMARY : FRESH_DIGEST
+      const text = instruction.startsWith('Shorten the following') ? CARD_SUMMARY : FRESH_DIGEST
       options.onChunk(text)
       return text
     }

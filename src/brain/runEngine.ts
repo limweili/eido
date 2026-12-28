@@ -23,6 +23,7 @@ import {
 import {
   buildGroupDigestInstruction,
   chosenDigestVersion,
+  groupContentMembers,
   groupDigestCacheKey,
   groupDigestCompatibleCacheKeys,
   groupDigestInput,
@@ -1302,9 +1303,10 @@ async function createGroupDigestVersion(
 }>> {
   const instruction = buildGroupDigestInstruction(board, group, members)
   const settings = cardAiSettingsForBoard(board, group)
+  const content = groupContentMembers(members)
   const sourceRefs: SourceContextRef[] = [
     { cardId: group.id },
-    ...members.map((member) => ({ cardId: member.id })),
+    ...content.map((member) => ({ cardId: member.id })),
   ]
   if (opts.admissionGuard && !opts.admissionGuard()) throw new PlanChangedRun()
   const liveState = useGraph.getState()
@@ -1320,11 +1322,11 @@ async function createGroupDigestVersion(
       text: instruction,
       model,
       provider: settings.provider,
-      usedCardIds: members.map((member) => member.id),
-      usedConnectionIds: groupRelationshipConnectionIds(board, members),
+      usedCardIds: content.map((member) => member.id),
+      usedConnectionIds: groupRelationshipConnectionIds(board, content),
       digestKey: cacheKey,
       triggeredBy: opts.triggeredBy,
-      sourceContext: createSourceContextSnapshot(board, sourceRefs),
+      sourceContext: createSourceContextSnapshot(board, sourceRefs, { groupContentOnly: true }),
     })
     const { runId, versionId } = begun
     activeRunProgress.set(runId, {
@@ -1338,8 +1340,9 @@ async function createGroupDigestVersion(
         model,
         provider: settings.provider,
         reasoningEffort: settings.reasoningEffort,
-        systemPrompt: settings.systemPrompt ?? '',
-        assets: assetsForCards(members),
+        systemPrompt: '',
+        purpose: 'summary',
+        assets: assetsForCards(content),
         temperature: 0.2,
         signal: opts.controller.signal,
         onAnswerRestart: () => {

@@ -147,6 +147,15 @@ describe('AI provider routing', () => {
     expect(run.mock.calls[0][0].prompt).toContain('- WARMTH.\n\n## TASK\n')
   })
 
+  it('gives a CLI a summary request on its own', async () => {
+    const run = vi.fn(async (_request: { prompt: string }) => ({ ok: true as const, text: 'ok' }))
+    vi.stubGlobal('window', { eidoAiHarness: { run } })
+    await localProviderCompletions({}).codex!('Shorten these Cards', {
+      provider: 'codex', model: 'default', reasoningEffort: 'medium', onChunk: vi.fn(), systemPrompt: '', purpose: 'summary',
+    })
+    expect(run.mock.calls[0]![0].prompt).toBe('Shorten these Cards')
+  })
+
   it('gives a CLI the Eido prompt, room rules and guidance in that order, before the message', async () => {
     const run = vi.fn(async (_request: { prompt: string }) => ({ ok: true as const, text: 'ok' }))
     vi.stubGlobal('window', { eidoAiHarness: { run } })
