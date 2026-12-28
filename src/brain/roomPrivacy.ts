@@ -2,6 +2,7 @@ import { gatherContext } from '../graph/contextQuery'
 import { membersOf, resultCardFor } from '../graph/graphHelpers'
 import type { Card, Connection, SavedBoard } from '../graph/types'
 import type { DebateParticipant } from './askMode'
+import { buildGroupDigestInstruction } from './groupDigestFreshness'
 import { isV2ModCard } from '../mods/card'
 
 export function assignedSeatNoteIds(participants: readonly DebateParticipant[]): Set<string> {
@@ -28,10 +29,10 @@ export function debatePrivateCardIds(
       if (!wiredToAsk.has(note.id)) privateIds.add(note.id)
     }
   }
-  privateIds.delete(askAiCardId)
   for (const member of board.cards) {
     if (member.groupId && privateIds.has(member.groupId) && !wiredToAsk.has(member.id)) privateIds.add(member.id)
   }
+  privateIds.delete(askAiCardId)
   return privateIds
 }
 
@@ -68,16 +69,30 @@ export function debateSeatBoard(
     .map((card) => card.id)))
 }
 
+function summaryDiffers(board: SavedBoard, safe: SavedBoard, groupId: string): boolean {
+  const [before, after] = [board, safe].map((view) => {
+    const group = view.cards.find((card) => card.id === groupId)
+    return group?.kind === 'group' ? buildGroupDigestInstruction(view, group, membersOf(view, groupId)) : ''
+  })
+  return before !== after
+}
+
 function withoutPrivateCards(board: SavedBoard, privateIds: ReadonlySet<string>): SavedBoard {
   if (!privateIds.size) return board
-  const taintedGroupIds = debateTaintedGroupIds(board, privateIds)
   const touchesPrivate = (connection: Connection) =>
     privateIds.has(connection.from.cardId) || privateIds.has(connection.to.cardId)
-  return {
+  const safe = {
     ...board,
     cards: board.cards.filter((card) => !privateIds.has(card.id)),
-    connections: board.connections
-      .filter((connection) => !touchesPrivate(connection))
+    connections: board.connections.filter((connection) => !touchesPrivate(connection)),
+  }
+  const taintedGroupIds = debateTaintedGroupIds(board, privateIds)
+  for (const { from, meta } of safe.connections) {
+    if (meta?.groupMode === 'compress' && summaryDiffers(board, safe, from.cardId)) taintedGroupIds.add(from.cardId)
+  }
+  return {
+    ...safe,
+    connections: safe.connections
       .map((connection) => (
         taintedGroupIds.has(connection.from.cardId) && connection.meta?.groupMode === 'compress'
           ? { ...connection, meta: { ...connection.meta, groupMode: 'full' as const } }
@@ -207,7 +222,9 @@ export function debateSpeakerSeat(
     : [])
   const sentToAll = (card: Card) => reached.has(card.id)
     || (card.groupId !== undefined && reached.has(card.groupId) && !owned(card.id))
-  const mine = (card: Card) => card.id === note.id || ((read.has(card.id) || tuned.has(card.id))
+  const reads = (card: Card) => read.has(card.id)
+    || (card.groupId !== undefined && read.has(card.groupId) && !hiddenIds.has(card.id))
+  const mine = (card: Card) => card.id === note.id || (reads(card)
     && (owned(card.id) || (owned(card.groupId) && !shared(card.id))))
   const openToAll = (mod: Card, targets: readonly Card[]) => !owned(mod.groupId) && targets.some(sentToAll)
     && targets.every((card) => sentToAll(card) || !(readByAny(card.id) || readByAny(card.groupId)))

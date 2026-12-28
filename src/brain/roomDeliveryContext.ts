@@ -1,9 +1,10 @@
-import { cardById, membersOf } from '../graph/graphHelpers'
+import { cardById, membersOf, resultCardFor } from '../graph/graphHelpers'
 import type { Card, SavedBoard } from '../graph/types'
 import { stableContentHash } from '../shared/stableHash'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import {
-  debateSeatBoard, debateSharedBoard, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
+  debateSeatBoard, debateSharedBoard, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, privateBriefText,
+  SHARED_CARDS_HEADING,
   type MessageParts,
 } from './askV3Prompt'
 import { CARDS_HEADING, renderCardsBlock } from './cardBlock'
@@ -51,10 +52,14 @@ function inventory({ board, cardId, speaker, participants, compiled }: Input, br
     for (const upstream of privateNotes) sources.add(upstream.id)
     const own = debateSeatBoard(board, participants, speaker, cardId)
     for (const source of [note, ...privateNotes]) if (source.kind === 'group') trackMembers(own, source)
+    for (const id of [note.id, ...sources]) {
+      const reply = cardById(own, id)?.kind === 'askAi' && resultCardFor(own, id)
+      if (reply) sources.add(reply.id)
+    }
     const compact = note.kind === 'group'
       && own.connections.some(c => 'wire:' + c.id === speaker.id && c.meta?.groupMode === 'compress')
     track(note.id, compact
-      ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, c.blocks])]
+      ? ['brief', note.title, groupKey(own, note), privateNotes.map(c => [c.title, privateBriefText(board, c, participants, speaker)])]
       : ['brief', brief])
     const contexts = debateSpeakerMods({ board, participants, participant: speaker })
     mods.forEach((mod, index) => track(mod.id, ['mod', renderModBlockEntry(contexts[index]!)]))

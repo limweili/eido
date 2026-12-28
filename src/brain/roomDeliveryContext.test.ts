@@ -483,6 +483,14 @@ describe('Native room privacy', () => {
       expect(headings(cards, open, left)).toEqual(['### notes-mod (only for how you use "fact")'])
     })
 
+    it('keeps a Mod away from an AI that reads the Group but not the Card it sits on, even when it also sits on a shared Card', () => {
+      const cards = [files, card('own', 'Left proof', { groupId: 'files' }), card('notes', '', { kind: 'group' }), tone('notes-mod', 'notes'), card('right', 'Right only')]
+      const wires = [feed('files', 'right'), feed('own', 'left'), feed('notes', 'left'), feed('notes-mod', 'own', { role: 'modifies' }),
+        { ...feed('notes-mod', 'common', { role: 'modifies' }), id: 'w-notes-common' }]
+      expect(headings(cards, wires, right)).toEqual([])
+      expect(headings(cards, wires, left)).toEqual(['### notes-mod (only for how you use "own" and "common")'])
+    })
+
     it('keeps a Mod with the AI that owns the Card it sits on, inside a shared Group or feeding a shared Card', () => {
       const cards = [files, card('own', 'Right proof', { groupId: 'files' }), card('fact', 'Fact', { groupId: 'files' }), tone('own-mod'), card('right', 'Right only')]
       const sharedGroup = [{ ...feed('files'), id: 'w-files-ask' }, feed('own', 'right'), feed('own-mod', 'own', { role: 'modifies' })]
@@ -612,6 +620,25 @@ describe('Native room privacy', () => {
         }
       })
 
+      it('stays in the Group when it feeds another AI itself', () => {
+        const scenario = answered(ask({ groupId: 'crew' }), [{ ...feed('asked', 'right'), id: 'w-asked-right' }])
+        const own = debateSeatBoard(scenario, people, lead, 'ask')
+        expect(membersOf(own, 'crew').map(c => c.id)).toContain('asked')
+        expect(sent(scenario, lead)).toContain('ASKED TITLE')
+        expect(sent(scenario, third)).not.toMatch(/Earlier answer|ASKED TITLE|REPLY TITLE/)
+      })
+
+      it('starts over for the AI that read its answer once the Result Card becomes another AI\'s perspective', () => {
+        for (const scenario of [answered(ask({ groupId: 'crew' })), answered(ask(), [{ ...feed('asked', 'crew'), id: 'w-asked-crew' }])]) {
+          const first = turn(scenario, [], people, lead)
+          expect(turn(scenario, [answer(first.receipt, lead)], people, lead).reset).toBe(false)
+          const seated = { ...primary, id: 'seat-reply', noteId: 'reply' }
+          const next = turn(scenario, [answer(first.receipt, lead)], [...people, seated], lead)
+          expect(next.reset).toBe(true)
+          expect(text(next.current)).not.toContain('Earlier answer')
+        }
+      })
+
       it('does not open its Result Card to the AI whose Group holds it once it is another AI\'s perspective', () => {
         const scenario = answered(ask({ groupId: 'crew' }), [{ ...feed('asked'), id: 'w-asked-ask' }])
         const seated = [...people, { ...primary, id: 'wire:w-asked-ask', noteId: 'asked' }]
@@ -678,6 +705,42 @@ describe('Native room privacy', () => {
       expect(headings(scenario, lead)).toEqual(['### split (only for how you use "DETAIL TITLE")'])
       expect(sent(scenario, lead)).not.toMatch(/VAULT TITLE|INNER TITLE|Inner body/)
       expect(sent(scenario, right)).toContain('Inner body')
+    })
+
+    it('sends an edit to a supporting Group or Result Card in Compacted mode too', () => {
+      const outputs = (value: string) => [{
+        id: 'res-out', resultCardId: 'res', chosenVersionId: 'v',
+        versions: [{ id: 'v', number: 1, text: value, fromRunId: 'run', createdAt }],
+      }]
+      const build = (book: string, result: string): SavedBoard => ({
+        ...crewBoard([card('lib', '', { kind: 'group' }), card('book', book, { groupId: 'lib' }), card('res', '', { kind: 'result' })],
+          [feed('lib', 'crew'), feed('res', 'crew')], 'compress'), outputs: outputs(result),
+      })
+      const first = turn(build('Old book', 'Old result'), [], people, lead)
+      const history = [answer(first.receipt, lead)]
+      expect(turn(build('Old book', 'Old result'), history, people, lead).changedIds).toEqual([])
+      for (const [scenario, added] of [[build('New book', 'Old result'), 'New book'], [build('Old book', 'New result'), 'New result']] as const) {
+        const next = turn(scenario, history, people, lead)
+        expect(next.changedIds).toEqual(['crew'])
+        expect(text(next.delta)).toContain(added)
+      }
+    })
+
+    for (const kind of ['note', 'askAi', 'result'] as const) {
+      it(`gives a Mod in this Group to the AI that alone reads the ${kind} Card it sits on, also when it sits on a shared Card`, () => {
+        const scenario = crewBoard([card('lib', '', { kind: 'group' }), card('chat', 'Chat', { kind, groupId: 'lib', title: 'CHAT TITLE' }),
+          card('open', 'Open', { groupId: 'lib' }), tone('own-mod', { groupId: 'crew' })], [feed('lib', 'right'), feed('open'),
+          feed('own-mod', 'open', { role: 'modifies' }), { ...feed('own-mod', 'chat', { role: 'modifies' }), id: 'w-own-chat' }])
+        expect(headings(scenario, right)).toEqual([`### own-mod (only for how you use ${kind === 'note' ? '"open" and "CHAT TITLE"' : '"open"'})`])
+        expect(headings(scenario, lead)).toEqual([])
+      })
+    }
+
+    it('keeps the shared Cards for everyone when the Ask AI Card itself sits in that Group', () => {
+      const base = crewBoard()
+      const scenario = { ...base, cards: base.cards.map(c => c.id === 'ask' ? { ...c, groupId: 'crew' } : c) }
+      for (const speaker of people) expect(sent(scenario, speaker)).toContain('Shared facts')
+      expect(sent(scenario, third)).not.toMatch(/Proof body|PROOF TITLE|Crew/)
     })
 
     it('sends its AI the Card once when it joins the Group, and starts over when it leaves', () => {
