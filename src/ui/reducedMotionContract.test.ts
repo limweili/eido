@@ -13,7 +13,10 @@ function fitViewOptionsViolations(text: string): string[] {
   for (;;) {
     const start = text.indexOf(marker, searchFrom)
     if (start === -1) break
-    const literalOpen = start + marker.length
+    const valueStart = start + marker.length
+    const condition = /^\w+ \? (?=\{)/.exec(text.slice(valueStart))?.[0] ?? ''
+    const expressionEnd = condition ? ' : undefined}' : '}'
+    const literalOpen = valueStart + condition.length
     if (text[literalOpen] !== '{') {
       violations.push(
         `fitViewOptions at offset ${start} is not an inline object literal - it cannot be proven duration-free`,
@@ -40,6 +43,9 @@ function fitViewOptionsViolations(text: string): string[] {
     const body = text.slice(literalOpen, end + 1)
     if (/\bduration\b/.test(body)) {
       violations.push(`fitViewOptions at offset ${start} carries a duration: ${body}`)
+    }
+    if (!text.startsWith(expressionEnd, end + 1)) {
+      violations.push(`fitViewOptions at offset ${start} has more than one possible value`)
     }
     searchFrom = end + 1
   }
@@ -129,6 +135,18 @@ describe('app-wide reduced-motion contract', () => {
     expect(governedBoardDurations).toHaveLength(boardCameraCalls.length - 2)
     expect(presence).toContain('getReducedMotionSnapshot')
     expect(presence).not.toContain('matchMedia')
+  })
+
+  it('accepts one inline fit options literal, also behind a condition, and refuses all other forms', () => {
+    const violations = (value: string) => fitViewOptionsViolations(`fitViewOptions={${value}}`)
+    expect(violations('{ maxZoom: 1.5 }')).toEqual([])
+    expect(violations('pending ? { maxZoom: 1.5 } : undefined')).toEqual([])
+    expect(violations('{ duration: 200 }')).toHaveLength(1)
+    expect(violations('pending ? { duration: 200 } : undefined')).toHaveLength(1)
+    expect(violations('pending ? { maxZoom: 1.5 } : SLOW')).toHaveLength(1)
+    expect(violations('{ maxZoom: 1.5 } && SLOW')).toHaveLength(1)
+    expect(violations('FIT_OPTIONS')).toHaveLength(1)
+    expect(violations('pending ? FIT_OPTIONS : undefined')).toHaveLength(1)
   })
 
   it('keeps semantic playback progression independent from reduced motion', () => {
