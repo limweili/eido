@@ -4,12 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const network = vi.hoisted(() => ({ root: '', offline: new Set<string>(), held: [] as (() => void)[], most: 0, reading: 0 }))
+const network = vi.hoisted(() => ({ root: '', offline: new Set<string>(), refusing: '', held: [] as (() => void)[], most: 0, reading: 0 }))
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
   const local = async (target: unknown) => {
     const [, computer, rest] = /^\\\\([^\\]+)\\share\\?(.*)$/.exec(String(target)) ?? []
     if (!computer) return String(target)
+    if (network.refusing === computer) throw Object.assign(new Error('no such computer'), { code: 'UNKNOWN' })
     if (network.offline.has(computer)) {
       await new Promise<void>(resolve => {
         network.held.push(resolve)
@@ -46,6 +47,7 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
   })
   afterEach(async () => {
     network.offline.clear()
+    network.refusing = ''
     release()
     vi.useRealTimers()
     await rm(root, { recursive: true, force: true })
@@ -78,7 +80,7 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
     await mkdir(path.join(root, 'cache'))
     await writeFile(path.join(root, 'cache', 'boards.json'), JSON.stringify({ version: 1, boards: saved }))
     const instance = createWorkspaceService({
-      root: path.join(root, 'cache'), homeDirectory: path.join(root, 'home'), chooseDirectory: async () => chosen ? path.join(root, chosen) : null,
+      root: path.join(root, 'cache'), homeDirectory: path.join(root, 'home'), chooseDirectory: async () => chosen ? path.resolve(root, chosen) : null,
     })
     return { instance, workspace: (ideaId: string) => saved.find(board => board.ideaId === ideaId)!.workspaceId }
   }
@@ -90,7 +92,7 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
     while (network.held.length < 2) await turns(1)
     await expect(instance.resolveWorkspaceRoots(workspace('local'), 'local')).resolves.toMatchObject({ editable: [path.join(root, 'local-0')] })
     await giveUpWaiting(2)
-    expect((await menu).folders.map(folder => folder.unavailable)).toEqual([true, true, true, true])
+    expect((await menu).folders).toMatchObject(Array(4).fill({ unavailable: true, silent: true }))
     expect(network.most).toBe(2)
   })
 
@@ -99,12 +101,12 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
     network.offline.add('nas')
     const run = instance.resolveWorkspaceRoots(workspace('away'), 'away').then(() => 'confirmed', error => String(error.message))
     await giveUpWaiting(1)
-    expect(await run).toBe('Choose the workspace folder again')
-    await expect(instance.resolveWorkspaceRoots(workspace('away'), 'away')).rejects.toThrow('Choose')
+    expect(await run).toBe('The network folder did not answer')
+    await expect(instance.resolveWorkspaceRoots(workspace('away'), 'away')).rejects.toThrow('did not answer')
     network.offline.clear()
     release()
     while ((await instance.boardFolders('away')).folders.some(folder => folder.unavailable)) await turns(1)
-    expect(await run).toBe('Choose the workspace folder again')
+    expect(await run).toBe('The network folder did not answer')
     await expect(instance.resolveWorkspaceRoots(workspace('away'), 'away')).resolves.toMatchObject({ editable: [{}, {}] })
   })
 
@@ -148,15 +150,49 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
     await expect(found).resolves.toMatchObject({ path: 'notes.md' })
   })
 
-  it('does not guess where a protected folder is when its computer is silent', async () => {
-    const { instance, workspace } = await open({ local: [''] })
-    instance.close()
-    const guarded = createWorkspaceService({
-      root: path.join(root, 'cache'), homeDirectory: path.join(root, 'home'), protectedDirectories: ['\\\\nas\\share\\private'], chooseDirectory: async () => null,
-    })
+  it('tells a folder that is gone from one on a computer that cannot be reached', async () => {
+    const { instance, workspace } = await open({ away: ['nas', 'office', ''] })
+    await rm(path.join(root, 'away-0'), { recursive: true })
+    network.refusing = 'office'
+    const { folders } = await instance.boardFolders('away')
+    expect(folders.map(({ unavailable, silent }) => [unavailable, silent])).toEqual([[true, undefined], [true, true], [undefined, undefined]])
+    await expect(instance.resolveWorkspaceRoots(workspace('away'), 'away')).rejects.toThrow()
+  })
+
+  it('says so when the chosen folder does not answer', async () => {
+    const { instance } = await open({ local: [''] }, '\\\\nas\\share\\new')
     network.offline.add('nas')
-    const run = guarded.resolveWorkspaceRoots(workspace('local'), 'local').then(() => 'confirmed', () => 'refused')
+    const added = instance.addBoardFolder('local').catch(error => String(error.message))
     await giveUpWaiting(1)
-    expect(await run).toBe('refused')
+    expect(await added).toBe('The network folder did not answer')
+    await expect(instance.boardFolders('local')).resolves.toMatchObject({ folders: [{ name: 'local-0' }] })
+  })
+
+  describe('with a protected folder on a computer that cannot be reached', () => {
+    async function guarded() {
+      const { instance, workspace } = await open({ local: [''], shared: ['office'] })
+      instance.close()
+      return { workspace, instance: createWorkspaceService({
+        root: path.join(root, 'cache'), homeDirectory: '\\\\nas\\share\\home', protectedDirectories: ['\\\\nas\\share\\private'], chooseDirectory: async () => null,
+      }) }
+    }
+
+    it('keeps a project on this computer working without asking that computer', async () => {
+      const { instance, workspace } = await guarded()
+      network.offline.add('nas')
+      await expect(instance.resolveWorkspaceRoots(workspace('local'), 'local')).resolves.toMatchObject({ editable: [path.join(root, 'local-0')] })
+      expect(network.most).toBe(0)
+    })
+
+    it('refuses a network folder instead of guessing, also after a quick failure', async () => {
+      const { instance, workspace } = await guarded()
+      network.refusing = 'nas'
+      await expect(instance.resolveWorkspaceRoots(workspace('shared'), 'shared')).rejects.toThrow('did not answer')
+      network.refusing = ''
+      network.offline.add('nas')
+      const run = instance.resolveWorkspaceRoots(workspace('shared'), 'shared').catch(error => String(error.message))
+      await giveUpWaiting(1)
+      expect(await run).toBe('The network folder did not answer')
+    })
   })
 })

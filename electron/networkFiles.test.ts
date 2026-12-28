@@ -129,6 +129,55 @@ describe('asking other computers about files', () => {
     expect(next.state).toBe('silent')
   })
 
+  it('makes two calls at once to a computer that works, and one to any other', async () => {
+    for (const file of ['one', 'two', 'three', 'four']) ask('nas', file)
+    await pass()
+    expect(asked).toEqual(['one'])
+    pending.get('one')!.answer()
+    await pass()
+    expect(asked).toEqual(['one', 'two', 'three'])
+  })
+
+  it('keeps a place for a working computer when another one drops during two calls', async () => {
+    for (const name of ['nas', 'office']) {
+      ask(name)
+      await pass()
+      pending.get(name)!.answer()
+      await pass()
+    }
+    for (const file of ['one', 'two']) ask('nas', file)
+    await pass(3_000)
+    for (const name of ['a', 'b']) ask(name)
+    const working = ask('office', 'office again')
+    await pass()
+    expect([...pending.keys()]).toEqual(['one', 'two', 'office again'])
+    pending.get('office again')!.answer()
+    await pass()
+    expect(working.state).toBe('office again')
+    pending.get('one')!.fail()
+    await pass()
+    const early = ask('nas', 'early')
+    await pass()
+    expect(early.state).toBe('silent')
+    pending.get('two')!.fail()
+    await pass()
+    ask('nas', 'later')
+    await pass()
+    expect([...pending.keys()]).toEqual(['a', 'b'])
+  })
+
+  it('does not repeat questions that nobody waits for', async () => {
+    for (const file of ['one', 'two', 'three']) ask('a', file)
+    ask('b')
+    for (const file of ['c one', 'c two', 'c three']) ask('c', file)
+    await pass(3_000)
+    for (const file of ['one', 'b', 'c one']) {
+      pending.get(file)!.fail()
+      await pass(3_000)
+    }
+    expect(asked).toEqual(['one', 'b', 'c one'])
+  })
+
   it('passes on a failure and asks the next question', async () => {
     const [missing, next] = [ask('nas', 'missing'), ask('nas', 'next')]
     await pass()
@@ -191,6 +240,7 @@ describe('asking other computers about files', () => {
     ['\\\\NAS\\team\\work', 'win32', 'nas'],
     ['//nas/team', 'win32', 'nas'],
     ['\\\\?\\UNC\\nas\\team', 'win32', 'nas'],
+    ['\\\\.\\UNC\\nas\\team', 'win32', 'nas'],
     ['C:\\work', 'win32', undefined],
     ['//nas/team', 'darwin', undefined],
   ] as const)('knows which computer %s is on (%s)', (target, platform, computer) => {

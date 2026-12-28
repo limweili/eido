@@ -55,6 +55,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
     reached = new Promise(resolve => { disk.reached = resolve })
   })
   afterEach(async () => {
+    vi.useRealTimers()
     disk.slow = disk.failing = ''
     disk.failure = 'EACCES'
     disk.shareDevice = undefined
@@ -62,8 +63,9 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
     await rm(root, { recursive: true, force: true })
   })
 
-  async function addWhileShareIsSilent(diskLookupMs = 600_000) {
-    const before = open(600_000)
+  async function addWhileShareIsSilent(diskLookupMs?: number) {
+    if (!diskLookupMs) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const before = open()
     await pick('nearby')
     const other = await before.addBoardFolder('board-b')
     await pick('silent', 'work')
@@ -114,6 +116,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
 
   it('accepts the folder if the one it overlaps is removed during the wait', async (context) => {
     await needsShare(context)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const instance = open()
     await pick('group', 'inside')
     const { folders } = await instance.addBoardFolder('board-a', true)

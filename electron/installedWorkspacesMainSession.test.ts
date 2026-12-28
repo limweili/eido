@@ -112,10 +112,14 @@ describe('installed workspace bridge', () => {
   it('validates folder-set responses and preserves unavailable folders for removal', async () => {
     const bridge = createInstalledWorkspacesBridge(async () => ({ workspaceId: id, folders: [{ id, name: 'Missing', unavailable: true }] }))
     await expect(bridge.boardFolders!('board-a')).resolves.toMatchObject({ folders: [{ unavailable: true }] })
+    const silent = { workspaceId: id, folders: [{ id, name: 'Away', unavailable: true, silent: true }] }
+    await expect(createInstalledWorkspacesBridge(async () => silent).boardFolders!('board-a')).resolves.toEqual(silent)
     for (const value of [
       { folders: [{ id, name: 'Project' }] },
       { workspaceId: id, folders: [] },
       { workspaceId: id, folders: [{ id, name: 'Project', path: '/private' }] },
+      { workspaceId: id, folders: [{ id, name: 'Project', silent: true }] },
+      { workspaceId: id, folders: [{ id, name: 'Project', unavailable: true, silent: 'yes' }] },
     ]) {
       const invalid = createInstalledWorkspacesBridge(async () => value)
       await expect(invalid.boardFolders!('board-a')).rejects.toThrow('denied')

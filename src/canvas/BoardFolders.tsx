@@ -55,7 +55,8 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
   const { ideaId, folders, status } = state
   const main = folders[0]
   const busy = status === 'changing' || status === 'loading'
-  const missing = folders.some(f => f.unavailable)
+  const missing = folders.some(f => f.unavailable && !f.silent)
+  const silent = folders.some(f => f.silent)
   const failed = status === 'error'
   const editable = folders.filter(f => !f.readOnly).length
   const readOnly = folders.length - editable
@@ -64,12 +65,12 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
     void changeBoardFolders(ideaId, { kind: 'add', readOnly })
   }
   const hint = failed ? 'Couldn’t open that folder. Try again.' : !main
-    ? 'Let agents read or edit a folder on this computer' : missing ? 'A folder is unavailable' : main.name
-  const Icon = failed || missing ? TriangleAlert : !main ? FolderPlus : main.readOnly ? BookOpen : Folder
+    ? 'Let agents read or edit a folder on this computer' : missing ? 'A folder is unavailable' : silent ? 'A folder is not reachable right now' : main.name
+  const Icon = failed || missing || silent ? TriangleAlert : !main ? FolderPlus : main.readOnly ? BookOpen : Folder
   const trigger = (
     <FolderTrigger size="compact" variant="ghost" hint={hint}
       className="board-folders-trigger" aria-label="Board folders"
-      aria-description={hint} data-warning={failed || missing || undefined}>
+      aria-description={hint} data-warning={failed || missing || silent || undefined}>
       <Icon size={15} aria-hidden="true" />
       <span className="board-folders-name">{main?.name ?? 'Folders'}</span>
       {folders.length > 1 && <span className="board-folders-count">+{folders.length - 1}</span>}
@@ -89,7 +90,7 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
               <span className="board-folders-name">{folder.name}</span>
             </Tooltip>
             {index === 0 && editable > 1 && !folder.unavailable && <span className="t-hint">Main</span>}
-            <span className="t-hint">{folder.unavailable ? 'Missing' : folder.readOnly ? 'Read only' : 'Can edit'}</span>
+            <span className="t-hint">{folder.silent ? 'Not reachable' : folder.unavailable ? 'Missing' : folder.readOnly ? 'Read only' : 'Can edit'}</span>
             <Toggle label={'Let agents edit ' + folder.name} checked={!folder.readOnly}
               disabled={busy || active > 0 || folder.unavailable}
               onCheckedChange={(canEdit) => {
@@ -114,7 +115,8 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
       <div className="t-hint" role="status">
         {failed ? 'Couldn’t change folders. Try again.' : active ? 'Finish active work to change folders.'
           : state.refused ? REFUSALS[state.refused]
-          : missing ? 'Reconnect the drive or choose the missing folder again.' : folderAccess(editable, readOnly)}
+          : missing ? 'Reconnect the drive or choose the missing folder again.'
+          : silent ? 'Check that the computer or drive with this folder is on and connected.' : folderAccess(editable, readOnly)}
       </div>
     </div>
   </Popover>

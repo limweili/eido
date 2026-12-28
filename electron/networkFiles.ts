@@ -1,76 +1,76 @@
 import * as disk from 'node:fs/promises'
 
 const ANSWER_MS = 3_000
-const COMPUTERS_AT_ONCE = 3
+const CALLS_AT_ONCE = 3
+const CALLS_TO_A_WORKING_COMPUTER = 2
 
-type Question = Readonly<{ ask(): Promise<boolean>; giveUp(): void }>
 type Computer = {
-  questions: Question[]
-  asking: boolean
+  asking: Set<Question>
   silent: boolean
   record: 'unknown' | 'works' | 'silent'
   deadline?: ReturnType<typeof setTimeout>
 }
+type Question = Readonly<{ computer: Computer; ask(): Promise<boolean>; giveUp(): void }>
 
 export class NetworkSilent extends Error {
-  override readonly message = 'The network folder did not answer in time'
+  override readonly message = 'The network folder did not answer'
 }
 
-export function createNetworkQueue(answerMs = ANSWER_MS, computersAtOnce = COMPUTERS_AT_ONCE) {
+export function createNetworkQueue(answerMs = ANSWER_MS, callsAtOnce = CALLS_AT_ONCE) {
   const computers = new Map<string, Computer>()
-  let line: Computer[] = []
+  let line: Question[] = []
 
   function expectAnswer(computer: Computer) {
-    clearTimeout(computer.deadline)
     computer.deadline = setTimeout(() => {
       computer.silent = true
-      if (computer.asking) computer.record = 'silent'
-      for (const question of computer.questions) question.giveUp()
-      computer.questions.length = 1
+      if (computer.asking.size) computer.record = 'silent'
+      const waiting = line.filter(question => question.computer === computer)
+      for (const question of [...computer.asking, ...waiting]) question.giveUp()
+      const kept = computer.asking.size ? undefined : waiting[0]
+      line = line.filter(question => question.computer !== computer || question === kept)
     }, answerMs)
   }
 
-  async function ask(computer: Computer) {
-    computer.asking = true
+  async function ask(question: Question) {
+    const { computer } = question
+    computer.asking.add(question)
     if (computer.silent) expectAnswer(computer)
-    const answered = await computer.questions[0]!.ask()
+    const answered = await question.ask()
+    computer.asking.delete(question)
     clearTimeout(computer.deadline)
     if (answered) computer.record = 'works'
-    computer.asking = computer.silent = false
-    computer.questions.shift()
-    if (computer.questions.length) joinLine(computer)
+    if (!computer.asking.size) computer.silent = false
+    if (!computer.silent && (computer.asking.size || line.some(other => other.computer === computer))) expectAnswer(computer)
     askNext()
   }
 
-  function joinLine(computer: Computer) {
-    expectAnswer(computer)
-    line.push(computer)
-  }
-
-  function mayAsk({ record }: Computer) {
-    const busy = [...computers.values()].filter(computer => computer.asking)
-    if (record === 'silent' && busy.some(other => other.record === 'silent')) return false
-    const unproven = busy.filter(other => other.record !== 'works').length
-    return busy.length < computersAtOnce && (record === 'works' || unproven < computersAtOnce - 1)
+  function mayAsk({ computer }: Question) {
+    const others = [...computers.values()]
+    const calls = (from: readonly Computer[]) => from.reduce((total, { asking }) => total + asking.size, 0)
+    if (calls(others) >= callsAtOnce) return false
+    if (computer.record === 'works') return computer.asking.size < CALLS_TO_A_WORKING_COMPUTER
+    if (computer.asking.size || calls(others.filter(other => other.record !== 'works')) >= callsAtOnce - 1) return false
+    return computer.record !== 'silent' || !calls(others.filter(other => other.record === 'silent'))
   }
 
   function askNext() {
     const next = line.find(mayAsk)
     if (!next) return
-    line = line.filter(computer => computer !== next)
+    line = line.filter(question => question !== next)
     void ask(next)
     askNext()
   }
 
   return <A>(name: string, call: () => Promise<A>) => new Promise<A>((resolve, reject) => {
-    const computer: Computer = computers.get(name) ?? { questions: [], asking: false, silent: false, record: 'unknown' }
+    const computer: Computer = computers.get(name) ?? { asking: new Set(), silent: false, record: 'unknown' }
     computers.set(name, computer)
     if (computer.silent) return reject(new NetworkSilent())
-    computer.questions.push({
+    if (!computer.asking.size && !line.some(question => question.computer === computer)) expectAnswer(computer)
+    line.push({
+      computer,
       ask: () => call().then(answer => { resolve(answer); return true }, failure => { reject(failure); return false }),
       giveUp: () => reject(new NetworkSilent()),
     })
-    if (computer.questions.length === 1) joinLine(computer)
     askNext()
   })
 }
@@ -83,7 +83,9 @@ const queue = createNetworkQueue()
 
 function limited<A>(target: string, call: () => Promise<A>): Promise<A> {
   const computer = networkComputer(target)
-  return computer ? queue(computer, call) : call()
+  return computer ? queue(computer, call).catch((failure: NodeJS.ErrnoException) => {
+    throw failure.code === 'UNKNOWN' ? new NetworkSilent() : failure
+  }) : call()
 }
 
 export const lstat = (target: string) => limited(target, () => disk.lstat(target))

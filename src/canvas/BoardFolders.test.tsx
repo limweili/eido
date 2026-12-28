@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { BoardFolders } from '../../electron/workspaceBridgeContract'
 import { useGraph } from '../graph/store'
 import { resolveBoardWorkspaceId } from '../brain/boardFolders'
@@ -146,6 +146,64 @@ describe('Board folder access', () => {
     boardFolders.mockResolvedValueOnce({ ...first, folders: [{ ...first.folders[0]!, unavailable: true }] })
     fireEvent.focus(window)
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reconnect the drive'))
+  })
+
+  it('says that a folder is not reachable, and checks again by itself a few times without locking the menu', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const silent: BoardFolders = { ...first, folders: [{ ...first.folders[0]!, unavailable: true, silent: true }] }
+    boardFolders.mockResolvedValue(silent)
+    render(<BoardFolderButton />)
+    const button = await screen.findByRole('button', { name: 'Board folders' })
+    await waitFor(() => expect(button).toHaveAccessibleDescription('A folder is not reachable right now'))
+    fireEvent.click(button)
+    expect(await screen.findByText('Not reachable')).toBeVisible()
+    expect(screen.queryByText('Missing')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('Check that the computer or drive')
+    let answer!: (set: BoardFolders) => void
+    boardFolders.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    await act(() => vi.advanceTimersByTimeAsync(3_000))
+    expect(boardFolders).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Remove Studio' })).toBeEnabled()
+    await act(async () => answer(silent))
+    await act(() => vi.advanceTimersByTimeAsync(600_000))
+    expect(boardFolders).toHaveBeenCalledTimes(5)
+    fireEvent.focus(window)
+    await waitFor(() => expect(boardFolders).toHaveBeenCalledTimes(6))
+    boardFolders.mockResolvedValue(first)
+    await act(() => vi.advanceTimersByTimeAsync(3_000))
+    expect(await screen.findByText('Can edit')).toBeVisible()
+    await act(() => vi.advanceTimersByTimeAsync(600_000))
+    expect(boardFolders).toHaveBeenCalledTimes(7)
+  })
+
+  it('does not check again by itself for a folder that is gone', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    boardFolders.mockResolvedValue({ ...first, folders: [{ ...first.folders[0]!, unavailable: true }] })
+    render(<BoardFolderButton />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Board folders' }))
+    expect(await screen.findByText('Missing')).toBeVisible()
+    await act(() => vi.advanceTimersByTimeAsync(600_000))
+    expect(boardFolders).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a folder added while a check runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const silent: BoardFolders = { ...first, folders: [{ ...first.folders[0]!, unavailable: true, silent: true }] }
+    boardFolders.mockResolvedValueOnce(silent)
+    render(<BoardFolderButton />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Board folders' }))
+    expect(await screen.findByText('Not reachable')).toBeVisible()
+    let answer!: (set: BoardFolders) => void
+    boardFolders.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    await act(() => vi.advanceTimersByTimeAsync(3_000))
+    addBoardFolder.mockResolvedValueOnce({ workspaceId: 'both', folders: [...first.folders, ...second.folders] })
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }))
+    expect((await screen.findAllByText('Workshop'))[0]).toBeVisible()
+    await act(async () => answer(silent))
+    expect(screen.getAllByText('Workshop')[0]).toBeVisible()
   })
 
   it('keeps the Board scope during playback and notices a missing drive on return', async () => {
