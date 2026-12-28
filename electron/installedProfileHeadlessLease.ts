@@ -43,6 +43,7 @@ import {
 } from './profileUtilityLifecycle'
 
 const DEFAULT_HEADLESS_UTILITY_EXIT_TIMEOUT_MS = 5_000
+const HEADLESS_PROFILE_CLOSE_TIMEOUT_MS = 60_000
 
 export type InstalledProfileHeadlessLease = Readonly<
   Omit<
@@ -257,8 +258,8 @@ function createLease(
       if (closePromise) return closePromise
       admitting = false
       closePromise = fifo.then(
-        () => closeAndJoinProfileUtility(client, utilityExitTimeoutMs).then(() => undefined),
-        () => closeAndJoinProfileUtility(client, utilityExitTimeoutMs).then(() => undefined),
+        () => closeAndJoinProfileUtility(client, utilityExitTimeoutMs, HEADLESS_PROFILE_CLOSE_TIMEOUT_MS).then(() => undefined),
+        () => closeAndJoinProfileUtility(client, utilityExitTimeoutMs, HEADLESS_PROFILE_CLOSE_TIMEOUT_MS).then(() => undefined),
       )
       return closePromise
     },

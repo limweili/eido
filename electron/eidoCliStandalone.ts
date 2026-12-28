@@ -53,7 +53,7 @@ import {
 } from './profileInstallation'
 
 const PROFILE_PROOF_ROOT_ARGUMENT = '--eido-profile-proof-root='
-const DEFAULT_HEADLESS_PROCESS_TIMEOUT_MS = 30_000
+const DEFAULT_HEADLESS_PROCESS_TIMEOUT_MS = 120_000
 const DEFAULT_HEADLESS_TERMINATION_GRACE_MS = 1_000
 const ELECTRON_IPC_NAME_MAX_BYTES = 48
 
@@ -401,14 +401,17 @@ const runHeadlessChild = Effect.fnUntraced(function* (input: HeadlessOptions, by
   const env = createStandaloneHeadlessEnvironment(input.environment, input.identity)
   const exchange = Effect.acquireUseRelease(
     startHeadlessChild(electronPath, input.proofRoot, env, bytes),
-    ({ ended }) => Effect.flatten(Effect.promise(() => ended)).pipe(
-      Effect.timeoutOrElse({
-        duration: timeout,
-        orElse: () => Effect.fail(new HeadlessEidoFailed({ message: 'Headless Eido timed out.' })),
-      }),
+    ({ ended, received }) => Effect.promise(() => ended).pipe(
+      Effect.timeoutOption(timeout),
+      Effect.map(inTime => ({ inTime, received })),
     ),
     started => stopHeadlessChild(started, grace),
-  ).pipe(Effect.flatMap(ending => readHeadlessReply(input.platform, ending)))
+  ).pipe(Effect.flatMap(({ inTime, received }) => Option.match(inTime, {
+    onSome: Effect.flatMap(ending => readHeadlessReply(input.platform, ending)),
+    onNone: () => readHeadlessReply(input.platform, {
+      stdout: received(), diagnostics: false, code: null, signal: null,
+    }).pipe(Effect.mapError(() => new HeadlessEidoFailed({ message: 'Headless Eido timed out.' }))),
+  })))
   if (input.platform !== 'darwin') return yield* exchange
 
   const temp = environmentValue(input.environment, 'TMPDIR')
@@ -441,6 +444,7 @@ type StartedHeadlessChild = Readonly<{
   child: ChildProcessWithoutNullStreams
   settled: Promise<void>
   ended: Promise<Effect.Effect<HeadlessEnding, HeadlessFailure>>
+  received: () => Uint8Array
 }>
 
 const startHeadlessChild = (
@@ -461,8 +465,9 @@ const startHeadlessChild = (
       child.once('error', () => reject(new HeadlessEidoFailed({ message: 'Headless Eido failed to start.' })))
       child.once('close', (code, signal) => resolve({ code, signal }))
     })
+    const chunks: Uint8Array[] = []
     const ended = Promise.all([
-      collectBoundedStream(child.stdout, PROFILE_JSON_CLI_LIMITS.maxOutputBytes + 2),
+      collectBoundedStream(child.stdout, PROFILE_JSON_CLI_LIMITS.maxOutputBytes + 2, chunks),
       drainDiagnostics(child.stderr),
       exit,
     ]).then(
@@ -471,7 +476,7 @@ const startHeadlessChild = (
     )
     child.stdin.on('error', () => child.stdin.destroy())
     child.stdin.end(bytes)
-    return { child, ended, settled: exit.then(() => undefined, () => undefined) }
+    return { child, ended, received: () => Buffer.concat(chunks), settled: exit.then(() => undefined, () => undefined) }
   },
   catch: withholdCause,
 })
@@ -489,6 +494,7 @@ const stopHeadlessChild = Effect.fnUntraced(function* (
     child.stdin.destroy()
     child.stdout.destroy()
     child.stderr.destroy()
+    child.unref()
   })
 })
 
@@ -500,13 +506,11 @@ const readHeadlessReply = Effect.fnUntraced(function* (
   platform: 'darwin' | 'win32',
   { stdout, diagnostics, code, signal }: HeadlessEnding,
 ) {
-  if (signal) return yield* new HeadlessEidoFailed({ message: `Headless Eido stopped on ${signal}.` })
-  if (code === null) {
-    return yield* new HeadlessEidoFailed({ message: 'Headless Eido exited without a status code.' })
-  }
   const invalid = () => new HeadlessEidoFailed({
-    message: `Headless Eido exited with code ${code} without a valid response.`
-      + (diagnostics ? ' Child diagnostics were withheld for privacy.' : ''),
+    message: signal ? `Headless Eido stopped on ${signal}.`
+      : code === null ? 'Headless Eido exited without a status code.'
+        : `Headless Eido exited with code ${code} without a valid response.`
+          + (diagnostics ? ' Child diagnostics were withheld for privacy.' : ''),
   })
   const normalized = platform === 'win32' && stdout[0] === 13 && stdout[1] === 10
     ? stdout.subarray(2) : stdout
@@ -517,10 +521,12 @@ const readHeadlessReply = Effect.fnUntraced(function* (
     },
     catch: invalid,
   })
-  if (!isGatewayResponse(response) || (response.ok ? code !== 0 : code !== profileJsonCliExitCodeFor(response.error.code))) {
-    return yield* invalid()
+  if (!isGatewayResponse(response)) return yield* invalid()
+  return {
+    stdout: line,
+    response,
+    code: response.ok ? PROFILE_JSON_CLI_EXIT_CODES.success : profileJsonCliExitCodeFor(response.error.code),
   }
-  return { stdout: line, response, code }
 })
 
 async function resolvePackagedElectronPath(
@@ -619,15 +625,15 @@ async function* exactInput(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
 async function collectBoundedStream(
   stream: AsyncIterable<Uint8Array>,
   maxBytes: number,
+  chunks: Uint8Array[],
 ): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = []
   let total = 0
   for await (const chunk of stream) {
+    chunks.push(chunk)
     total += chunk.byteLength
     if (total > maxBytes) throw new HeadlessEidoFailed({ message: 'Headless Eido exceeded the response byte limit.' })
-    chunks.push(chunk)
   }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+  return Buffer.concat(chunks)
 }
 
 async function drainDiagnostics(stream: AsyncIterable<Uint8Array>): Promise<boolean> {

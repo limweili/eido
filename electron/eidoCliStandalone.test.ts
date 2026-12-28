@@ -1,5 +1,9 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { createProfileGatewayFailureResponse, type ProfileGatewayResponse } from '../src/persistence/profileAgentGateway'
 import { profileServiceFailure } from '../src/persistence/profileServiceContract'
@@ -13,6 +17,11 @@ import {
   PROFILE_JSON_CLI_LIMITS,
   runProfileJsonCli,
 } from './profileJsonCli'
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>()
+  return { ...original, spawn: vi.fn(original.spawn) }
+})
 
 const request = {
   version: 1 as const,
@@ -630,6 +639,172 @@ describe('standalone eido live-first routing', () => {
   })
 })
 
+describe('headless Eido that is slow to close the Profile', () => {
+  it('waits for the child and returns its saved result', async () => {
+    const { child, running } = await startSilentChild()
+    await vi.advanceTimersByTimeAsync(100_000)
+    expect(child.kill).not.toHaveBeenCalled()
+    child.stdout.end(`${JSON.stringify(response)}\n`)
+    child.finish(0)
+    const { exit, stdout, stderr } = await running
+    expect(exit).toBe(0)
+    expect(stderr).toBe('')
+    expect(stdout).toBe(`${JSON.stringify(response)}\n`)
+  })
+
+  it.each([
+    ['SIGKILL', null, 'SIGKILL'],
+    ['exit code 1', 1, null],
+    ['a Windows access violation', 3_221_225_477, null],
+  ] as const)('keeps a result that arrived before the child ended on %s', async (_name, code, signal) => {
+    const { child, running } = await startSilentChild()
+    child.stdout.write(`${JSON.stringify(response)}\n`)
+    child.finish(code, signal)
+    await expect(running).resolves.toEqual({
+      exit: 0, stdout: `${JSON.stringify(response)}\n`, stderr: '',
+    })
+  })
+
+  it.each([
+    ['a result', response, 0],
+    ['a typed failure', createProfileGatewayFailureResponse(
+      request.requestId, profileServiceFailure('conflict', { currentRevision: 27 }),
+    ), 4],
+  ] as const)('keeps %s that arrived before the child was stopped', async (_name, reply, exitCode) => {
+    const { child, running } = await startSilentChild()
+    child.kill.mockImplementation(() => { child.finish(null, 'SIGTERM'); return true })
+    child.stdout.write(`${JSON.stringify(reply)}\n`)
+    await vi.advanceTimersByTimeAsync(120_000)
+    const { exit, stdout } = await running
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    expect(exit).toBe(exitCode)
+    expect(stdout).toBe(`${JSON.stringify(reply)}\n`)
+  })
+
+  it.each([
+    ['cut-off', JSON.stringify(response).slice(0, -1)],
+    ['invalid', '{"version":1,"ok":true}\n'],
+  ])('does not trust a %s reply from a stopped child', async (_name, reply) => {
+    const { child, running } = await startSilentChild()
+    child.kill.mockImplementation(() => { child.finish(null, 'SIGTERM'); return true })
+    child.stdout.write(reply)
+    await vi.advanceTimersByTimeAsync(120_000)
+    const { exit, stdout, stderr } = await running
+    expect(exit).toBe(1)
+    expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: 'internal' } })
+    expect(stderr).toContain('timed out')
+  })
+
+  it.each([
+    ['open streams', false],
+    ['ended streams', true],
+  ])('keeps a result from a child with %s that cannot be stopped', async (_name, streamsEnd) => {
+    const { child, running } = await startSilentChild()
+    child.stdout.write(`${JSON.stringify(response)}\n`)
+    if (streamsEnd) child.endStreams()
+    await vi.advanceTimersByTimeAsync(122_000)
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']])
+    expect(child.unref).toHaveBeenCalledTimes(1)
+    await expect(running).resolves.toEqual({
+      exit: 0, stdout: `${JSON.stringify(response)}\n`, stderr: '',
+    })
+  })
+
+  it.each([
+    ['no reply and open streams', '', false],
+    ['no reply and ended streams', '', true],
+    ['a cut-off reply', JSON.stringify(response).slice(0, -1), true],
+  ])('reports a failure for a child with %s that cannot be stopped', async (_name, reply, streamsEnd) => {
+    const { child, running } = await startSilentChild()
+    child.stdout.write(reply)
+    if (streamsEnd) child.endStreams()
+    await vi.advanceTimersByTimeAsync(122_000)
+    const { exit, stdout, stderr } = await running
+    expect(exit).toBe(1)
+    expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: 'internal' } })
+    expect(stderr).toContain('timed out')
+  })
+
+  it('does not trust a reply that grows past the byte limit while the child is stopped', async () => {
+    const { child, running } = await startSilentChild()
+    child.kill.mockImplementationOnce(() => child.stdout.write('x'.repeat(PROFILE_JSON_CLI_LIMITS.maxOutputBytes)))
+    child.stdout.write(`${JSON.stringify(response)}\n`)
+    await vi.advanceTimersByTimeAsync(122_000)
+    const { exit, stderr } = await running
+    expect(exit).toBe(1)
+    expect(stderr).toContain('timed out')
+  })
+
+  it('stops a child that never answers and reports a failure', async () => {
+    const { child, running } = await startSilentChild()
+    child.kill.mockImplementation(() => { child.finish(null, 'SIGTERM'); return true })
+    await vi.advanceTimersByTimeAsync(120_000)
+    const { exit, stdout, stderr } = await running
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    expect(exit).toBe(1)
+    expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: 'internal' } })
+    expect(stderr).toContain('timed out')
+  })
+})
+
+function createFakeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: vi.fn((_signal: NodeJS.Signals) => true),
+    unref: vi.fn(),
+    endStreams() {
+      child.stdout.end()
+      child.stderr.end()
+    },
+    finish(code: number | null, signal: NodeJS.Signals | null = null) {
+      child.exitCode = code
+      child.signalCode = signal
+      child.endStreams()
+      child.emit('close', code, signal)
+    },
+  })
+  return child
+}
+
+async function startSilentChild() {
+  const root = await mkdtemp(path.join(tmpdir(), 'eido-slow-child-'))
+  const bin = path.join(root, 'resources', 'bin')
+  await mkdir(bin, { recursive: true })
+  await writeFile(path.join(root, 'Eido.exe'), '')
+  const child = createFakeChild()
+  const spawned = new Promise<void>((resolve) => {
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      resolve()
+      return child as unknown as ChildProcessWithoutNullStreams
+    })
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let stdout = ''
+  let stderr = ''
+  const running = runStandaloneEidoCli({
+    argv: ['batch'],
+    platform: 'win32',
+    homeDirectory: root,
+    executablePath: path.join(bin, 'eido.exe'),
+    environment: { APPDATA: root },
+    liveClient: { invoke: async () => ({
+      state: 'absent', reason: 'locator-not-found', admission: 'none', fallback: 'headless',
+    }) },
+    stdin: chunks(Buffer.from(JSON.stringify(request))),
+    stdout: { write: value => { stdout += value } },
+    stderr: { write: value => { stderr += value } },
+  }).then(exit => ({ exit, stdout, stderr })).finally(async () => {
+    vi.useRealTimers()
+    await rm(root, { recursive: true, force: true })
+  })
+  await spawned
+  return { child, running }
+}
+
 async function* emptyInput(): AsyncGenerator<Uint8Array> {}
 
 async function* chunks(...values: Uint8Array[]): AsyncGenerator<Uint8Array> {
@@ -725,7 +900,6 @@ describe.skipIf(process.platform === 'win32')('disposable macOS headless process
     ["process.kill(process.pid, 'SIGTERM')", /SIGTERM/],
     ["console.log('invalid response')", /valid response/],
     [`console.log(JSON.stringify(${JSON.stringify({ ...response, requestId: 'wrong' })}))`, /uncorrelated/],
-    [`console.log(JSON.stringify(${JSON.stringify(response)})); process.exitCode = 9`, /code 9/],
   ] as const)('reports safe exit details for failure %$', async (script, expected) => {
     const result = await runSyntheticChild("process.stderr.write('/Users/private/secret.sqlite token=value')\n" + script)
     expect(result.exit).toBe(1)

@@ -57,8 +57,9 @@ export async function runProfileJsonCli(options: ProfileJsonCliOptions): Promise
       const session = createProfileGatewaySession({ openService: options.openService })
       try {
         response = await session.invoke(candidate)
+        return await writeResult(options, response)
       } finally {
-        await session.close()
+        await session.close().catch(() => undefined)
       }
     }
   } catch {

@@ -167,6 +167,23 @@ describe('MCP live gateway routing', () => {
     expect(openService).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a known result when the Profile does not close cleanly and serves the next call', async () => {
+    const service = localService()
+    service.close.mockRejectedValueOnce(new Error('private close failure'))
+    const openService = vi.fn(async () => ({ ok: true as const, value: service }))
+    const gateway = createProfileMcpLiveBridge({
+      liveClient: { invoke: async () => absent }, identity, openService,
+    })
+    await expect(gateway.invoke(request)).resolves.toMatchObject({
+      ok: true, requestId: request.requestId, result: status('exclusive-headless-owner'),
+    })
+    await expect(gateway.invoke({ ...request, requestId: 'request-2' })).resolves.toMatchObject({
+      ok: true, requestId: 'request-2',
+    })
+    expect(service.close).toHaveBeenCalledTimes(2)
+    await gateway.close()
+  })
+
   it('does not retain busy, failed or malformed requests across calls', async () => {
     const service = localService()
     service.status.mockRejectedValueOnce(new Error('private service failure'))
