@@ -123,6 +123,28 @@ it('refuses pasted Cards with files and copies when the Boards are full, and sti
   expect(store().cards.some(({ id }) => id === 'picture')).toBe(false)
 })
 
+it('refuses a copy that no longer fits after the restore that it waited for', async () => {
+  const boards = { open: board([card('note')]), other: board([card('far', file('old', 100_000))]) }
+  openProfile(boards)
+  let finishRestore!: () => void
+  restoreRecovery.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => { finishRestore = resolve })
+    boards.other = board([card('far', file('larger', 400_000))])
+    return { hydration: { modOrigins: {} } }
+  })
+
+  const restore = store().restoreEarlierCopy('larger')
+  const copy = store().duplicateIdea('other')
+  expect(store().profileRoomNotice).toBeNull()
+  await vi.waitFor(() => expect(finishRestore).toBeDefined())
+  finishRestore()
+
+  expect(await restore).toBe(true)
+  await copy
+  expect(duplicateIdea).not.toHaveBeenCalled()
+  expect(store().profileRoomNotice?.kind).toBe('full')
+})
+
 it('counts the files of deleted Cards, because history keeps them', () => {
   openProfile({ open: board([card('note')], [deletedCard('gone', 450_000)]), other: board([]) })
   expect(store().admitNewContent(100_000)).toBe(false)
