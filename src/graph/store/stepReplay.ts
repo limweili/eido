@@ -11,16 +11,20 @@ function isFields(value: unknown): value is Fields {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+function isItem(value: unknown): value is Item {
+  return isFields(value) && typeof value.id === 'string'
+}
+
 function itemsById(value: unknown): Map<string, Item> | null {
   if (value === undefined) return new Map()
-  if (!Array.isArray(value)) return null
-  const byId = new Map((value as Item[]).map((item) => [item?.id, item]))
+  if (!Array.isArray(value) || !value.every(isItem)) return null
+  const byId = new Map(value.map((item) => [item.id, item]))
   return byId.size === value.length ? byId : null
 }
 
 function replayItems(from: Map<string, Item>, to: Map<string, Item>, live: Map<string, Item>): Replay<Item[]> {
   const changed = new Map<string, Item>()
-  const sameOrder = [...from.keys()].join() === [...to.keys()].join()
+  const sameOrder = stableStringify([...from.keys()]) === stableStringify([...to.keys()])
   const order = sameOrder ? live.keys() : new Set([...to.keys(), ...live.keys()])
   return {
     live: [...order].flatMap((id) => {
