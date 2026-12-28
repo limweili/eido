@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { agentEdits, agentRunsBatch, expectSavedAndKeptAfterRestart, restart, save, store, useLiveEido } from './fixtures/liveEido'
+import { agentAddsNote, agentEdits, agentRunsBatch, agentStampsMod, expectSavedAndKeptAfterRestart, restart, save, store, useLiveEido } from './fixtures/liveEido'
 import { createSeedMod } from '../src/mods'
+import type { GroupReconciliation } from '../src/graph/cardOrganization'
 import { planProfileAgentCommandBatch } from '../src/persistence/profileAgentCommandPlan'
 import { attachAgentClaimedTransitionEvidence } from './sqliteProfileAgentCommandAudit'
 
@@ -116,7 +117,7 @@ it.each([
   await expectSavedAndKeptAfterRestart()
 })
 
-it('keeps a Card in the Group that the user chose when that Group moves with its Cards or changes size', async () => {
+it('keeps a Card in the Group that the user chose when that Group moves with its Cards', async () => {
   const large = await largeGroupBelow()
   store().addCardToGroup(ids.inside, large)
   store().addCardToGroup(ids.alsoInside, large)
@@ -289,6 +290,52 @@ it.each([
   await expectSavedAndKeptAfterRestart()
 })
 
+async function withEarlierRules(rules: GroupReconciliation, edit: () => Promise<unknown>) {
+  const plan = vi.mocked(planProfileAgentCommandBatch)
+  const { planProfileAgentCommandBatch: actual } = await vi.importActual<
+    typeof import('../src/persistence/profileAgentCommandPlan')
+  >('../src/persistence/profileAgentCommandPlan')
+  plan.mockImplementation((document, candidate, context, version) => (
+    actual(document, candidate, context, version, rules)
+  ))
+  await edit()
+  plan.mockImplementation(actual)
+}
+
+it('opens a Profile in which a Group that grew lost its Cards to a smaller Group', async () => {
+  const large = await largeGroupBelow()
+  const bystander = addNote(-200, 1_000)
+  await save()
+  expect(card(bystander).groupId).toBe(large)
+  await agentEdits('group', 'remove', bystander, '--idea', 'first')
+  const far = addNote(0, 12_000)
+  await save()
+
+  await withEarlierRules('legacy-affected', () => addsToGroup(ids.group, far))
+
+  expect(card(far).groupId).toBe(ids.group)
+  expect(card(ids.inside).groupId).toBe(large)
+  expect(card(bystander).groupId).toBeUndefined()
+  await restart()
+  expect(card(ids.inside).groupId).toBe(large)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it.each([
+  ['Mod', () => agentStampsMod('first', 20_000)],
+  ['note', () => agentAddsNote('first')],
+])('opens a Profile in which a new %s sorted every Card into its Group', async (_name, create) => {
+  await agentEdits('group', 'remove', ids.inside, '--idea', 'first')
+  expect(card(ids.inside).groupId).toBeUndefined()
+
+  await withEarlierRules('all', create)
+
+  expect(card(ids.inside).groupId).toBe(ids.group)
+  await restart()
+  expect(card(ids.inside).groupId).toBe(ids.group)
+  await expectSavedAndKeptAfterRestart()
+})
+
 it('opens a Profile in which the last edit followed the earlier Group rules', async () => {
   const large = await largeGroupBelow()
   const bystander = addNote(400, 1_500)
@@ -297,15 +344,7 @@ it('opens a Profile in which the last edit followed the earlier Group rules', as
   await agentEdits('group', 'remove', ids.inside, ids.alsoInside, bystander, '--idea', 'first')
   const far = addNote(0, 12_000)
   await save()
-  const plan = vi.mocked(planProfileAgentCommandBatch)
-  const { planProfileAgentCommandBatch: actual } = await vi.importActual<
-    typeof import('../src/persistence/profileAgentCommandPlan')
-  >('../src/persistence/profileAgentCommandPlan')
-  plan.mockImplementation((document, candidate, context, version) => (
-    actual(document, candidate, context, version, 'legacy-affected')
-  ))
-  await addsToGroup(ids.group, far)
-  plan.mockImplementation(actual)
+  await withEarlierRules('legacy-affected', () => addsToGroup(ids.group, far))
 
   expect(card(ids.inside).groupId).toBe(large)
   expect(card(bystander).groupId).toBeUndefined()
