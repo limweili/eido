@@ -458,6 +458,36 @@ describe('Undo and Redo change only what their step changed', () => {
     expect(undone.forwardPatches[0]!.value).toEqual(later)
   })
 
+  it('keeps the only row of a Matrix a row on Undo and Redo', () => {
+    const rows = () => (cardById('mod')!.modV2!.state as { cells: number[][] }).cells
+    const edit = (change: (state: { rows: unknown[]; cells: number[][] }) => void) => {
+      const next = structuredClone(cardById('mod')!.modV2!)
+      change(next.state as never)
+      commitV2Mod(store(), 'mod', next, 'Edit Mod')
+    }
+    useGraph.setState({ cards: [card('mod', 'mod', 0, { modV2: createSeedMod('matrix') })] })
+    edit((state) => { state.rows.splice(1); state.cells.splice(1) })
+    const before = structuredClone(rows())
+    edit((state) => { state.cells[0]![0] = 0 })
+    const after = structuredClone(rows())
+    expect(after).not.toEqual(before)
+
+    store().undo()
+    expect(rows()).toEqual(before)
+    store().redo()
+    expect(rows()).toEqual(after)
+  })
+
+  it.each([
+    ['an entry without an id', [], [{ text: 'new' }]],
+    ['two ids that read like one', [{ id: 'a,b' }], [{ id: 'a' }, { id: 'b' }]],
+  ])('replays a list that gains %s', (_name, before, after) => {
+    const step = replaceStep(['highlights'], before, after)
+    const live = { ...board(), highlights: before } as unknown as BoardCommitState
+
+    expect(replayStepOnLiveBoard(live, step, 'redo').patches[0]!.value).toEqual(after)
+  })
+
   it('replays a list that holds an empty entry', () => {
     const step = replaceStep(['cards', 0, 'blocks'], [null], [null, null])
     const live = { ...board(), cards: [{ ...card('note', 'note', 0), blocks: [null, null] }] } as unknown as BoardCommitState
