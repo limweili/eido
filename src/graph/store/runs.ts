@@ -12,6 +12,7 @@ import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { cloneForLog } from './cardHelpers'
 import { isActiveBoardReplacing } from './profileTransitions'
+import { isRunWritable } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
 
 export function cloneAiAccessPhases(
@@ -137,7 +138,7 @@ export function createRunActions(
         targetIdeaId,
         () => {
           const liveRun = get().graph().runById(runId)
-          if (!liveRun || liveRun.status !== 'running') return
+          if (!liveRun || !isRunWritable(liveRun)) return
           writeBoardState(
             (draft) => {
               const run = findDraftItem(draft.runs, (candidate) => candidate.id === runId)
@@ -149,7 +150,7 @@ export function createRunActions(
         },
         (board) => {
           const run = board.runs.find((candidate) => candidate.id === runId)
-          if (!run || run.status !== 'running') return null
+          if (!run || !isRunWritable(run)) return null
           run.toolSteps = [...(run.toolSteps ?? []), step]
           board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
           return board
@@ -188,7 +189,7 @@ export function createRunActions(
         targetIdeaId,
         () => {
           const producingRun = get().graph().runForVersion(versionId)
-          if (producingRun && producingRun.status !== 'running') return
+          if (producingRun && !isRunWritable(producingRun)) return
           writeBoardState(
             (draft) => {
               visitOutputVersions(draft, versionId, (version) => {
@@ -220,7 +221,7 @@ export function createRunActions(
         targetIdeaId,
         () => {
           const producingRun = get().graph().runForVersion(versionId)
-          if (producingRun && producingRun.status !== 'running') return
+          if (producingRun && !isRunWritable(producingRun)) return
           writeBoardState(
             (draft) => {
               visitOutputVersions(draft, versionId, (version) => {

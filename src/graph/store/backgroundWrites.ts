@@ -4,6 +4,7 @@ import { readDraftArray, type BoardCommitState } from '../commitFunnel'
 import type { SetGraph, GetGraph } from './types'
 import {
   boardOperationLocks,
+  pendingPackagedRestoreResetTokens,
   pendingBackgroundVersionChunks,
   activeProfileTransitions,
   backgroundChunkFlushTimers,
@@ -14,6 +15,7 @@ import type { BoardSaving } from './boardSaving'
 import type { ProfileAuthority } from './profileAuthority'
 import { schedulePackagedProfileState } from './profileCapture'
 import { packagedProfilePersistence } from './profileSession'
+import { isRunWritable } from './restoredRuns'
 import {
   waitForActiveProfileTransitionsOnly,
   BOARD_REPLACEMENT_DEFERRED_ERROR,
@@ -152,7 +154,7 @@ export function createBackgroundWrites(
     versionId: string,
   ): boolean => {
     const run = runs.find((candidate) => candidate.producedVersionId === versionId)
-    return !run || run.status === 'running'
+    return !run || isRunWritable(run)
   }
 
   const runBackgroundBoardWriteUnlocked = async (
@@ -185,7 +187,8 @@ export function createBackgroundWrites(
         await persistLiveBoardDurably()
       }
     }
-    if ((propagateError || requirePersisted) && activeProfileTransitions.size > 0) {
+    const mustWait = propagateError || requirePersisted || pendingPackagedRestoreResetTokens.size > 0
+    if (mustWait && activeProfileTransitions.size > 0) {
       await waitForActiveProfileTransitionsOnly()
     }
     if (
@@ -408,7 +411,7 @@ export function createBackgroundWrites(
     for (const [versionId, text] of batch) {
       if (!text) continue
       const producingRun = graph.runForVersion(versionId)
-      if (producingRun && producingRun.status !== 'running') continue
+      if (producingRun && !isRunWritable(producingRun)) continue
       if (!locateVersion(versionId, state.outputs)) continue
       writableEntries.push([versionId, text])
     }

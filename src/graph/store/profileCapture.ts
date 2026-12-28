@@ -25,6 +25,7 @@ import {
   boardOperationLocks,
   shared,
 } from './sharedState'
+import { forgetRestoredRunCut } from './restoredRuns'
 import { requirePackagedProfilePersistence } from './profileSession'
 import { waitForActiveProfileTransition, enqueueCandidateCommit } from './profileTransitions'
 
@@ -415,6 +416,7 @@ export function resetGraphPersistenceForTests(): void {
   }
   shared.activeNativeTransferCount = 0
   pendingPackagedRestoreResetTokens.clear()
+  forgetRestoredRunCut()
   shared.packagedHydrationApplySeq = 0
   shared.lastPersistenceSaveStatus = 'saved'
   shared.storeCatalogOpDepth = 0
