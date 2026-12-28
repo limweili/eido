@@ -3,7 +3,7 @@ import { CONNECTED_THOUGHT_POLICY, gatherContext } from '../graph/contextQuery'
 import { cardLabel, cardText } from '../graph/graphHelpers'
 import type { BoardAiSettings, CardAsset, SavedBoard } from '../graph/types'
 import { newId } from '../shared/ids'
-import { words } from '../shared/words'
+import { groupNotCompacted, words } from '../shared/words'
 import {
   cardUsesPaidResearch,
   effectiveCardReach,
@@ -249,7 +249,7 @@ function compactedGroupsCurrent(board: SavedBoard, askCardId: string, selected?:
 }
 
 function outcomeDetail(outcome: RunOutcome): string {
-  if (outcome.ok) return outcome.status === 'canceled' ? 'It was canceled.' : ''
+  if (outcome.ok) return outcome.status === 'canceled' ? words.groupCompactionStopped : ''
   return words[outcome.message as keyof typeof words] ?? outcome.message
 }
 
@@ -276,7 +276,7 @@ async function ensureCompactedGroups(
     if (!outcome.ok || outcome.status !== 'done') {
       const detail = outcomeDetail(outcome)
       throw new InlineContextError(
-        `Could not compact the Group "${before.label}", so nothing was sent.${detail ? ` ${detail}` : ''}`,
+        groupNotCompacted(before.label, detail),
       )
     }
     if (!groupDigestStatus(nextGroupId)?.current) {
@@ -302,6 +302,7 @@ async function createCardSummaries(
   missing: Record<string, string>,
   settings: BoardAiSettings & { provider: AiProvider },
   signal: AbortSignal,
+  isStillMissing: (cardId: string) => boolean,
   assertValid?: () => void,
   canCompactCard?: (cardId: string) => boolean,
 ): Promise<void> {
@@ -351,10 +352,16 @@ async function createCardSummaries(
         return true
       }
     : undefined
-  const summaries = await ensureCompactionSummaries(missing, { stream, signal, settings, shouldContinue })
+  let textChanged = false
+  const isStillSent = (cardId: string) => {
+    const isSame = isStillMissing(cardId)
+    if (!isSame) textChanged = true
+    return isSame
+  }
+  const summaries = await ensureCompactionSummaries(missing, { stream, signal, settings, shouldContinue, isStillSent })
   throwIfAborted(signal)
   assertValid?.()
-  if (skippedPrivateCard) return
+  if (skippedPrivateCard || textChanged) return
   if (missingIds.some((cardId) => !summaries.has(cardId) && (!canCompactCard || canCompactCard(cardId)))) {
     throw new InlineContextError('Could not compact the connected cards, so nothing was sent. Try again.')
   }
@@ -388,7 +395,8 @@ async function compileWithCompaction(params: Readonly<{
     )
     if (Object.keys(missing).length) {
       assertValid?.()
-      await createCardSummaries(missing, settings, signal, assertValid, canCompactCard)
+      const isStillMissing = (cardId: string) => plannedCompactionInputs(compile())[cardId] === missing[cardId]
+      await createCardSummaries(missing, settings, signal, isStillMissing, assertValid, canCompactCard)
       assertValid?.()
       continue
     }

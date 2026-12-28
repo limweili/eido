@@ -7,12 +7,16 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as conversationRunner from '../../brain/conversationRunner'
+import { startConversation, takeReturnedConversationMessage } from '../../brain/conversationStarts'
 import * as runEngine from '../../brain/runEngine'
 import { planAiExecution } from '../../brain/executionPlan'
 import { useGraph } from '../../graph/store'
 import type { Card, Connection, Output, OutputVersion, RunKind, RunRecord } from '../../graph/types'
+import { unsentTextOutOfView, unsentTexts } from '../../shared/unsentWork'
+import { updateWords } from '../../shared/updateWords'
 import { words } from '../../shared/words'
 import { OverlayProvider } from '../../ui/overlays'
+import { ConversationCard } from './ConversationCard'
 import { ConversationResultCard } from './ConversationResultCard'
 import { GroupCard } from './GroupCard'
 
@@ -117,8 +121,10 @@ function reset(cards: Card[], connections: Connection[], outputs: Output[], runs
 }
 
 describe('Conversation Result and Group shared result chrome', () => {
+  let boards = 0
   beforeEach(() => {
     HTMLElement.prototype.scrollTo = () => undefined
+    useGraph.setState({ currentIdeaId: `board-${boards += 1}`, keyPromptOpen: false })
     reset(
       [member, conversation, conversationResult],
       [conversationConnection],
@@ -278,6 +284,353 @@ describe('Conversation Result and Group shared result chrome', () => {
     })
     expect(within(transcript).queryByRole('status', { name: words.runningState }))
       .not.toBeInTheDocument()
+  })
+
+  it('can be stopped before the answer starts and keeps the message', async () => {
+    let finish!: (outcome: Awaited<ReturnType<typeof conversationRunner.runConversation>>) => void
+    const run = vi.spyOn(conversationRunner, 'runConversation').mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const cancel = vi.spyOn(conversationRunner, 'cancelConversation')
+    renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const field = screen.getByPlaceholderText(words.interjectionPlaceholder)
+    fireEvent.change(field, { target: { value: 'What about Monday?' } })
+    fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    fireEvent.change(field, { target: { value: 'Second message' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(field).toHaveValue('Second message')
+    fireEvent.click(screen.getByRole('button', { name: words.conversationCancel }))
+    expect(cancel).toHaveBeenCalledWith(conversation.id)
+    await act(async () => finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) }))
+    expect(field).toHaveValue('What about Monday? Second message')
+    expect(screen.queryByRole('button', { name: words.conversationCancel })).not.toBeInTheDocument()
+  })
+
+  it('does not put a message back that the conversation already holds', async () => {
+    vi.spyOn(conversationRunner, 'runConversation').mockImplementation(async (_id, options) => {
+      useGraph.getState().appendTranscriptMessage(conversationVersion.id, { id: 'sent', speakerKind: 'user', speakerName: 'You', text: options!.leadingUserMessage! })
+      options!.onMessageSaved!()
+      return { ok: false, reason: 'failed', message: 'errGeneric', artifacts: Object.freeze([]) }
+    })
+    renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const field = screen.getByPlaceholderText(words.interjectionPlaceholder)
+    fireEvent.change(field, { target: { value: 'What about Monday?' } })
+    fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    expect(await screen.findByText(words.errGeneric)).toBeInTheDocument()
+    expect(field).toHaveValue('')
+  })
+
+  it('says why a message was not sent and keeps its text', async () => {
+    const run = vi.spyOn(conversationRunner, 'runConversation').mockResolvedValue({
+      ok: false, reason: 'failed', message: 'errGroupNotCompacted', artifacts: Object.freeze([]),
+    })
+    renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const field = screen.getByPlaceholderText(words.interjectionPlaceholder)
+    fireEvent.change(field, { target: { value: 'What about Monday?' } })
+    fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    expect(await screen.findByText(words.errGroupNotCompacted)).toBeInTheDocument()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(field).toHaveValue('What about Monday?')
+  })
+
+  describe('while a Conversation gets ready', () => {
+    type Outcome = Awaited<ReturnType<typeof conversationRunner.runConversation>>
+    const groupFailure: Outcome = {
+      ok: false, reason: 'failed', message: 'errGroupNotCompacted',
+      group: { label: 'Facts', cause: words.errCouldNotReach }, artifacts: Object.freeze([]),
+    }
+    const namedReason = `Could not compact the Group "Facts", so nothing was sent. ${words.errCouldNotReach}`
+    const holdRun = () => {
+      let finish!: (outcome: Outcome) => void
+      const run = vi.spyOn(conversationRunner, 'runConversation')
+        .mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+      return { run, finish: (outcome: Outcome) => act(async () => finish(outcome)) }
+    }
+    const resultCard = () => renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    const conversationCard = () => renderCard(<ConversationCard {...props(conversation.id)} />)
+    const messageBox = () => screen.getByPlaceholderText(words.interjectionPlaceholder)
+    const stopButtons = () => screen.queryAllByRole('button', { name: words.conversationCancel })
+    const send = (text: string) => {
+      fireEvent.change(messageBox(), { target: { value: text } })
+      fireEvent.click(screen.getByRole('button', { name: words.continueRun }))
+    }
+
+    it('keeps the message, Stop and the reason when the Result leaves the screen', async () => {
+      const { run, finish } = holdRun()
+      const first = resultCard()
+      send('What about Monday?')
+      first.unmount()
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      const second = resultCard()
+      expect(stopButtons()).toHaveLength(1)
+      expect(messageBox()).toHaveValue('')
+      second.unmount()
+      await finish(groupFailure)
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      expect(unsentTextOutOfView()).toBe(updateWords.unsentInConversation)
+      resultCard()
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(screen.getByText(namedReason)).toBeInTheDocument()
+      expect(stopButtons()).toHaveLength(0)
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not start a second Conversation after the Card leaves the screen and comes back', async () => {
+      const { run, finish } = holdRun()
+      const first = conversationCard()
+      fireEvent.click(screen.getByRole('button', { name: words.conversationRun }))
+      first.unmount()
+      conversationCard()
+      expect(screen.queryByRole('button', { name: words.conversationRun })).not.toBeInTheDocument()
+      expect(stopButtons()).toHaveLength(1)
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+      expect(screen.getByRole('button', { name: words.conversationRun })).toBeInTheDocument()
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a returned message when the Conversation is started again before the Result comes back', async () => {
+      const { finish } = holdRun()
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      await finish(groupFailure)
+      conversationCard()
+      fireEvent.click(screen.getByRole('button', { name: words.conversationRun }))
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+      resultCard()
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
+    it('gives both messages back when two could not be sent while the Result was off the screen', async () => {
+      const { finish } = holdRun()
+      for (const text of ['First', 'Second']) {
+        const sent = startConversation(conversation.id, conversationResult.id, { leadingUserMessage: text })
+        await finish(groupFailure)
+        await sent
+      }
+      expect(unsentTexts()).toEqual(['First Second'])
+      resultCard()
+      expect(messageBox()).toHaveValue('First Second')
+    })
+
+    it('gives each Result its own message back', async () => {
+      const second = { ...conversationResult, id: 'second-result' }
+      useGraph.setState((state) => ({
+        cards: [...state.cards, second],
+        connections: [...state.connections, { ...conversationConnection, id: 'second-link', to: { cardId: second.id } }],
+      }))
+      const { finish } = holdRun()
+      for (const [id, text] of [[conversationResult.id, 'From one'], [second.id, 'From two']] as const) {
+        const sent = startConversation(conversation.id, id, { leadingUserMessage: text })
+        await finish(groupFailure)
+        await sent
+      }
+      expect(unsentTexts()).toEqual(['From one', 'From two'])
+      resultCard()
+      expect(messageBox()).toHaveValue('From one')
+      expect(unsentTexts()).toContain('From two')
+    })
+
+    it('keeps Stop, the message and the reason on the Result when the Conversation Card is deleted', async () => {
+      const { finish } = holdRun()
+      const cancel = vi.spyOn(conversationRunner, 'cancelConversation')
+      resultCard()
+      send('What about Monday?')
+      act(() => useGraph.setState((state) => ({
+        cards: state.cards.filter(({ id }) => id !== conversation.id), connections: [],
+      })))
+      fireEvent.click(stopButtons()[0]!)
+      expect(cancel).toHaveBeenCalledWith(conversation.id)
+      await finish(groupFailure)
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(screen.getByText(namedReason)).toBeInTheDocument()
+      fireEvent.keyDown(messageBox(), { key: 'Enter' })
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
+    it('lets go of the message when its Board is deleted while another one is open', async () => {
+      const { finish } = holdRun()
+      const board = useGraph.getState().currentIdeaId!
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      useGraph.setState({ currentIdeaId: 'other-board', ideas: [{ id: board }, { id: 'other-board' }] as never })
+      await finish(groupFailure)
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      useGraph.setState({ ideas: [{ id: 'other-board' }] as never })
+      expect(unsentTexts()).toEqual([])
+    })
+
+    it('says that the Board changed, not that the key is wrong', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      await finish({ ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]) })
+      expect(screen.getByText(words.chainPlanChanged)).toBeInTheDocument()
+    })
+
+    it('ignores a second start while the first one gets ready', async () => {
+      const { run, finish } = holdRun()
+      const first = startConversation(conversation.id, conversationResult.id, { leadingUserMessage: 'First' })
+      await startConversation(conversation.id, conversation.id)
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(unsentTexts()).toEqual(['First'])
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+      await first
+      expect(takeReturnedConversationMessage(useGraph.getState().currentIdeaId, conversationResult.id)).toBe('First')
+    })
+
+    it('gives a message back when the Conversation already gets ready', async () => {
+      const { run, finish } = holdRun()
+      const first = startConversation(conversation.id, conversation.id)
+      await startConversation(conversation.id, conversationResult.id, { leadingUserMessage: 'What about Monday?' })
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      resultCard()
+      expect(messageBox()).toHaveValue('What about Monday?')
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+      await first
+    })
+
+    it('sends no message while a run that was started on the Conversation Card gets ready', async () => {
+      const { run, finish } = holdRun()
+      conversationCard()
+      fireEvent.click(screen.getByRole('button', { name: words.conversationRun }))
+      resultCard()
+      fireEvent.change(messageBox(), { target: { value: 'What about Monday?' } })
+      fireEvent.keyDown(messageBox(), { key: 'Enter' })
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(run).toHaveBeenCalledTimes(1)
+      await finish({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+    })
+
+    it('shows the reason only on the Result that started the run', async () => {
+      const second = { ...conversationResult, id: 'second-result' }
+      useGraph.setState((state) => ({
+        cards: [...state.cards, second],
+        connections: [...state.connections, { ...conversationConnection, id: 'second-link', to: { cardId: second.id } }],
+      }))
+      const { finish } = holdRun()
+      const first = resultCard()
+      const other = renderCard(<ConversationResultCard {...props(second.id)} />)
+      const sent = startConversation(conversation.id, second.id, { leadingUserMessage: 'What about Monday?' })
+      await finish(groupFailure)
+      await sent
+      expect(within(other.container).getByText(namedReason)).toBeInTheDocument()
+      expect(within(first.container).queryByText(namedReason)).not.toBeInTheDocument()
+    })
+
+    it('gives the message back when the run breaks', async () => {
+      vi.spyOn(conversationRunner, 'runConversation').mockRejectedValue(new Error('broken'))
+      resultCard()
+      send('What about Monday?')
+      expect(await screen.findByText(words.errGeneric)).toBeInTheDocument()
+      expect(messageBox()).toHaveValue('What about Monday?')
+      expect(stopButtons()).toHaveLength(0)
+    })
+
+    it('shows Stop on the Conversation and its Result, and the reason only where it was started', async () => {
+      const { finish } = holdRun()
+      conversationCard()
+      resultCard()
+      send('What about Monday?')
+      expect(stopButtons()).toHaveLength(2)
+      await finish(groupFailure)
+      expect(stopButtons()).toHaveLength(0)
+      expect(screen.getAllByText(namedReason)).toHaveLength(1)
+    })
+
+    it('does not show it on a copy of the Board, where the Cards have the same ids', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      const board = useGraph.getState().currentIdeaId!
+      act(() => useGraph.setState({ currentIdeaId: 'copied-board', ideas: [{ id: board }] as never }))
+      expect(stopButtons()).toHaveLength(0)
+      await finish(groupFailure)
+      expect(messageBox()).toHaveValue('')
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+      act(() => useGraph.setState({ currentIdeaId: board }))
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
+    it('lets go of the message when the Result is deleted', async () => {
+      const { finish } = holdRun()
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      useGraph.setState((state) => ({ cards: state.cards.filter(({ id }) => id !== conversationResult.id) }))
+      expect(unsentTexts()).toEqual([])
+      await finish(groupFailure)
+      expect(unsentTexts()).toEqual([])
+      expect(unsentTextOutOfView()).toBeUndefined()
+    })
+
+    it('does not wait again for the message of a deleted Result when another Board is opened', async () => {
+      const { finish } = holdRun()
+      const board = useGraph.getState().currentIdeaId!
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      await finish(groupFailure)
+      const { cards } = useGraph.getState()
+      useGraph.setState({ cards: cards.filter(({ id }) => id !== conversationResult.id) })
+      useGraph.setState({ cards: [], currentIdeaId: 'other-board', ideas: [{ id: board }, { id: 'other-board' }] as never })
+      expect(unsentTexts()).toEqual([])
+      useGraph.setState({ cards, currentIdeaId: board })
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+    })
+
+    it('does not wait for the message of a deleted Result when another Board is opened before the run ends', async () => {
+      const { finish } = holdRun()
+      const board = useGraph.getState().currentIdeaId!
+      const view = resultCard()
+      send('What about Monday?')
+      view.unmount()
+      const { cards } = useGraph.getState()
+      useGraph.setState({ cards: cards.filter(({ id }) => id !== conversationResult.id) })
+      useGraph.setState({ cards: [], currentIdeaId: 'other-board', ideas: [{ id: board }, { id: 'other-board' }] as never })
+      await finish(groupFailure)
+      expect(unsentTexts()).toEqual([])
+      useGraph.setState({ cards, currentIdeaId: board })
+      expect(unsentTexts()).toEqual(['What about Monday?'])
+    })
+
+    it('does not show the reason of an earlier Conversation after the Result is linked to another one', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      await finish(groupFailure)
+      expect(screen.getByText(namedReason)).toBeInTheDocument()
+      act(() => useGraph.setState((state) => ({
+        cards: [...state.cards, { ...conversation, id: 'other-conversation' }],
+        connections: [{ ...conversationConnection, from: { cardId: 'other-conversation' } }],
+      })))
+      expect(screen.queryByText(namedReason)).not.toBeInTheDocument()
+    })
+
+    it('asks for a key and keeps the message when there is no key', async () => {
+      const { finish } = holdRun()
+      resultCard()
+      send('What about Monday?')
+      await finish({ ok: false, reason: 'no-key', message: 'errNoKey', artifacts: Object.freeze([]) })
+      expect(useGraph.getState().keyPromptOpen).toBe(true)
+      expect(messageBox()).toHaveValue('What about Monday?')
+    })
+
+    it('can stop variations before the first answer and says why they failed', async () => {
+      let finish!: (outcome: Outcome) => void
+      vi.spyOn(conversationRunner, 'makeConversationVariations').mockReturnValue(new Promise((resolve) => { finish = resolve }))
+      const cancel = vi.spyOn(conversationRunner, 'cancelConversation')
+      resultCard()
+      fireEvent.click(screen.getByRole('button', { name: words.makeVariations }))
+      fireEvent.click(stopButtons()[0]!)
+      expect(cancel).toHaveBeenCalledWith(conversation.id)
+      await act(async () => finish(groupFailure))
+      expect(screen.getByText(namedReason)).toBeInTheDocument()
+      expect(stopButtons()).toHaveLength(0)
+    })
   })
 
   it('reuses transcript rows across shell updates and preserves unchanged rows during a stream append', () => {

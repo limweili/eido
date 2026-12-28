@@ -1515,6 +1515,49 @@ describe('Direct Ask AI to Ask AI chains and inline output as context', () => {
     expect(digests()[0]!.instruction).not.toContain('V2-NEW-QUESTION')
   })
 
+  it('shortens the other Cards once when one of them changed meanwhile', async () => {
+    seedEagerLight('answer')
+    const weak = ['second', 'third']
+    useGraph.setState(({ cards, connections }) => ({
+      cards: [...cards, ...weak.map((id) => card(id, 'note', `${id}-BEFORE`, { title: id }))],
+      connections: [...connections, ...weak.map((id) => feed(`w-${id}`, id, 'ask', { strength: 'weak' }))],
+    }))
+    script.duringSummary = () => useGraph.setState(({ cards }) => ({
+      cards: cards.map((item) => item.id === 'second' ? { ...item, blocks: [{ id: 'new', text: 'second-AFTER' }] } : item),
+    }))
+    await run('answer')
+    const shortened = summaries().map(({ instruction }) => /HUNCH-FULL|second-\w+|third-\w+/.exec(instruction)?.[0])
+    expect(shortened).toEqual(['HUNCH-FULL', 'third-BEFORE', 'second-AFTER'])
+    expect(replies()).toHaveLength(1)
+    expect(turnErrors('answer').filter(Boolean)).toEqual([])
+  })
+
+  it.each(['answer', 'chat', 'debate'] as const)('makes a new Group summary when the Group changed while another Card was shortened: %s', async (mode) => {
+    seedCompactedGroup(mode)
+    useGraph.setState(({ settings, cards, connections }) => ({
+      settings: { ...settings, compactionMode: 'eager' },
+      cards: [card('hunch', 'note', HUNCH_FULL, { title: 'Weak hunch' }), ...cards],
+      connections: [
+        feed('w-hunch', 'hunch', 'ask', { strength: 'weak' }),
+        ...connections.map((item) => item.id === 'w-crew' ? { ...item, strength: 'weak' as const } : item),
+      ],
+    }))
+    script.digestText = 'OLD-SUMMARY'
+    let callsBefore = 0
+    script.duringSummary = () => {
+      callsBefore = calls.length
+      script.digestText = 'NEW-SUMMARY'
+      useGraph.setState(({ cards }) => ({ cards: cards.map((item) => item.id === 'crew-b' ? { ...item, groupId: undefined } : item) }))
+    }
+    await run(mode)
+    expect(calls[callsBefore - 1]!.instruction).toContain(HUNCH_FULL)
+    expect(calls.slice(callsBefore).filter(({ instruction }) => /OLD-SUMMARY|CREW-MEMBER-B/.test(instruction))).toEqual([])
+    expect(digests()).toHaveLength(2)
+    expect(summaries().filter(({ instruction }) => instruction.includes(HUNCH_FULL))).toHaveLength(1)
+    expect(replies().length).toBeGreaterThan(0)
+    expect(turnErrors(mode).filter(Boolean)).toEqual([])
+  })
+
   it('skips compacting a weak Note seated during a Debate summary batch without leaking its body', async () => {
     useGraph.setState(({ settings }) => ({
       settings: { ...settings, compactionMode: 'eager' },

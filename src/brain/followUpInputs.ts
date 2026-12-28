@@ -9,7 +9,7 @@ import { stableContentHash } from '../shared/stableHash'
 import { snapshotModValues } from '../mods/snapshot'
 import { renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
-import { groupContentMembers, groupMemberCompressionText } from './groupDigestFreshness'
+import { groupContentMembers, groupMemberCompressionText, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
 import { membersOf } from '../graph/graphHelpers'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { quotedNames } from './modScope'
@@ -22,7 +22,7 @@ const INFLUENCES_FRAMING =
 const ALREADY_EXPLORED_FRAMING =
   'These are explored dead ends. Do not reuse their approach or merely avoid their exact words; steer toward structurally different directions.'
 
-export type FollowUpInputState = 'available' | 'changed' | 'summarized' | 'already-included' | 'empty' | 'too-large'
+export type FollowUpInputState = 'available' | 'changed' | 'summarized' | 'already-included' | 'empty' | 'needs-summary' | 'too-large'
 export type FollowUpInputCandidate = Readonly<{
   sourceId: string
   title: string
@@ -36,7 +36,7 @@ export type FollowUpInputCandidate = Readonly<{
 }>
 export type MaterializedFollowUpInput =
   | Readonly<{ ok: true; input: FollowUpInput }>
-  | Readonly<{ ok: false; reason: 'missing-version' | 'missing-card' | 'self-reference' | 'empty' | 'too-large' | 'already-included' }>
+  | Readonly<{ ok: false; reason: 'missing-version' | 'missing-card' | 'self-reference' | 'empty' | 'needs-summary' | 'too-large' | 'already-included' }>
 
 type InputContext = {
   board: SavedBoard
@@ -90,6 +90,7 @@ export function materializeFollowUpInput(
   if (selfReference(context, card)) return { ok: false, reason: 'self-reference' }
   const inspection = inspect(context, card)
   if (!inspection || inspection.candidate.state === 'empty') return { ok: false, reason: 'empty' }
+  if (inspection.candidate.state === 'needs-summary') return { ok: false, reason: 'needs-summary' }
   if (inspection.candidate.state === 'too-large'
     || ((options.pending?.length ?? 0) >= FOLLOW_UP_INPUT_LIMITS.maxInputs
       && !options.pending?.some((input) => input.sourceId === sourceId))) {
@@ -155,7 +156,9 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const originalFull = originalMatches && links.length === 0
     && originalContains(context, card, entry, body, role)
   const onlyMods = groupMods !== '' && !groupContentMembers(context.graph.membersOf(card.id)).length
-  const state: FollowUpInputState = !body.trim() && assets.length === 0 && links.length === 0 && !onlyMods ? 'empty'
+  const needsSummary = groupMode === 'compress' && !isGroupDigestCurrent(context.board, card)
+    && groupContentMembers(context.graph.membersOf(card.id)).length > 0
+  const state: FollowUpInputState = needsSummary ? 'needs-summary' : !body.trim() && assets.length === 0 && links.length === 0 && !onlyMods ? 'empty'
     : tooLarge ? 'too-large'
       : prior ? prior.fingerprint === fingerprint ? 'already-included' : 'changed'
         : originalFull ? 'already-included' : sawOriginal && originallySummarized ? 'summarized'
@@ -195,10 +198,11 @@ function projectCard(context: InputContext, card: Card, connection: Connection |
 
 function buildProjection(context: InputContext, card: Card, connection: Connection | undefined,
   groupMode: ConnectionGroupMode | undefined, role: FollowUpInputCandidate['role']) {
-  const entry = contextEntryForCard(context.board, {
+  const board = groupMode === 'compress' ? withoutUnsettledGroupDigest(context.board, card) : context.board
+  const entry = contextEntryForCard(board, {
     card, groupMode, relation: role === 'mod' ? undefined : role, reason: connection?.reason,
   })
-  const sourceVersion = card.kind === 'result' || groupMode === 'compress'
+  const sourceVersion = card.kind === 'result' || (groupMode === 'compress' && board === context.board)
     ? context.graph.chosenVersionForResultCard(card.id) : undefined
   const body = card.kind === 'mod'
     ? isV2ModCard(card) ? renderModBlockEntry(readModContext(card.modV2)) : '' : entry.text
@@ -226,7 +230,7 @@ function buildProjection(context: InputContext, card: Card, connection: Connecti
     || assets.reduce((size, asset) => size + asset.dataUrl.length, 0) > FOLLOW_UP_INPUT_LIMITS.maxAssetDataUrlLength
   const fingerprint = tooLarge ? '' : stableContentHash({ role, groupMode, versionNumber: sourceVersion?.number, text, assets })
   const sourceHash = tooLarge ? undefined
-    : createSourceContextSnapshot(context.board, [{ cardId: card.id, groupMode }]).sources[0]?.hash
+    : createSourceContextSnapshot(board, [{ cardId: card.id, groupMode }]).sources[0]?.hash
   return { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge }
 }
 

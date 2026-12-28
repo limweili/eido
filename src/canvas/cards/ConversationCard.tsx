@@ -3,12 +3,14 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useGraph } from '../../graph/store'
 import { cardTextFromBlocks } from '../../graph/graphHelpers'
-import { cancelConversation, runConversation } from '../../brain/conversationRunner'
+import { cancelConversation } from '../../brain/conversationRunner'
+import { startConversation } from '../../brain/conversationStarts'
 import { CONVERSATION_STYLES, type ConversationStyle } from '../../graph/types'
 import { words } from '../../shared/words'
 import { Button, Callout, Picker, StateWord, Stepper } from '../../ui/primitives'
 import { canEditSelectedCard, dragBlockingClass, useRelativeScrollPosition, useWheelGate } from '../cardInteraction'
 import { CardShell } from './CardShell'
+import { useConversationStart } from './useConversationStart'
 import {
   armCardPointerEditIntent,
   consumeCardEditIntent,
@@ -38,12 +40,12 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
   const recordCardContentEdited = useGraph((s) => s.recordCardContentEdited)
   const setConversationStyle = useGraph((s) => s.setConversationStyle)
   const setConversationTurns = useGraph((s) => s.setConversationTurns)
-  const setKeyPromptOpen = useGraph((s) => s.setKeyPromptOpen)
+  const start = useConversationStart(id, id)
   const running = useGraph((s) =>
     s.graph().runsForCard(id).some((r) => r.kind === 'conversation' && r.status === 'running'),
-  )
+  ) || Boolean(start?.active)
+  const error = start?.startedFrom === id ? start.error : undefined
 
-  const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [editIntentVersion, setEditIntentVersion] = useState(0)
   const editingRef = useRef(false)
@@ -143,17 +145,6 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
   const style = card.conversationStyle ?? 'debate'
   const turns = card.conversationTurns ?? 3
 
-  const onRun = async () => {
-    setError(null)
-    const outcome = await runConversation(id)
-    if (outcome.ok) return
-    if (outcome.reason === 'no-key') {
-      setKeyPromptOpen(true)
-    } else {
-      setError(words[outcome.message as keyof typeof words] ?? words.errGeneric)
-    }
-  }
-
   const stateLabel = running ? words.runningState : error ? words.couldntRun : words.ready
   const stateTone = running ? 'running' : error ? 'failed' : 'neutral'
 
@@ -246,7 +237,7 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
           variant={running ? 'quiet' : 'primary'}
           size="compact"
           className={dragBlock}
-          onClick={running ? () => cancelConversation(id) : onRun}
+          onClick={running ? () => cancelConversation(id) : () => void startConversation(id, id)}
         >
           {running ? words.conversationCancel : words.conversationRun}
         </Button>

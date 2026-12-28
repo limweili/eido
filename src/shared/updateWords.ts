@@ -26,6 +26,7 @@ export const updateWords = {
   readyTitle: 'The update is ready',
   waitsForText: 'Eido will restart when you have sent, saved or cleared the text you typed.',
   unsentInThread: 'Look in a thread of an Ask AI Card.',
+  unsentInConversation: 'Look in the Result of a Conversation.',
   waitsForFile: 'Eido will restart when your open file window, backup, restore, import or export has ended.',
   restartNow: 'Restart now',
   unsentTextLabel: 'You typed this but did not send it. Copy it to keep it.',

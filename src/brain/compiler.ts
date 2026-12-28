@@ -297,11 +297,14 @@ export function gatherConnectedThought(
   budgetOpts?: CompileBudgetOptions,
   contextPolicy: ContextPolicy = CONNECTED_THOUGHT_POLICY,
 ): CompiledInstruction {
+  return assembleConnectedThought(boardSharedWith(board, askAiCardId), askAiCardId, budgetOpts, contextPolicy)
+}
+
+export function boardSharedWith(board: SavedBoard, askAiCardId: string): SavedBoard {
   const root = cardById(board, askAiCardId)
-  const shared = root && contractFor(root.kind).contributes === 'askOutput'
+  return root && contractFor(root.kind).contributes === 'askOutput'
     ? debateSharedBoard(board, roomParticipants(board, root).filter((_person, _at, all) => all.length > 1), askAiCardId)
     : board
-  return assembleConnectedThought(shared, askAiCardId, budgetOpts, contextPolicy)
 }
 
 export { orderedIncomingConnections } from '../graph/contextQuery'

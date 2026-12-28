@@ -31,7 +31,9 @@ const errors = {
   'too-large': 'This selection is too large. Use a shorter excerpt or fewer attachments.',
   'already-included': 'Included earlier. Choose Send again to repeat it.',
   empty: 'This Card has no content to share.',
+  'needs-summary': 'This Group has no current compacted version. Compact it, then add it.',
 }
+const blocked = { empty: 'Empty', 'needs-summary': 'Compact it first', 'too-large': 'Too large' }
 type Review = ReplayPreview & { resolve: (value: boolean) => void }
 
 type NumberedVersion = Readonly<{ id: string; number: number }>
@@ -159,8 +161,8 @@ function SourcePicker({ versionId, inputs, inspect, close }: {
       {filtered.length === 0 && <p>No matching Cards.</p>}
       {filtered.map(candidate => {
         const pending = inputs.some(input => input.sourceId === candidate.sourceId)
-        const disabled = candidate.state === 'empty' || candidate.state === 'too-large'
-        const status = disabled ? (candidate.state === 'empty' ? 'Empty' : 'Too large')
+        const disabled = candidate.state in blocked
+        const status = disabled ? blocked[candidate.state as keyof typeof blocked]
           : pending ? 'Staged' : actionFor(candidate)
         return <button type="button" className="reply-source" key={candidate.sourceId}
           disabled={disabled || (pending && candidate.state === 'already-included')} onClick={() => inspect(candidate)}>
