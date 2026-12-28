@@ -88,14 +88,15 @@ describe('cancelling an OpenRouter answer', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
-  it('passes on the very error that broke the answer', async () => {
+  it('says that the connection was lost when it broke the answer', async () => {
     const { response, source } = openAnswer()
     vi.stubGlobal('fetch', vi.fn(async () => response))
-    const lost = new TypeError('network error')
     const ended = ask({}).catch((error: unknown) => error)
     await flush()
-    source.error(lost)
-    expect(await ended).toBe(lost)
+    source.error(new TypeError('network error'))
+    const error = await ended
+    expect(error).toBeInstanceOf(AiError)
+    expect(error).toMatchObject({ message: 'connection-lost' })
   })
 
   it('ends as canceled when the request has not been answered yet', async () => {
@@ -123,9 +124,9 @@ describe('cancelling an OpenRouter answer', () => {
 
   it('leaves no timer behind when stopped during a rate limit pause', async () => {
     vi.useFakeTimers()
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(frame({
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new TextDecoder().decode(frame({
       tool_calls: [{ index: 0, id: 'call-1', function: { name: 'slow', arguments: '{}' } }],
-    }))))
+    })) + 'data: [DONE]\n\n')))
     const slow: EidoExecutedTool = {
       declaration: { type: 'function', function: { name: 'slow', description: '', parameters: {} } },
       matches: (name) => name === 'slow',

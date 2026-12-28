@@ -120,6 +120,14 @@ export type AccessControlledStreamOptions = StreamOptions & Readonly<{
 
 export class AiError extends Error {}
 
+export class InterruptedAnswerError extends AiError {
+  readonly text: string
+  constructor(reason: 'answer-cut-off' | 'connection-lost' | 'answer-silent', text: string) {
+    super(reason)
+    this.text = text
+  }
+}
+
 export function streamCompletionWithAccess(
   instruction: string,
   options: AccessControlledStreamOptions,
@@ -319,11 +327,60 @@ function createReasoningCollector() {
   }
 }
 
+function httpFailure(status: number, detail: string): AiError {
+  if (status === 401) return new AiError('bad-key')
+  if (status === 403) return new AiError('key-blocked')
+  if (status === 402 && detail.includes('in_flight_budget')) return new AiError('http-402: in_flight_budget')
+  const message = `http-${status}${detail ? ': ' + detail.slice(0, 200) : ''}`
+  const limit = contextOverflowLimit(status, detail)
+  return limit === undefined ? new AiError(message) : new ContextOverflowError(message, limit ?? undefined)
+}
+
+type StreamEvent = { choices?: Array<Record<string, unknown>>; usage?: unknown; error?: unknown }
+
+function streamFailure(event: StreamEvent, text: string): AiError | null {
+  const choice = event.choices?.[0]
+  const error = event.error ?? choice?.error
+  if (!error && choice?.finish_reason !== 'error') return null
+  const code = Number((error as { code?: unknown } | undefined)?.code)
+  return !text && code >= 400
+    ? httpFailure(code, JSON.stringify({ error }).slice(0, 2_000))
+    : new InterruptedAnswerError('answer-cut-off', text)
+}
+
 type StreamedTurn = {
   text: string
   toolCalls: { id: string; name: string; args: string }[]
   reasoningDetails: unknown[]
   usage: { promptTokens: number; completionTokens: number; cachedTokens: number } | null
+}
+
+export const SILENCE_LIMIT_MS = 10 * 60_000
+
+function watchForSilence(signal?: AbortSignal) {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let silent = false
+  const onAbort = () => controller.abort(signal?.reason)
+  const heard = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      silent = true
+      controller.abort()
+    }, SILENCE_LIMIT_MS)
+  }
+  if (signal?.aborted) onAbort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
+  heard()
+  return {
+    signal: controller.signal,
+    heard,
+    isSilent: () => silent,
+    stop: () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    },
+  }
 }
 
 async function streamOneRequest(
@@ -332,6 +389,22 @@ async function streamOneRequest(
   accessGrant: AiAccessGrant,
   serverToolReader: ReturnType<typeof toolActivityReader> | null,
   briefIncluded = false,
+): Promise<StreamedTurn> {
+  const silence = watchForSilence(options.signal)
+  try {
+    return await readOneRequest(body, options, accessGrant, serverToolReader, briefIncluded, silence)
+  } finally {
+    silence.stop()
+  }
+}
+
+async function readOneRequest(
+  body: Record<string, unknown>,
+  options: Pick<StreamOptions, 'model' | 'signal' | 'onChunk'>,
+  accessGrant: AiAccessGrant,
+  serverToolReader: ReturnType<typeof toolActivityReader> | null,
+  briefIncluded: boolean,
+  silence: ReturnType<typeof watchForSilence>,
 ): Promise<StreamedTurn> {
   wireRecordProviderRequest(ENDPOINT, body.tools, briefIncluded)
   let res: Response
@@ -344,11 +417,14 @@ async function streamOneRequest(
         'HTTP-Referer': 'http://localhost',
         'X-Title': 'Eido',
       },
-      options.signal,
+      silence.signal,
     )
+    silence.heard()
   } catch {
-    wireRecordFailure(ENDPOINT, 0, 'unreachable')
-    throw new AiError(options.signal?.aborted ? 'canceled' : 'unreachable')
+    const reason = silence.isSilent() ? 'answer-silent' : 'unreachable'
+    wireRecordFailure(ENDPOINT, 0, reason)
+    if (options.signal?.aborted) throw new AiError('canceled')
+    throw reason === 'unreachable' ? new AiError(reason) : new InterruptedAnswerError(reason, '')
   }
 
   if (!res.ok || !res.body) {
@@ -358,18 +434,19 @@ async function streamOneRequest(
       body = (await res.text()).slice(0, 2_000)
     } catch {
     }
-    if (res.status === 401 || res.status === 403) throw new AiError('bad-key')
-    const detail = body.slice(0, 200)
-    const message = `http-${res.status}${detail ? ': ' + detail : ''}`
-    const limit = contextOverflowLimit(res.status, body)
-    if (limit !== undefined) throw new ContextOverflowError(message, limit ?? undefined)
-    throw new AiError(message)
+    throw httpFailure(res.status, body)
   }
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let bareBody = ''
   let full = ''
+  let ended = false as boolean
+  let paused = false
+  let onlyReported = false
+  let open = false as boolean
+  let failure = null as AiError | null
   const pendingCalls = new Map<number, { id?: string; name: string; args: string }>()
   const reasoning = createReasoningCollector()
   let usage: StreamedTurn['usage'] = null
@@ -406,38 +483,86 @@ async function streamOneRequest(
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed || !trimmed.startsWith('data:')) continue
-      const data = trimmed.slice('data:'.length).trim()
-      if (data === '[DONE]') continue
-      try {
-        const json = JSON.parse(data) as { choices?: Array<Record<string, unknown>>; usage?: unknown }
-        serverToolReader?.read(json)
-        readUsage(json.usage)
-        const choice = json.choices?.[0]
-        const delta = choice?.delta as Record<string, unknown> | undefined
-        const message = choice?.message as Record<string, unknown> | undefined
-        readTurnToolCalls(delta?.tool_calls, 'delta')
-        readTurnToolCalls(message?.tool_calls, 'whole')
-        reasoning.read(delta?.reasoning_details)
-        reasoning.read(message?.reasoning_details)
-        const text = typeof delta?.content === 'string' ? delta.content : ''
-        if (text) {
-          full += text
-          options.onChunk(text)
-        }
-      } catch {
+  const readEvent = (data: string, bare = false) => {
+    if (data === '[DONE]') {
+      ended = true
+      open = false
+      return
+    }
+    try {
+      const json = JSON.parse(data) as StreamEvent
+      const broken = streamFailure(json, full)
+      if (broken) {
+        if (!ended || open) failure = broken
+        return
       }
+      serverToolReader?.read(json)
+      readUsage(json.usage)
+      const choice = json.choices?.[0]
+      const delta = choice?.delta as Record<string, unknown> | undefined
+      const message = choice?.message as Record<string, unknown> | undefined
+      readTurnToolCalls(delta?.tool_calls, 'delta')
+      readTurnToolCalls(message?.tool_calls, 'whole')
+      reasoning.read(delta?.reasoning_details)
+      reasoning.read(message?.reasoning_details)
+      const content = bare ? message?.content : delta?.content
+      const text = typeof content === 'string' ? content : ''
+      const calls = delta?.tool_calls
+      if (onlyReported && (text.trim() || (Array.isArray(calls) && calls.length))) ended = false
+      if (text.trim()) {
+        open = true
+        if (paused) ended = false
+      }
+      const finished = Boolean(choice?.finish_reason || (bare && message))
+      if (finished || choice?.native_finish_reason || json.usage) {
+        onlyReported = !finished && !choice?.native_finish_reason && (onlyReported || !ended)
+        ended = true
+        open = !finished && Boolean(text.trim())
+        if (finished) paused = choice?.finish_reason === 'tool_calls'
+      }
+      if (text) {
+        full += text
+        options.onChunk(text)
+      }
+    } catch {
     }
   }
+
+  const readLine = (line: string) => {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('data:')) readEvent(trimmed.slice('data:'.length).trim())
+    else if (!trimmed.startsWith(':')) bareBody += trimmed
+  }
+
+  const stopFor = (error: AiError): never => {
+    wireRecordFailure(ENDPOINT, res.status, error.message.split(':')[0])
+    void reader.cancel().catch(() => {})
+    throw error
+  }
+
+  while (true) {
+    let part: ReadableStreamReadResult<Uint8Array>
+    try {
+      part = await reader.read()
+      silence.heard()
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (ended && !open) break
+      return stopFor(new InterruptedAnswerError(silence.isSilent() ? 'answer-silent' : 'connection-lost', full))
+    }
+    buffer += part.done ? decoder.decode() : decoder.decode(part.value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = part.done ? '' : lines.pop() ?? ''
+    for (const line of lines) {
+      readLine(line)
+      if (failure) return stopFor(failure)
+    }
+    if (part.done) break
+  }
+
+  if (!ended && !full && bareBody) readEvent(bareBody, true)
+  if (failure) return stopFor(failure)
+  if (!ended) return stopFor(new InterruptedAnswerError('answer-cut-off', full))
 
   serverToolReader?.flush()
   return {
@@ -566,6 +691,7 @@ async function streamCompletion(
   let contextNoteSent = false
   let overflowRecovered = false
   let compactionFailures = 0
+  let summaryInterrupted = false
 
   const projectedPromptTokens = (): number =>
     lastUsage
@@ -577,6 +703,7 @@ async function streamCompletion(
   const compactConversation = async (): Promise<
     'reduced' | 'insufficient' | 'failed' | 'not-worth-it'
   > => {
+    if (summaryInterrupted) return 'failed'
     const plan = planCompaction(conversation, compactionThreshold)
     if (!plan) return 'not-worth-it'
     let summary = ''
@@ -603,6 +730,7 @@ async function streamCompletion(
       summary = written.text.trim()
     } catch (err) {
       if (options.signal?.aborted) throw err
+      summaryInterrupted = err instanceof InterruptedAnswerError
       return 'failed'
     }
     if (!summary) return 'failed'

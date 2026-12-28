@@ -46,7 +46,7 @@ import {
   groupDigestCompatibleCacheKeys,
   isDigestCurrent,
 } from './groupDigestFreshness'
-import { streamCompletionWithAccess } from './openRouter'
+import { InterruptedAnswerError, streamCompletionWithAccess } from './openRouter'
 import { resolveBoardWorkspaceId } from './boardFolders'
 import { words } from '../shared/words'
 
@@ -66,7 +66,7 @@ type Call = Readonly<{ kind: CallKind; instruction: string; model: string }>
 const calls: Call[] = []
 const script: {
   digest: 'ok' | 'fail' | 'empty'
-  summary: 'ok' | 'fail'
+  summary: 'ok' | 'fail' | 'cut-off'
   digestText: string
   duringSummary?: () => void
 } = { digest: 'ok', summary: 'ok', digestText: '' }
@@ -102,6 +102,7 @@ beforeEach(() => {
       script.duringSummary = undefined
       during?.()
       if (script.summary === 'fail') throw new Error('Provider refused the summary.')
+      if (script.summary === 'cut-off') throw new InterruptedAnswerError('answer-cut-off', 'HALF-SUMMARY')
       text = HUNCH_SUMMARY
     } else {
       text = `Synthetic reply ${replies().length}.`
@@ -1533,6 +1534,28 @@ describe('Direct Ask AI to Ask AI chains and inline output as context', () => {
     expect(turnErrors('answer').filter(Boolean)).toEqual([])
   })
 
+  it('sends nothing and says why when a shortening breaks off after another Card changed', async () => {
+    seedEagerLight('answer')
+    useGraph.setState(({ cards, connections }) => ({
+      cards: [...cards, ...['second', 'third'].map((id) => card(id, 'note', `${id}-BEFORE`, { title: id }))],
+      connections: [...connections, ...['second', 'third'].map((id) => feed(`w-${id}`, id, 'ask', { strength: 'weak' }))],
+    }))
+    script.duringSummary = () => {
+      useGraph.setState(({ cards }) => ({
+        cards: cards.map((item) => item.id === 'second' ? { ...item, blocks: [{ id: 'new', text: 'second-AFTER' }] } : item),
+      }))
+      script.duringSummary = () => { script.summary = 'cut-off' }
+    }
+    await run('answer')
+    const shortened = summaries().map(({ instruction }) => /HUNCH-FULL|second-\w+|third-\w+/.exec(instruction)?.[0])
+    expect(shortened).toEqual(['HUNCH-FULL', 'third-BEFORE'])
+    expect(replies()).toEqual([])
+    expect(turnErrors('answer')).toEqual([
+      `Could not compact the connected cards, so nothing was sent. ${words.errAnswerCutOff}`,
+    ])
+    expect(JSON.stringify(useGraph.getState().compactionSummaries)).not.toContain('HALF-SUMMARY')
+  })
+
   it.each(['answer', 'chat', 'debate'] as const)('makes a new Group summary when the Group changed while another Card was shortened: %s', async (mode) => {
     seedCompactedGroup(mode)
     useGraph.setState(({ settings, cards, connections }) => ({
@@ -1893,7 +1916,7 @@ describe('per-speaker admission', () => {
     useGraph.setState(({ settings }) => ({ cards: [askCard('answer')], settings: { ...settings, apiKey: '' } }))
     const onSetup = vi.fn()
     expect(await runInlineAnswer('ask', 'Try', 'openai/gpt-5', { onSetup })).toBe('failed')
-    expect(onSetup).toHaveBeenCalledWith('openrouter', 'errCouldNotReach')
+    expect(onSetup).toHaveBeenCalledWith('openrouter', 'errNoKey')
     expect(replies()).toHaveLength(0)
   })
 
