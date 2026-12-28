@@ -10,6 +10,20 @@ describe('local work previews', () => {
     expect(cliWorkArtifacts('```html\nStill writing')).toEqual([])
   })
 
+  it('pairs unlabelled fences, skips blank blocks and stops at eight', () => {
+    const contents = (text: string) => cliWorkArtifacts(text).map(artifact => artifact.content)
+    expect(contents('```\nfirst\n```\nThen\n```\n\n```\n```\nsecond\n```\n')).toEqual(['first\n', 'second\n'])
+    expect(contents('```\nx\n```\n'.repeat(9))).toEqual(Array(8).fill('x\n'))
+  })
+
+  it('reads an answer full of unclosed fences without stalling', () => {
+    const unclosed = '```a\n'.repeat(40_000)
+    const start = performance.now()
+    expect(cliWorkArtifacts(unclosed)).toEqual([])
+    expect(cliWorkArtifacts(`\`\`\`ts\nconst answer = 42\n\`\`\`\n${unclosed}`).map(artifact => artifact.content)).toEqual(['const answer = 42\n'])
+    expect(performance.now() - start).toBeLessThan(2_000)
+  })
+
   it('retains document text and inline styles with a static resource policy', () => {
     const html = cliPreviewHtml('<!doctype html><html lang="en"><head><style>h1 { font-size: 2em }</style><meta name="description" content="Report"></head><body class="report" style="color: darkgreen"><h1>Report</h1><p>Summary</p><img src="https://example.test/chart.png"><a href="https://example.test">Reference</a><iframe src="https://example.test"></iframe></body></html>')
     const doc = new DOMParser().parseFromString(html, 'text/html')

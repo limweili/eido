@@ -18,19 +18,25 @@ export function cliWorkAnswerName(text: string): string {
 
 export function cliWorkArtifacts(text: string): CliWorkArtifact[] {
   const artifacts: CliWorkArtifact[] = []
-  const fence = /^```([^\n`]*)\n([\s\S]*?)^```\s*$/gm
+  const opening = /^```([^\n`]*)\n/gm
+  const closing = /^```\s*$/gm
   const source = text.slice(0, 512_000)
   let match: RegExpExecArray | null
-  while ((match = fence.exec(source)) && artifacts.length < 8) {
+  while (artifacts.length < 8 && (match = opening.exec(source))) {
+    const start = closing.lastIndex = opening.lastIndex
+    const end = closing.exec(source)
+    if (!end) break
+    opening.lastIndex = closing.lastIndex
+    const content = source.slice(start, end.index)
     const language = match[1].trim().toLowerCase().split(/\s+/)[0]
-    if (!match[2].trim()) continue
+    if (!content.trim()) continue
     const kind = language === 'html' ? 'html' : /^(md|markdown)$/.test(language) ? 'markdown' : 'text'
     const number = artifacts.length + 1
     artifacts.push({
       id: number,
       kind,
-      content: match[2],
-      name: kind === 'html' ? `Page ${number}` : kind === 'markdown' ? cliWorkAnswerName(match[2]) : `Code ${number}`,
+      content,
+      name: kind === 'html' ? `Page ${number}` : kind === 'markdown' ? cliWorkAnswerName(content) : `Code ${number}`,
     })
   }
   return artifacts
