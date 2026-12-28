@@ -3,6 +3,7 @@ import * as disk from 'node:fs/promises'
 const ANSWER_MS = 3_000
 const CALLS_AT_ONCE = 3
 const CALLS_TO_A_WORKING_COMPUTER = 2
+const ANSWERS = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP']
 
 type Computer = {
   asking: Set<Question>
@@ -76,7 +77,7 @@ export function createNetworkQueue(answerMs = ANSWER_MS, callsAtOnce = CALLS_AT_
 }
 
 export function networkComputer(target: string, platform: NodeJS.Platform = process.platform): string | undefined {
-  return platform === 'win32' ? /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?([^\\/]+)/i.exec(target)?.[1]?.toLowerCase() : undefined
+  return platform === 'win32' ? /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?(?![?.][\\/])([^\\/]+)/i.exec(target)?.[1]?.toLowerCase() : undefined
 }
 
 const queue = createNetworkQueue()
@@ -84,7 +85,7 @@ const queue = createNetworkQueue()
 function limited<A>(target: string, call: () => Promise<A>): Promise<A> {
   const computer = networkComputer(target)
   return computer ? queue(computer, call).catch((failure: NodeJS.ErrnoException) => {
-    throw failure.code === 'UNKNOWN' ? new NetworkSilent() : failure
+    throw ANSWERS.includes(failure.code ?? '') ? failure : new NetworkSilent()
   }) : call()
 }
 

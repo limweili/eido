@@ -138,6 +138,18 @@ describe('asking other computers about files', () => {
     expect(asked).toEqual(['one', 'two', 'three'])
   })
 
+  it('stops waiting for one of two calls when the other was the last answer', async () => {
+    ask('nas')
+    await pass()
+    pending.get('nas')!.answer()
+    await pass()
+    const [answered, held] = [ask('nas', 'answered'), ask('nas', 'held')]
+    await pass(1_000)
+    pending.get('answered')!.answer()
+    await pass(3_000)
+    expect([answered.state, held.state]).toEqual(['answered', 'silent'])
+  })
+
   it('keeps a place for a working computer when another one drops during two calls', async () => {
     for (const name of ['nas', 'office']) {
       ask(name)
@@ -242,6 +254,9 @@ describe('asking other computers about files', () => {
     ['\\\\?\\UNC\\nas\\team', 'win32', 'nas'],
     ['\\\\.\\UNC\\nas\\team', 'win32', 'nas'],
     ['C:\\work', 'win32', undefined],
+    ['\\\\?\\C:\\work', 'win32', undefined],
+    ['\\\\.\\C:\\work', 'win32', undefined],
+    ['//?/C:/work', 'win32', undefined],
     ['//nas/team', 'darwin', undefined],
   ] as const)('knows which computer %s is on (%s)', (target, platform, computer) => {
     expect(networkComputer(target, platform)).toBe(computer)

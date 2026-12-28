@@ -22,12 +22,13 @@ export async function changeBoardFolders(ideaId: string, action: Operation) {
   if (!bridge
     || isProfileReviewExecution() || ideaId !== useGraph.getState().currentIdeaId) return
   const previous = useFolders.getState()
-  if (previous.ideaId === ideaId && previous.status === 'changing') return
+  const recheck = action.kind === 'recheck'
+  if (previous.ideaId === ideaId && (previous.status === 'changing' || (recheck && previous.status === 'loading'))) return
   const request = ++latest
-  const before = previous.ideaId === ideaId ? previous : empty
-  const loading = action.kind === 'load' || action.kind === 'recheck'
-  const rechecks = action.kind === 'recheck' ? (previous.rechecks ?? 0) + 1 : 0
-  if (action.kind !== 'recheck') useFolders.setState({ ...before, ideaId, status: loading ? 'loading' : 'changing' }, true)
+  const before: BoardFolders & { status?: Snapshot['status'] } = previous.ideaId === ideaId ? previous : empty
+  const rechecks = recheck ? (previous.rechecks ?? 0) + 1 : 0
+  const loading = action.kind === 'load' || recheck
+  if (!recheck) useFolders.setState({ ...before, ideaId, status: loading ? 'loading' : 'changing' }, true)
   try {
     const next = action.kind === 'add' ? await duringFileOperation(() => action.readOnly
       ? bridge.addReadOnlyBoardFolder(ideaId) : bridge.addBoardFolder(ideaId))
@@ -39,11 +40,12 @@ export async function changeBoardFolders(ideaId: string, action: Operation) {
       return
     }
     const missing = next.folders.some(folder => folder.unavailable)
+    const failed = recheck && before.status === 'error' && next.folders.some(folder => folder.silent)
     useFolders.setState({
-      ...next, ...(loading && before.refused && !missing ? { refused: before.refused } : {}), ideaId, status: 'ready', rechecks,
+      ...next, ...(loading && before.refused && (recheck || !missing) ? { refused: before.refused } : {}), ideaId, status: failed ? 'error' : 'ready', rechecks,
     }, true)
   } catch {
-    if (request === latest) useFolders.setState({ ...before, ideaId, rechecks, status: action.kind === 'recheck' ? 'ready' : 'error' }, true)
+    if (request === latest) useFolders.setState({ ...before, ideaId, rechecks, status: recheck ? before.status : 'error' }, true)
   }
 }
 
@@ -68,7 +70,7 @@ export function useBoardFolderControl() {
       useFolders.setState({ ...empty, ideaId: null, status: 'ready' }, true)
     }
   }, [ideaId, supported])
-  const silent = state.ideaId === ideaId && state.status === 'ready' && state.folders.some(folder => folder.silent)
+  const silent = state.ideaId === ideaId && (state.status === 'ready' || state.status === 'error') && state.folders.some(folder => folder.silent)
   const wait = silent ? RECHECK_AFTER_MS[state.rechecks ?? 0] : undefined
   useEffect(() => {
     if (!ideaId || !supported || wait === undefined) return

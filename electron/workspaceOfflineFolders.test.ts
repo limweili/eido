@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const network = vi.hoisted(() => ({ root: '', offline: new Set<string>(), refusing: '', held: [] as (() => void)[], most: 0, reading: 0 }))
+const network = vi.hoisted(() => ({ root: '', offline: new Set<string>(), refusing: '', refusal: 'UNKNOWN', held: [] as (() => void)[], most: 0, reading: 0 }))
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
   const local = async (target: unknown) => {
     const [, computer, rest] = /^\\\\([^\\]+)\\share\\?(.*)$/.exec(String(target)) ?? []
     if (!computer) return String(target)
-    if (network.refusing === computer) throw Object.assign(new Error('no such computer'), { code: 'UNKNOWN' })
+    if (network.refusing === computer) throw Object.assign(new Error('no such computer'), { code: network.refusal })
     if (network.offline.has(computer)) {
       await new Promise<void>(resolve => {
         network.held.push(resolve)
@@ -28,7 +28,7 @@ vi.mock('node:fs/promises', async (original) => {
     ...actual,
     realpath: async (target: string) => {
       const found = await read(target, place => actual.realpath(place))
-      return target.startsWith('\\\\') ? target : found
+      return /^\\\\[^?]/.test(target) ? target : found
     },
     stat: (target: string, options?: Parameters<typeof actual.stat>[1]) => read(target, place => actual.stat(place, options)),
     lstat: (target: string) => read(target, place => actual.lstat(place)),
@@ -48,6 +48,7 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
   afterEach(async () => {
     network.offline.clear()
     network.refusing = ''
+    network.refusal = 'UNKNOWN'
     release()
     vi.useRealTimers()
     await rm(root, { recursive: true, force: true })
@@ -150,7 +151,8 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
     await expect(found).resolves.toMatchObject({ path: 'notes.md' })
   })
 
-  it('tells a folder that is gone from one on a computer that cannot be reached', async () => {
+  it.each(['UNKNOWN', 'ENETUNREACH'])('tells a folder that is gone from one on a computer that cannot be reached (%s)', async (refusal) => {
+    network.refusal = refusal
     const { instance, workspace } = await open({ away: ['nas', 'office', ''] })
     await rm(path.join(root, 'away-0'), { recursive: true })
     network.refusing = 'office'
@@ -182,6 +184,17 @@ describe.runIf(process.platform === 'win32')('Board folders on computers that do
       network.offline.add('nas')
       await expect(instance.resolveWorkspaceRoots(workspace('local'), 'local')).resolves.toMatchObject({ editable: [path.join(root, 'local-0')] })
       expect(network.most).toBe(0)
+    })
+
+    it('still refuses that place when it is written as a long local path', async () => {
+      const { instance } = await open({ local: [''] })
+      instance.close()
+      await mkdir(path.join(root, 'private'))
+      await symlink(path.join(root, 'private'), path.join(root, 'link'), 'junction')
+      const long = createWorkspaceService({
+        root: path.join(root, 'cache'), homeDirectory: path.join(root, 'home'), protectedDirectories: [`\\\\?\\${path.join(root, 'link')}`], chooseDirectory: async () => path.join(root, 'private'),
+      })
+      await expect(long.addBoardFolder('local')).rejects.toThrow('outside Eido app data')
     })
 
     it('refuses a network folder instead of guessing, also after a quick failure', async () => {

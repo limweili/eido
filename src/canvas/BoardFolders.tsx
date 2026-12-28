@@ -78,7 +78,10 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
     </FolderTrigger>
   )
   return <Popover preferredWidth={360} side="bottom" ariaHasPopup="dialog" open={expanded}
-    onOpenChange={setExpanded} dismissOnTab={false} trigger={trigger}>
+    onOpenChange={open => {
+      setExpanded(open)
+      if (open && silent) void changeBoardFolders(ideaId, { kind: 'recheck' })
+    }} dismissOnTab={false} trigger={trigger}>
     <div className="board-folders" role="dialog" aria-label="Board folders">
       <div className="board-folders-heading t-title">Board folders</div>
       {main && <div className="board-folders-list" ref={list}>
@@ -116,7 +119,7 @@ export function BoardFolderButton({ hidden = false }: { hidden?: boolean }) {
         {failed ? 'Couldn’t change folders. Try again.' : active ? 'Finish active work to change folders.'
           : state.refused ? REFUSALS[state.refused]
           : missing ? 'Reconnect the drive or choose the missing folder again.'
-          : silent ? 'Check that the computer or drive with this folder is on and connected.' : folderAccess(editable, readOnly)}
+          : silent ? 'Check that the computer or drive is on and connected, and that the folder is still shared.' : folderAccess(editable, readOnly)}
       </div>
     </div>
   </Popover>
