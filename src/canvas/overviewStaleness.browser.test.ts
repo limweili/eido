@@ -16,6 +16,7 @@ type TestWindow = Window & {
   __EIDO_SET_VIEWPORT__?: (viewport: { x: number; y: number; zoom: number }) => void
   __EIDO_FORCE_OVERVIEW_DRAW__?: () => void
   __frameRequests: number
+  __cameraMoves: number
 }
 
 const START = { x: 60, y: 60, zoom: 0.3 }
@@ -108,9 +109,9 @@ async function expectChangedAndCurrent(page: Page, change: () => Promise<unknown
 const withStore = <T,>(page: Page, use: (store: TestStore) => T) =>
   page.evaluate(`(${use.toString()})(window.__eido.getState())`) as Promise<Awaited<T>>
 
-const cardCentre = (index: number) => ({
-  x: START.x + ((index % 6) * 520 + 160) * START.zoom,
-  y: START.y + (Math.floor(index / 6) * 460 + 110) * START.zoom,
+const cardCentre = (index: number, view = START) => ({
+  x: view.x + ((index % 6) * 520 + 160) * view.zoom,
+  y: view.y + (Math.floor(index / 6) * 460 + 110) * view.zoom,
 })
 
 async function boardPoint(page: Page, point: { x: number; y: number }) {
@@ -140,14 +141,10 @@ const changes: Array<[string, (page: Page) => Promise<unknown>]> = [
     await page.keyboard.up('Control')
   }],
   ['a pointer pan', (page) => dragWith(page, 'middle', { x: 700, y: 640 }, 90)],
-  ['an animated Fit View', (page) => page.getByRole('button', { name: 'Fit View' }).click()],
+  ['Fit View', (page) => page.getByRole('button', { name: 'Fit View' }).click()],
   ['a zoom button', (page) => page.getByRole('button', { name: 'Zoom In' }).click()],
   ['a direct viewport write', (page) => showViewport(page, { ...START, x: 140 })],
   ['a Detail Band change', (page) => showViewport(page, { ...START, zoom: 0.1 })],
-  ['a double-click flight', async (page) => {
-    const point = await boardPoint(page, cardCentre(8))
-    await page.mouse.dblclick(point.x, point.y)
-  }],
   ['a window resize', (page) => page.setViewportSize({ width: 1000, height: 700 })],
   ['a theme change', (page) => page.emulateMedia({ colorScheme: 'dark' })],
   ['a click selection', async (page) => {
@@ -193,6 +190,22 @@ test.describe('with a touch screen', () => {
       await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     })
   })
+})
+
+test('the sleeping overview shows a double-click flight exactly as a forced draw does', async ({ page }) => {
+  const mapView = { x: 200, y: 200, zoom: 0.08 }
+  await openSleepingBoard(page)
+  await showViewport(page, mapView)
+  const point = await boardPoint(page, cardCentre(8, mapView))
+  await page.evaluate(() => {
+    const counting = window as unknown as TestWindow
+    counting.__cameraMoves = 0
+    new MutationObserver(() => {
+      counting.__cameraMoves += 1
+    }).observe(document.querySelector('.react-flow__viewport')!, { attributeFilter: ['style'] })
+  })
+  await expectChangedAndCurrent(page, () => page.mouse.dblclick(point.x, point.y))
+  expect(await page.evaluate(() => (window as unknown as TestWindow).__cameraMoves)).toBeGreaterThan(5)
 })
 
 test('the sleeping overview shows undo exactly as a forced draw does', async ({ page }) => {
