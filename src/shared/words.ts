@@ -881,12 +881,17 @@ export function setModColourLabel(name: string) {
   return `Set Mod colour ${name}`
 }
 
+function shortName(name: string): string {
+  const letters = [...name]
+  return letters.length > 60 ? `${letters.slice(0, 59).join('').trimEnd()}…` : name
+}
+
 export function cardChangedMeanwhile(label: string): string {
-  return `"${label}" changed before this could run. Try again.`
+  return `"${shortName(label)}" changed before this could run. Try again.`
 }
 
 export function groupNotCompacted(label: string, cause = ''): string {
-  return `Could not compact the Group "${label}", so nothing was sent.${cause ? ` ${cause}` : ''}`
+  return `Could not compact the Group "${shortName(label)}", so nothing was sent.${cause ? ` ${cause}` : ''}`
 }
 
 export function contextFit(compacted: number, omitted: number, pending = 0): string {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  groupNotCompacted,
+  cardChangedMeanwhile,
   chainConfirmAllLabel,
   chainConfirmHint,
   chainConfirmRunLabel,
@@ -171,5 +173,13 @@ describe('user-visible copy', () => {
     ]) {
       expect(words).not.toHaveProperty(obsoleteKey)
     }
+  })
+})
+
+describe('names in messages', () => {
+  it.each([['a Card', cardChangedMeanwhile], ['a Group', (name: string) => groupNotCompacted(name)]])('shortens a long name of %s', (_what, message) => {
+    expect(message('n'.repeat(60))).toContain(`"${'n'.repeat(60)}"`)
+    expect(message('n'.repeat(5000))).toContain(`"${'n'.repeat(59)}…"`)
+    expect(message('😀'.repeat(5000))).toContain(`"${'😀'.repeat(59)}…"`)
   })
 })

@@ -163,6 +163,36 @@ describe('Board tools server', () => {
     expect(await read()).toContain('Too costly')
   })
 
+  it('lets an agent change the strength of a Connection that has an old reason', async () => {
+    const { tools } = await openBoard(true, withPast)
+    const { call, change } = await connect(tools)
+    const weaker = { name: 'connection.update-meaning', payload: { ideaId: 'idea-main', connectionId: 'was-avoid', strength: 'weak' } }
+    expect(await change('weaker', weaker)).toMatchObject({ ok: true })
+    const read = JSON.stringify(await call('graph_query', { recordKinds: ['connection'], limit: 50, byteLimit: 65_536 }))
+    expect(read).toContain('"strength":"weak"')
+    expect(read).not.toContain('GONE')
+  })
+
+  it('names only the Connections that have an old reason', async () => {
+    const { tools } = await openBoard(true, (main) => {
+      const past = withPast(main)
+      const [old] = past.connections
+      const { reason: _reason, ...clean } = old!
+      return { ...past, connections: [...past.connections, { ...old!, id: 'also-old', from: { cardId: 'main-2' } }, { ...clean, id: 'clean', from: { cardId: 'linked' } }] }
+    })
+    const { change } = await connect(tools)
+    const avoid = (connectionId: string) => ({ name: 'connection.update-meaning', payload: { ideaId: 'idea-main', connectionId, polarity: 'pushesAgainst' } })
+    const refused = await change('many', avoid('clean'), avoid('was-avoid'), avoid('avoid'), avoid('also-old'))
+    expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining('Avoid before: was-avoid, also-old. For each') } })
+  })
+
+  it('says which kinds it can answer', async () => {
+    const { tools } = await openBoard()
+    const { call } = await connect(tools)
+    const refused = await call('graph_query', { recordKinds: ['highlight'], limit: 50, byteLimit: 65_536 })
+    expect(refused).toMatchObject({ ok: false, error: { message: expect.stringContaining('idea and mod-template each need a query of their own') } })
+  })
+
   it('answers a late repeat of an Avoid change with its first answer, and refuses an old one', async () => {
     const { tools } = await openBoard(true, withPast)
     const { call, change } = await connect(tools)
