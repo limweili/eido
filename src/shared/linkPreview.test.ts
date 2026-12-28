@@ -77,6 +77,21 @@ describe('shared link preview URL parsing', () => {
     expect(LINK_PREVIEW_MAX_PER_NOTE).toBe(4)
   })
 
+  it('finds addresses around brackets that lead nowhere', () => {
+    expect(webUrlsInText('[see https://a.test [or <https://b.test> [c](https://c.test)')).toEqual(['https://c.test'])
+    expect(webUrlsInText('[see https://a.test [or <https://b.test> c] [d](https://d.test)')).toEqual(['https://a.test', 'https://b.test', 'https://d.test'])
+    expect(webUrlsInText('[a](b[c)[d](https://d.test)')).toEqual(['https://d.test'])
+    expect(webUrlsInText('[https://a.test/label](https://b.test)')).toEqual(['https://b.test'])
+    expect(webUrlsInText('[a\n[https://a.test](https://b.test)')).toEqual(['https://b.test'])
+    expect(webUrlsInText('HTTPS://a.test')).toEqual(['HTTPS://a.test'])
+  })
+
+  it('reads a long run of brackets without stalling', () => {
+    const start = performance.now()
+    expect(webUrlsInText(`https://a.test\n${'['.repeat(60_000)}`)).toEqual(['https://a.test'])
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
   it('reads only the prose, so a pasted code sample never sends Eido fetching', () => {
     expect(firstWebUrlInText([
       'Here is the call:',
