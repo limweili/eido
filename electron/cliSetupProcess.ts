@@ -48,8 +48,6 @@ export class SetupInterrupted extends Data.TaggedError('SetupInterrupted')<{ mes
 
 class SetupFilesUnavailable extends Data.TaggedError('SetupFilesUnavailable')<{ cause: unknown }> {}
 
-class SetupCleanupTimedOut extends Data.TaggedError('SetupCleanupTimedOut') {}
-
 class WinGetUnavailable extends Data.TaggedError('WinGetUnavailable') {}
 
 class InstallerUnreachable extends Data.TaggedError('InstallerUnreachable')<{ cause: unknown }> {}
@@ -452,8 +450,6 @@ const createPrivateDirectory = (prefix: string) => Effect.callback<string, Setup
   return Effect.sync(() => { abandoned = true })
 })
 
-const removePrivateDirectory = (directory: string) => files(() => rm(directory, { recursive: true, force: true })).pipe(
-  Effect.timeoutOrElse({ duration: TERMINATE_JOIN_MS, orElse: () => Effect.fail(new SetupCleanupTimedOut()) }),
+const removePrivateDirectoryIfPossible = (directory: string) => files(() => rm(directory, { recursive: true, force: true })).pipe(
+  Effect.timeoutOption(TERMINATE_JOIN_MS), Effect.ignore,
 )
-
-const removePrivateDirectoryIfPossible = (directory: string) => Effect.ignore(removePrivateDirectory(directory))
