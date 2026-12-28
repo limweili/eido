@@ -266,10 +266,11 @@ export function createWorkspaceService(options: Readonly<{
     const selected = yield* host(() => options.chooseDirectory(readOnly))
     if (closed || !selected) return null
     const folder = yield* inspectFolder(selected)
-    if (closed || !folder) return null
+    if (closed) return null
+    if (!folder) return yield* new WorkspaceFolderRefused({ reason: 'unusable' })
     yield* assertAllowedFolder(folder)
     const name = path.basename(folder.path)
-    if (!name || name.length > 255 || /[\\/\0\r\n]/.test(name)) return null
+    if (!name || name.length > 255 || /[\\/\0\r\n]/.test(name)) return yield* new WorkspaceFolderRefused({ reason: 'unusable' })
     return { ...folder, id: randomUUID(), name, ...(readOnly ? { readOnly: true as const } : {}) }
   })
 
@@ -289,6 +290,7 @@ export function createWorkspaceService(options: Readonly<{
         WorkspaceFolderRefused: ({ reason }) => Effect.succeed(reason),
         WorkspaceFolderProtected: () => Effect.succeed('protected' as const),
         WorkspaceFolderUnchecked: () => Effect.succeed('unchecked' as const),
+        WorkspaceFilesFailed: (failure) => isSilent(failure) ? Effect.succeed('silent' as const) : Effect.fail(failure),
       }),
       Effect.ensuring(Effect.sync(() => { chooser = undefined })),
     )

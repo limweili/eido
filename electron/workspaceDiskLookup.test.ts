@@ -27,13 +27,13 @@ vi.mock('node:fs/promises', async (original) => {
         await disk.wait
       }
       const info = await actual.stat(...args)
-      if (args[0] === disk.mounted) return Object.assign(info, { dev: 42n })
+      if (args[0] === disk.mounted) return Object.assign(info, { dev: BigInt(info.dev) + 1n })
       return disk.shareDevice && String(args[0]).startsWith('\\\\') ? Object.assign(info, { dev: disk.shareDevice }) : info
     },
   }
 })
 
-describe.runIf(process.platform === 'win32')('comparing folders with a network share', () => {
+describe('comparing folders on the disk', () => {
   let root: string
   let answer: () => void
   let reached: Promise<void>
@@ -46,6 +46,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
     await mkdir(picked, { recursive: true })
   }
   async function needsShare(context: TestContext) {
+    if (process.platform !== 'win32') context.skip()
     const reachable = Boolean(await stat(shared(root)).catch(() => undefined))
     if (process.env.CI) expect(reachable).toBe(true)
     if (!reachable) context.skip()
@@ -331,7 +332,7 @@ describe.runIf(process.platform === 'win32')('comparing folders with a network s
     })
   })
 
-  it('never looks for the parents of a folder on another disk, so an offline drive costs nothing', async () => {
+  it.runIf(process.platform === 'win32')('never looks for the parents of a folder on another disk, so an offline drive costs nothing', async () => {
     const instance = open()
     await pick('work')
     await instance.addBoardFolder('board-a')
