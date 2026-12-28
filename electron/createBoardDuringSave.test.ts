@@ -107,6 +107,10 @@ async function openProfile(root = newRoot(), now = Date.now, backupPath = path.j
     choosePortableRestorePath: async () => backupPath,
   })
   const bridge = createInstalledProfileBridge((_channel, request) => router.route(request as ProfileBridgeRequest))
+  const window = await bridge.hydrate()
+  if (!window.ok) throw new Error(window.message)
+  const { epoch, revision } = window.value.acknowledgement
+  expect(await bridge.ackHydration(epoch, revision)).toMatchObject({ ok: true })
   return {
     owner,
     bridge,
