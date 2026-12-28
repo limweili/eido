@@ -13,6 +13,7 @@ import type {
 import { listModPartIdentities } from '../mods'
 import {
   decodeProfileModRecord,
+  stampedControlsMatchTemplate,
   validateProfileModDocumentTransport,
   type ProfileModDocument,
   type ProfileModIdentityPair,
@@ -982,7 +983,6 @@ function decodeNewModOrigin(
     candidate.sourceTemplateId,
     candidate.sourceTemplateVersion,
   )
-  const sourceParts = template ? listModPartIdentities(template.payload.mod) : []
   const sourceIds = [
     candidate.sourceToInstanceIdMap.mod.sourceId,
     ...candidate.sourceToInstanceIdMap.controls.map((pair) => pair.sourceId),
@@ -991,16 +991,11 @@ function decodeNewModOrigin(
     candidate.sourceToInstanceIdMap.mod.instanceId,
     ...candidate.sourceToInstanceIdMap.controls.map((pair) => pair.instanceId),
   ]
-  if (!template
-    || template.payload.templateVersion !== candidate.sourceTemplateVersion
-    || candidate.sourceToInstanceIdMap.mod.sourceId !== template.recordId
+  if (candidate.sourceToInstanceIdMap.mod.sourceId !== candidate.sourceTemplateId
     || candidate.sourceToInstanceIdMap.mod.instanceId !== candidate.instanceId
-    || candidate.sourceToInstanceIdMap.controls.length !== sourceParts.length
-    || candidate.sourceToInstanceIdMap.controls.length !== instanceParts.length
-    || candidate.sourceToInstanceIdMap.controls.some((pair, index) => (
-      pair.sourceId !== sourceParts[index]?.sourceId
-        || pair.instanceId !== instanceParts[index]?.sourceId
-    ))
+    || (template
+      ? !stampedControlsMatchTemplate(candidate.sourceToInstanceIdMap.controls, mod, template)
+      : !isPastTemplateVersion(templates, candidate.sourceTemplateId, candidate.sourceTemplateVersion))
     || new Set(sourceIds).size !== sourceIds.length
     || new Set(instanceIds).size !== instanceIds.length
     || sourceIds.some((sourceId) => instanceIds.includes(sourceId))) {
@@ -1016,6 +1011,16 @@ function findTemplateVersion(
 ): ProfileModTemplateRecord | undefined {
   return templates.find((template) => template.recordId === templateId
     && template.payload.templateVersion === templateVersion)
+}
+
+function isPastTemplateVersion(
+  templates: readonly ProfileModTemplateRecord[],
+  templateId: string,
+  templateVersion: number,
+): boolean {
+  return templates.every((template) => (
+    template.recordId !== templateId || templateVersion < template.payload.templateVersion
+  ))
 }
 
 function validIdentityPair(value: unknown): value is ProfileModIdentityPair {

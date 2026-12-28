@@ -42,6 +42,7 @@ import {
 import { planProfileAgentModCommandStep } from './profileAgentModCommandPlan'
 import type { ProfileAgentEventDraft } from './profileAgentEvent'
 import {
+  stampedControlsMatchTemplate,
   validateProfileModDocumentTransport,
   type ProfileModDocument,
   type ProfileModInstanceRecord,
@@ -3164,24 +3165,7 @@ function stampedModOriginMatchesKnownTemplate(
     candidate.recordId === source.templateId
     && candidate.payload.templateVersion === source.templateVersion
   ))
-  if (!template) return true
-
-  const sourceParts = listModPartIdentities(template.payload.mod)
-  if (sourceParts.length !== idMap.controls.length) return false
-  const currentPartsById = new Map(
-    listModPartIdentities(instance.payload.mod).map((identity) => (
-      [identity.sourceId, identity] as const
-    )),
-  )
-  return idMap.controls.every((pair, index) => {
-    const sourcePart = sourceParts[index]
-    if (!sourcePart || pair.sourceId !== sourcePart.sourceId) return false
-    const currentPart = currentPartsById.get(pair.instanceId)
-    return currentPart === undefined
-      || (currentPart.role === sourcePart.role
-        && (instance.payload.mod.kind !== 'pad'
-          || currentPart.ordinal === sourcePart.ordinal))
-  })
+  return !template || stampedControlsMatchTemplate(idMap.controls, instance.payload.mod, template)
 }
 
 function sortJson(value: unknown): unknown {
