@@ -487,7 +487,9 @@ it('keeps text that arrived behind a dialog when the person then stops the conve
   answer.write('Seen')
   eido.pick(undefined, () => answer.write(' and hidden'))
   expect(await store().importIdeaFromNative()).toBe(false)
+  await new Promise((resolve) => { setTimeout(resolve, 30) })
   cancelConversation('talk')
+  await expect.poll(() => conversationOn(store()).status).toBe('canceled')
   answer.end()
 
   expect(await talking).toMatchObject({ status: 'canceled' })

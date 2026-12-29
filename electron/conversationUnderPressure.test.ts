@@ -147,6 +147,24 @@ it('runs one Conversation on each of two Boards, and Stop ends only the one of t
   expect(texts()).toEqual(answers(3))
 })
 
+it('saves the last text together with the end when the Board is open again by then', async () => {
+  const { ended } = startConversation({
+    1: async () => {
+      const [run] = store().runs
+      const [message] = store().outputs[0]!.versions[0]!.transcript!
+      await store().cancelRun(run!.id, 'first', {
+        conversation: {
+          messages: [{ ...message!, text: 'Start 1 and unseen' }], turns: [], turnsBefore: 0, titles: new Map(),
+        },
+      })
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(texts()).toEqual(['Start 1 and unseen'])
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 and unseen'])
+})
+
 it('leaves a normal AI answer alone when all Conversations stop', async () => {
   useGraph.setState(({ settings }) => ({
     settings: { ...settings, apiKey: 'synthetic-key', model: 'synthetic-model', models: ['synthetic-model'] },
@@ -200,7 +218,7 @@ it('does not stop the Conversation or take back older work when the person undoe
   expect(texts()).toEqual(answers(3))
 })
 
-it.each([1, 2, 3, 4, 5, 6])('asks for no more answers when Eido closes at step %i of saving an answer', async (stopAt) => {
+it.each([1, 3, 5, 7, 8, 9, 10, 11, 12])('asks for no more answers when Eido closes at step %i of saving an answer', async (stopAt) => {
   let messages = 0
   let startedAtStop: number | undefined
   const { ended, requests } = startConversation({
