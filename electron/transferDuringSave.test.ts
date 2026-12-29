@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -477,6 +477,40 @@ it.each(Object.keys(restoreFrom))('writes no answer into %s when it ends during 
   expect(before.lines[0]).toContain('Half')
   expect(requests).toBeLessThanOrEqual(2)
   expect(old.stopped()).toBe(true)
+})
+
+it.each([
+  ['a full backup is cancelled', async (eido: Eido) => {
+    eido.pick(undefined)
+    return store().restoreFullBackupFromNative()
+  }],
+  ['a full backup fails', async (eido: Eido) => {
+    writeFileSync(path.join(roots.at(-1)!, 'broken.zip'), 'Not a backup')
+    eido.pick('broken.zip')
+    return store().restoreFullBackupFromNative()
+  }],
+  ['an earlier copy fails', () => store().restoreEarlierCopy('missing-copy')],
+].flatMap(([name, restore]) => ['running', 'other'].map((open) => ({ name, restore, open }) as {
+  name: string; restore: (eido: Eido) => Promise<boolean>; open: string
+})))('goes on with a conversation when the restore of $name while the $open Board is open', async ({ restore, open }) => {
+  const eido = await openConversation()
+  const answer = heldAnswer()
+  let requests = 0
+  const talking = talk({
+    stream: (...asked) => (requests++ ? answerWith('Second answer') : answer.stream)(...asked), rounds: 2,
+  })
+  await answer.started
+  answer.write('First')
+  if (open === 'other') await store().loadIdea('other')
+
+  expect(await restore(eido).catch(() => false)).toBe(false)
+  expect(answer.stopped()).toBe(false)
+  answer.write(' answer')
+  answer.end()
+  expect(await talking).toMatchObject({ status: 'done' })
+  expect(requests).toBe(2)
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['First answer', 'Second answer'], status: 'done' })
+  await expectSavingGoesOn(eido)
 })
 
 it('keeps text that arrived behind a dialog when the person then stops the conversation', async () => {

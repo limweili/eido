@@ -1,0 +1,137 @@
+import { expect, it } from 'vitest'
+import { createAgentRunExecutor } from '../src/brain/agentRunExecutor'
+import { planAgentRunAdmission } from '../src/brain/agentRunSession'
+import { stopAllConversations } from '../src/brain/conversationRunner'
+import { InterruptedAnswerError } from '../src/brain/openRouter'
+import { runCard } from '../src/brain/runEngine'
+import { createAgentRunExecutionAdapter } from '../src/desktop/agentRunExecutionAdapter'
+import { useGraph } from '../src/graph/store'
+import {
+  captureCurrentProfileRendererCommitState,
+  profileRendererCheckpointPersistence,
+} from '../src/graph/store/profileCapture'
+import { waitForActiveProfileTransition } from '../src/graph/store/profileTransitions'
+import type { Connection } from '../src/graph/types'
+import { restart, save, store, useLiveEido } from './fixtures/liveEido'
+
+const { refusedSaves } = useLiveEido()
+
+type Stream = (instruction: string, options: { signal?: AbortSignal; onChunk: (text: string) => void }) => Promise<string>
+
+function addCards(...kinds: readonly ('askAi' | 'conversation')[]) {
+  useGraph.setState(({ settings }) => ({
+    settings: { ...settings, apiKey: 'synthetic-key', model: 'synthetic-model', models: ['synthetic-model'] },
+  }))
+  const ids = kinds.map((kind, index) => {
+    const id = store().addCard(kind, { x: index * 500, y: 500 })
+    store().setCardTitle(id, `Card ${index + 1}`)
+    store().setCardText(id, `Synthetic question ${index + 1}`)
+    return id
+  })
+  useGraph.setState({
+    connections: ids.slice(1).map((id, index) => ({
+      id: `feeds-${index}`, from: { cardId: ids[index]! }, to: { cardId: id },
+      strength: 'strong', polarity: 'helps', role: 'feeds',
+    } satisfies Connection)),
+  })
+  return ids
+}
+
+function heldAnswers(heldAt: number) {
+  const signals: AbortSignal[] = []
+  let interrupt!: () => void
+  let hold!: () => void
+  const held = new Promise<void>((resolve) => { hold = resolve })
+  const stream: Stream = async (_instruction, { signal, onChunk }) => {
+    const answer = signals.push(signal!)
+    onChunk(`Answer ${answer}`)
+    if (answer < heldAt) return `Answer ${answer}`
+    return new Promise((_resolve, reject) => {
+      interrupt = () => reject(new InterruptedAnswerError('connection-lost', `Answer ${answer}`))
+      signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      hold()
+    })
+  }
+  return { stream, held, interrupt: () => interrupt(), requests: () => signals.length, stopped: () => signals.at(-1)!.aborted }
+}
+
+function agentRuns(targetCardId: string, stream: Stream) {
+  const board = store().snapshot()
+  const admission = planAgentRunAdmission(board, { ideaId: 'first', targetCardId })
+  if (!admission.ok) throw new Error('The agent run was not admitted')
+  const execute = createAgentRunExecutionAdapter({
+    runner: createAgentRunExecutor({
+      readLiveBoard: () => ({ ideaId: store().currentIdeaId, board: store().snapshot() }),
+      isLive: () => true,
+      askStream: stream,
+      conversationStream: stream,
+    }),
+    flush: save,
+  })
+  const actor = { kind: 'agent' as const, client: 'codex', sessionId: 'synthetic-session' }
+  return { execute, ended: execute({ runId: 'agent-run', ideaId: 'first', targetCardId, actor, admission }) }
+}
+
+async function closeEido(stopTools: () => void, endAgentRuns: () => Promise<void> = async () => undefined) {
+  await stopAllConversations()
+  stopTools()
+  await profileRendererCheckpointPersistence().runSerializedCheckpoint!(captureCurrentProfileRendererCommitState, async () => {
+    await stopAllConversations()
+    await endAgentRuns()
+    await waitForActiveProfileTransition()
+    await store().flushBackgroundIdeaWrites()
+  })
+}
+
+const answersOnBoard = () => store().outputs.map(({ versions }) => {
+  const version = versions.at(-1)!
+  return version.transcript?.map(({ text }) => text).join() ?? version.text
+})
+
+it.each([
+  { what: 'one answer', kinds: ['askAi'] as const, heldAt: 1, saved: ['Answer 1'], runs: ['canceled'], stoppedFirst: false },
+  {
+    what: 'the second answer of a Chain', kinds: ['askAi', 'askAi', 'askAi'] as const, heldAt: 2,
+    saved: ['Answer 1', 'Answer 2'], runs: ['done', 'canceled'], stoppedFirst: false,
+  },
+  {
+    what: 'a Conversation', kinds: ['askAi', 'conversation'] as const, heldAt: 1,
+    saved: ['Answer 1'], runs: ['canceled'], stoppedFirst: true,
+  },
+])('ends an agent run during $what when Eido closes, and keeps the text so far', async ({ kinds, heldAt, saved, runs, stoppedFirst }) => {
+  const answers = heldAnswers(heldAt)
+  const { execute, ended } = agentRuns(addCards(...kinds).at(-1)!, answers.stream)
+  await answers.held
+
+  await closeEido(
+    () => { expect(answers.stopped()).toBe(stoppedFirst) },
+    () => { execute.cancelActive(); return execute.drain() },
+  )
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(answers.stopped()).toBe(true)
+  await restart()
+
+  expect(refusedSaves).toEqual([])
+  expect(answers.requests()).toBe(heldAt)
+  expect(answersOnBoard()).toEqual(saved)
+  expect(store().runs.map(({ status }) => status)).toEqual(runs)
+})
+
+it('keeps the text so far of an answer whose AI tool ends when Eido closes', async () => {
+  const [ask] = addCards('askAi')
+  const answers = heldAnswers(1)
+  const ended = runCard(ask!, { stream: answers.stream })
+  await answers.held
+
+  await closeEido(() => {
+    expect(answers.stopped()).toBe(false)
+    answers.interrupt()
+  })
+  await ended
+  await restart()
+
+  expect(refusedSaves).toEqual([])
+  expect(answers.requests()).toBe(1)
+  expect(answersOnBoard()).toEqual(['Answer 1'])
+  expect(store().runs.map(({ status }) => status)).toEqual(['failed'])
+})
