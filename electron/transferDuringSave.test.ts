@@ -491,7 +491,7 @@ it.each([
   }],
   ['an earlier copy fails', () => store().restoreEarlierCopy('missing-copy')],
 ].flatMap(([name, restore]) => ['running', 'other'].map((open) => ({ name, restore, open }) as {
-  name: string; restore: (eido: Eido) => Promise<boolean>; open: string
+  name: string; restore: (eido: Eido) => Promise<unknown>; open: string
 })))('goes on with a conversation when the restore of $name while the $open Board is open', async ({ restore, open }) => {
   const eido = await openConversation()
   const answer = heldAnswer()

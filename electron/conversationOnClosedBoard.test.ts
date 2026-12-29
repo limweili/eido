@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import {
   cancelConversation,
   runConversation,
@@ -12,6 +12,8 @@ import type { Connection } from '../src/graph/types'
 import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
+
+afterEach(() => { vi.restoreAllMocks() })
 
 type Step = (options: Parameters<ConversationStream>[1]) => void | Promise<void>
 
@@ -260,4 +262,46 @@ it('gives the Cards of a closed Board their names', async () => {
   expect(store().cards.find(({ id }) => id === speaker)?.title).toBe('Critic')
   expect(store().runs[0]!.conversation!.participants[0]!.name).toBe('Critic')
   expect(texts()).toEqual(ALL_ANSWERS)
+})
+
+it('puts the text so far of a long answer in a copy of the closed Board', async () => {
+  let inCopy: string[] | undefined
+  const { ended } = startConversation({
+    1: () => open('second'),
+    2: async (options) => {
+      const now = Date.now()
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 6_000)
+      options.onChunk(' so far')
+      await store().duplicateIdea('first', 'Copy')
+      await open(store().ideas.find(({ name }) => name === 'Copy')!.id)
+      inCopy = texts()
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(inCopy).toEqual(['Start 1 end 1', 'Start 2 so far'])
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2 so far end 2', ALL_ANSWERS[2], ALL_ANSWERS[3]])
+})
+
+it('keeps the earlier rounds when the person continues a Conversation and opens another Board', async () => {
+  const { conversation, ended } = startConversation({}, { rounds: 2 })
+  expect(await ended).toMatchObject({ status: 'done' })
+  let answer = 2
+  const continued = runConversation(conversation, {
+    rounds: 2,
+    continueInVersionId: result()!.id,
+    leadingUserMessage: 'Synthetic remark',
+    stream: async (_instruction, { onChunk }) => {
+      answer += 1
+      if (answer === 3) await open('second')
+      onChunk(`Start ${answer} end ${answer}`)
+      return ''
+    },
+  })
+  expect(await continued).toMatchObject({ status: 'done' })
+  await openAfterRestart('first')
+  expect(texts()).toEqual([ALL_ANSWERS[0], ALL_ANSWERS[1], 'Synthetic remark', ALL_ANSWERS[2], ALL_ANSWERS[3]])
+  expect(store().runs.at(-1)!.conversation!.turns).toHaveLength(4)
+  expect(statuses()).not.toContain('running')
 })

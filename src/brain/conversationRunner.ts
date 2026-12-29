@@ -132,6 +132,8 @@ class LinkedGroupChanged extends Error {
   constructor(readonly groupId: string) { super('linked-group-changed') }
 }
 
+const CLOSED_BOARD_SAVE_INTERVAL_MS = 5_000
+
 const activeRuns = createAbortRegistry()
 const writingRuns = new Map<AbortController, Readonly<{
   versionId: string
@@ -880,6 +882,7 @@ async function runConversationVariation(
   let seenTranscript: readonly TranscriptMessage[] = currentTranscript(versionId)
   let isBehind = false
   let isSavedOnClosedBoard = false
+  let closedBoardSaveStartedAt = 0
   const progress = () => ({
     messages: round.map((message) => ({ ...message })),
     turns: turns.map((turn) => ({ ...turn })),
@@ -899,6 +902,7 @@ async function runConversationVariation(
   const saveOnClosedBoard = async () => {
     isBehind = true
     if (useGraph.getState().currentIdeaId === ideaId) return
+    closedBoardSaveStartedAt = Date.now()
     const outcome = await useGraph.getState().saveConversationProgress(runId, progress, ideaId).catch(() => 'waiting' as const)
     if (outcome === 'saved') isSavedOnClosedBoard = true
     if (outcome === 'gone') controller.abort()
@@ -1105,6 +1109,7 @@ async function runConversationVariation(
           unwrittenText = ''
           isBehind = true
           showAll()
+          if (isBehind && Date.now() - closedBoardSaveStartedAt >= CLOSED_BOARD_SAVE_INTERVAL_MS) void saveOnClosedBoard()
           return
         }
         if (restarted) useGraph.getState().resetTranscriptMessage(versionId, message.id)
