@@ -13,7 +13,7 @@ import {
 
 const { refusedSaves } = useLiveEido()
 
-const EXPORTS: [string, () => Promise<boolean>, () => string][] = [
+const EXPORTS: [string, () => Promise<unknown>, () => string][] = [
   ['a Board', () => store().exportIdea('second'), boardFile],
   ['a backup', () => store().exportFullBackup(), backupFile],
 ]
@@ -32,6 +32,7 @@ it.each(EXPORTS.flatMap(([name, start, file]) => (
 
   expect(await start()).toBe(end === 'done')
   onEachProfileMessage(() => undefined)
+  expect(store().saveState).toBe('saving')
   expect([...states]).not.toContain('failed')
   await save()
 
