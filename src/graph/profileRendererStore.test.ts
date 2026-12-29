@@ -11083,7 +11083,6 @@ describe('installed Profile store wiring', () => {
     await expect(persistenceE.flush()).rejects.toThrow()
     caseE.setRejectPredicate(null)
     resetGraphPersistenceForTests()
-    rememberRunsLeftRunning([])
     const reloadedPersistenceE = createProfileRendererPersistence(caseE.bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: reloadedPersistenceE })
     useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
@@ -11092,7 +11091,7 @@ describe('installed Profile store wiring', () => {
     await reloadedPersistenceE.flush()
     const savedBoardE = caseE.getSnapshot().boards[caseE.boardBIdea.id]!
     expect(savedBoardE.aiSettings?.systemPrompt).toBe('Unrelated edit after bridge reject reload')
-    expect(savedBoardE.runs.find((r) => r.id === begunE.runId)?.status).toBe('running')
+    expect(savedBoardE.runs.find((r) => r.id === begunE.runId)).toMatchObject({ status: 'failed', errorMessage: 'errEidoClosed' })
     expect(savedBoardE.intentLog?.some((event) => event.type === 'run.completed')).toBe(false)
     expect(researchJobOf(savedBoardE.cards.find((c) => c.id === caseE.askId))?.id).toBe('job-paid-live-e')
 

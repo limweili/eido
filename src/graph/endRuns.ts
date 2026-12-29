@@ -1,4 +1,4 @@
-import { isCutOffVersion, versionToGoBackTo } from './graphHelpers'
+import { isCutOffVersion } from './graphHelpers'
 import { recordedRunEnd } from './recordedRunEnd'
 import type { Output, OutputVersion, RunRecord, SavedBoard } from './types'
 
@@ -22,13 +22,16 @@ export function withRunsEnded(
   const versions = new Map(board.outputs.flatMap((output) => output.versions.map((version) => [version.id, version])))
   const ended = new Map<string, RunRecord>()
   const emptyAnswers = new Set<string>()
+  const brokenOff = new Set<string>()
   for (const run of runs) {
     const answer = run.producedVersionId === undefined ? undefined : versions.get(run.producedVersionId)
     const hasText = Boolean(answer?.text.trim())
     const recorded = recordedRunEnd(run, board.intentLog, hasText)
     ended.set(run.id, recorded ?? endWithoutRecord(run))
     const isUsed = hasText || answer?.accepted || answer?.followUpThread?.messages.length
-    if (!recorded && answer && !isUsed && run.kind !== 'conversation') emptyAnswers.add(answer.id)
+    if (!answer || run.kind === 'conversation') continue
+    if (!recorded && !isUsed) emptyAnswers.add(answer.id)
+    if (!answer.accepted && (!recorded || recorded.status === 'failed')) brokenOff.add(answer.id)
   }
   const cutShort = new Map([...ended.values()]
     .filter(({ status }) => status !== 'done')
@@ -46,9 +49,10 @@ export function withRunsEnded(
     const versionsLeft = output.versions.filter(({ id }) => !emptyAnswers.has(id)).map(withMark)
     const { chosenVersionId, ...marked } = { ...output, versions: versionsLeft }
     if (chosenVersionId === undefined) return marked
-    const chosen = versionsLeft.find(({ id }) => id === chosenVersionId)
-    const staysChosen = chosen && (!cutShort.has(chosen.id) || !isCutOffVersion(chosen) || chosen.accepted)
-    const nextChosenId = staysChosen ? chosenVersionId : versionToGoBackTo(marked, undefined)?.id
+    const staysChosen = versionsLeft.some(({ id }) => id === chosenVersionId && !brokenOff.has(id))
+    if (staysChosen) return { ...marked, chosenVersionId }
+    const whole = versionsLeft.filter((version) => !brokenOff.has(version.id) && !isCutOffVersion(version))
+    const nextChosenId = (whole[whole.length - 1] ?? versionsLeft[versionsLeft.length - 1])?.id
     return nextChosenId === undefined ? marked : { ...marked, chosenVersionId: nextChosenId }
   }
   return {

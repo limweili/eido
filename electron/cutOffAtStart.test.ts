@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { cancelAiRun, makeVariations, runCard, runGroupCompression } from '../src/brain/runEngine'
 import { isGroupDigestCurrent } from '../src/brain/groupDigestFreshness'
 import { boardSnapshotNow } from '../src/canvas/graphSelectors'
-import { restart, save, startAgainAfterRefusedSave, store, useLiveEido } from './fixtures/liveEido'
+import { backupFile, restart, save, startAgainAfterRefusedSave, store, useLiveEido, whenChoosingAnExportFile } from './fixtures/liveEido'
 import { request, requests, useMadeUpKey, useStreamedAnswers, writing } from './fixtures/streamedAnswers'
 
 const { refusedSaves } = useLiveEido()
@@ -156,4 +156,34 @@ it('never ends a Group summary that is being written now', async () => {
   await outcome
   expect(store().runs.at(-1)?.status).toBe('done')
   expect(versions().at(-1)).toEqual({ text: 'Half and whole', provisionalReason: undefined, chosen: true })
+})
+
+it.each([
+  ['a Group summary', () => {
+    const groupId = store().createGroupFromSelection(['first-note', store().addCard('note', { x: 0, y: 900 })])!
+    store().setCardText('first-note', 'A long made-up note about fruit')
+    return runGroupCompression(groupId)
+  }],
+  ['an answer', () => {
+    const askId = store().addCard('askAi', { x: 900, y: 0 })
+    store().setCardText(askId, 'Made-up question')
+    return runCard(askId)
+  }],
+] as const)('stops the request for %s that a restored backup shows as stopped', async (_name, ask) => {
+  whenChoosingAnExportFile(async () => backupFile())
+  const outcome = ask().catch(() => undefined)
+  const asked = await request(0)
+  asked.send('Half')
+  await writing('Half')
+  expect(await store().exportFullBackup()).toBe(true)
+  expect(asked.signal.aborted).toBe(false)
+  expect(await store().restoreFullBackupFromNative()).toBe(true)
+
+  expect(store().runs).toMatchObject([{ status: 'canceled' }])
+  const { aborted } = asked.signal
+  if (!aborted) asked.end()
+  await outcome
+  expect(aborted).toBe(true)
+  expect(requests).toHaveLength(1)
+  expect(store().outputs[0]!.versions).toMatchObject([{ text: 'Half', provisional: true }])
 })

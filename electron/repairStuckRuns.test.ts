@@ -441,6 +441,33 @@ const copies = [
   }],
 ] as const
 
+it.each([
+  ...copies,
+  ['a restored backup', async () => {
+    whenChoosingAnExportFile(async () => backupFile())
+    expect(await store().exportFullBackup()).toBe(true)
+    expect(await store().restoreFullBackupFromNative()).toBe(true)
+  }],
+  ['the next start of Eido', async () => {
+    await save()
+    await restart()
+  }],
+] as const)('goes back to the whole answer in %s when a variation is half written', async (_name, copy) => {
+  await answered('Whole')
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const { versionId } = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  store().appendVersionText(versionId, 'Half', BOARD)
+  await copy()
+
+  const [output] = store().outputs
+  expect(output!.versions.map(({ text }) => text)).toEqual(['Whole', 'Half'])
+  expect(output!.versions[1]!.provisional).toBe(true)
+  expect(output!.chosenVersionId).toBe(output!.versions[0]!.id)
+})
+
 it.each(copies)('makes %s while a Group summary has no text yet', async (_name, copy) => {
   const groupId = store().createGroupFromSelection([BOARD_NOTE, store().addCard('note', { x: 900, y: 0 })])!
   const { runId } = store().beginGroupDigestRun(groupId, {
