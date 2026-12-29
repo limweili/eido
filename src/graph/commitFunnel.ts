@@ -30,18 +30,39 @@ export type BoardCommitState = {
 
 export type CommitResult = { commitId: string | null; changed: boolean }
 
+export type BoardPatch = Patch & { itemId?: string }
+
 export type PatchUndoEntry = {
   kind: 'patches'
   id: string
   commitId: string
   label: string
   createdAt: string
-  inversePatches: Patch[]
-  forwardPatches: Patch[]
+  inversePatches: BoardPatch[]
+  forwardPatches: BoardPatch[]
   highlightsBeforeReplay?: Highlight[]
 }
 
-export type UndoEntry = HistoryEntry | PatchUndoEntry
+export type StepSide = { items: Map<string, unknown>; order: string[] }
+
+export type CollectionStep = { before: StepSide; after: StepSide }
+
+export type BoardStep = Partial<Record<keyof BoardCommitState, CollectionStep>>
+
+export type AgentUndoEntry = {
+  kind: 'agent'
+  id: string
+  commitId?: undefined
+  label: string
+  createdAt: string
+  step: BoardStep
+}
+
+export type UndoEntry = HistoryEntry | PatchUndoEntry | AgentUndoEntry
+
+export function isAgentUndoEntry(entry: UndoEntry): entry is AgentUndoEntry {
+  return 'kind' in entry && entry.kind === 'agent'
+}
 
 export function isPatchUndoEntry(entry: UndoEntry): entry is PatchUndoEntry {
   return 'kind' in entry && entry.kind === 'patches'
@@ -51,7 +72,7 @@ function sameItems(left: readonly unknown[], right: readonly unknown[]): boolean
   return left.length === right.length && left.every((item, index) => item === right[index])
 }
 
-function keepUnchangedCollections<T extends object>(base: T, next: T): T {
+export function keepUnchangedCollections<T extends object>(base: T, next: T): T {
   const kept: Partial<T> = {}
   for (const collection of Object.keys(next) as (keyof T)[]) {
     const before = base[collection]
@@ -127,6 +148,15 @@ export function getActorId(): string {
     sessionActorId = newId('actor')
     return sessionActorId
   }
+}
+
+export function withItemIds(board: BoardCommitState, patches: readonly Patch[]): BoardPatch[] {
+  return patches.map((patch) => {
+    const [collection, index] = patch.path
+    if (patch.path.length < 3) return patch
+    const itemId = idOf(board[collection as keyof BoardCommitState]?.[index as number])
+    return typeof itemId === 'string' ? { ...patch, itemId } : patch
+  })
 }
 
 export type EventStampContext = {

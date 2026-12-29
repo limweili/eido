@@ -72,6 +72,24 @@ describe('structural undo/redo in the graph store', () => {
     expect(useGraph.getState().cards.find((candidate) => candidate.id === id)?.position).toEqual({ x: 12, y: 34 })
   })
 
+  it('undoes and redoes a move on the same Card after the list of Cards shifted', () => {
+    useGraph.setState({ cards: [card('a', 'note'), card('b', 'note')] })
+    const places = () => Object.fromEntries(useGraph.getState().cards.map(({ id, position }) => [id, position.x]))
+    const shift = () => useGraph.setState(({ cards }) => ({ cards: [...cards].reverse() }))
+    useGraph.getState().moveCard('b', { x: 40, y: 0 })
+
+    shift()
+    useGraph.getState().undo()
+    expect(places()).toEqual({ a: 0, b: 0 })
+    useGraph.getState().redo()
+    expect(places()).toEqual({ a: 0, b: 40 })
+
+    useGraph.getState().undo()
+    shift()
+    useGraph.getState().redo()
+    expect(places()).toEqual({ a: 0, b: 40 })
+  })
+
   it(`bounds the undo ring at ${UNDO_RING_LIMIT} entries`, () => {
     for (let index = 0; index < UNDO_RING_LIMIT + 5; index += 1) {
       useGraph.getState().addCard('note', { x: index * 10, y: 0 })

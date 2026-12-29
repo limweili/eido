@@ -1,11 +1,16 @@
 import { applyPatches, type Patch } from 'immer'
+import { newId } from '../../shared/ids'
 import { stableStringify } from '../../shared/stableHash'
 import type { Connection } from '../types'
 import {
+  UNDO_RING_LIMIT,
+  isAgentUndoEntry,
   isPatchUndoEntry,
   type BoardCommitState,
   type UndoEntry,
 } from '../commitFunnel'
+import { boardStepBetween, mergeOrder, replayBoardStep, sameItems } from './agentSteps'
+import { itemsById, replayChange, type ItemsById } from './stepReplay'
 import { applyHistoryAction, sameStructural, type CardStructuralPatch, type HistoryEntry } from '../history'
 
 const PATCH_IDENTITY_COLLECTIONS = new Set([
@@ -68,8 +73,9 @@ export function authorityChangedAnyBoardCollection(
   before: BoardCommitState,
   after: BoardCommitState,
 ): boolean {
+  const content = (items: readonly unknown[]) => stableStringify(items.map(withoutAuthorship))
   return [...PATCH_IDENTITY_COLLECTIONS].some((collection) => (
-    stableStringify(before[collection]) !== stableStringify(after[collection])
+    content(before[collection]) !== content(after[collection])
   ))
 }
 
@@ -77,6 +83,29 @@ type AuthorityTransition = {
   before: BoardCommitState
   after: BoardCommitState
   changed: boolean
+  mergesLists: boolean
+}
+
+function rebaseCollection(
+  patch: Patch,
+  before: BoardCommitState,
+  after: BoardCommitState,
+  authority: AuthorityTransition,
+): Patch | null {
+  const collection = patch.path[0] as keyof BoardCommitState
+  const boards = [before, { [collection]: patch.value as unknown }, after, authority.before, authority.after]
+  const lists = boards.map((board) => itemsById((board as BoardCommitState)[collection]))
+  if (!lists.every((list) => list !== null)) return null
+  const [from, to, live, authorityBefore, authorityAfter] = lists as [ItemsById, ItemsById, ItemsById, ItemsById, ItemsById]
+  const overlaps = [...new Set([...from.keys(), ...to.keys()])].some((id) => (
+    from.get(id) !== to.get(id)
+    && !sameContent(from.get(id), to.get(id))
+    && !(sameContent(from.get(id), live.get(id)) && sameContent(authorityBefore.get(id), authorityAfter.get(id)))
+  ))
+  if (overlaps) return null
+  const items = itemsById(replayChange(before[collection], patch.value, after[collection]).live)!
+  const order = mergeOrder([...from.keys()], [...to.keys()], [...live.keys()])
+  return { ...patch, value: order.flatMap((id) => items.get(id) ?? []) }
 }
 
 function rebasePatch(
@@ -87,7 +116,10 @@ function rebasePatch(
   restored?: BoardCommitState,
 ): Patch | null {
   const { path } = patch
-  if (path.length === 1) return authority.changed ? null : patch
+  if (path.length === 1) {
+    if (!authority.changed) return patch
+    return authority.mergesLists ? rebaseCollection(patch, before, after, authority) : null
+  }
   const index = path[path.length - 1]
   const added = patch.op === 'add' && typeof index === 'number' ? patchIdentity(patch.value) : undefined
   if (added) {
@@ -130,6 +162,7 @@ function replayEntry(
   direction: 'undo' | 'redo',
   board: BoardCommitState,
 ): BoardCommitState | null {
+  if (isAgentUndoEntry(entry)) return replayBoardStep(board, entry.step, direction)
   if (!isPatchUndoEntry(entry)) {
     return {
       ...board,
@@ -271,6 +304,19 @@ function stepLayoutChanged(
   })
 }
 
+export function olderStepsAfterReplay(
+  stack: UndoEntry[],
+  direction: 'undo' | 'redo',
+  expected: BoardCommitState,
+  replayed: BoardCommitState,
+): UndoEntry[] {
+  return !stack.length || sameItems(expected, replayed)
+    ? stack
+    : rebaseStack(stack, direction, expected, replayed, {
+      before: expected, after: replayed, changed: true, mergesLists: true,
+    })
+}
+
 export function rebaseUndoStackForAuthoritativeUpdate(
   stack: UndoEntry[],
   direction: 'undo' | 'redo',
@@ -283,17 +329,28 @@ export function rebaseUndoStackForAuthoritativeUpdate(
     authoritativeAfter,
   ),
 ): UndoEntry[] {
-  const authority = {
+  return rebaseStack(stack, direction, before, after, {
     before: authoritativeBefore,
     after: authoritativeAfter,
     changed: authoritativeBoardChanged,
-  }
+    mergesLists: false,
+  })
+}
+
+function rebaseStack(
+  stack: UndoEntry[],
+  direction: 'undo' | 'redo',
+  before: BoardCommitState,
+  after: BoardCommitState,
+  authority: AuthorityTransition,
+): UndoEntry[] {
   const rebaseEntry = (
     entry: UndoEntry,
     from: BoardCommitState,
     fromNext: BoardCommitState,
     to: BoardCommitState,
   ): { entry: UndoEntry; next: BoardCommitState } | null => {
+    if (isAgentUndoEntry(entry)) return { entry, next: replayBoardStep(to, entry.step, direction) }
     if (!isPatchUndoEntry(entry)) {
       if (semanticHistoryOverlapsAuthority(entry, authority.before, authority.after)
         || stepLayoutChanged(entry, from, to)) return null
@@ -314,7 +371,12 @@ export function rebaseUndoStackForAuthoritativeUpdate(
   const rebased: UndoEntry[] = []
   let from = before
   let to = after
-  for (const entry of [...stack].reverse()) {
+  const oldestOfPerson = stack.findIndex((entry) => !isAgentUndoEntry(entry))
+  for (const [index, entry] of [...stack.entries()].reverse()) {
+    if (index < oldestOfPerson || oldestOfPerson < 0) {
+      rebased.push(entry)
+      continue
+    }
     const fromNext = replayEntry(entry, direction, from)
     if (!fromNext) break
     const kept = rebaseEntry(entry, from, fromNext, to)
@@ -325,4 +387,31 @@ export function rebaseUndoStackForAuthoritativeUpdate(
     from = fromNext
   }
   return rebased.reverse()
+}
+
+export function undoStackAfterAgentChange(
+  stack: UndoEntry[],
+  before: BoardCommitState,
+  after: BoardCommitState,
+  authoritativeBefore: BoardCommitState,
+  authoritativeAfter: BoardCommitState,
+  authoritativeBoardChanged: boolean,
+): UndoEntry[] {
+  const step = boardStepBetween(authoritativeBefore, authoritativeAfter)
+  const undone = step && replayBoardStep(after, step, 'undo')
+  if (!step || !undone || !boardStepBetween(undone, after)) {
+    return rebaseUndoStackForAuthoritativeUpdate(
+      stack, 'undo', before, after, authoritativeBefore, authoritativeAfter, authoritativeBoardChanged,
+    )
+  }
+  return [
+    ...olderStepsAfterReplay(stack, 'undo', before, undone),
+    {
+      kind: 'agent' as const,
+      id: newId('hist'),
+      label: 'Agent change',
+      createdAt: new Date().toISOString(),
+      step,
+    },
+  ].slice(-UNDO_RING_LIMIT)
 }

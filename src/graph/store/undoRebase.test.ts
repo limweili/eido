@@ -79,6 +79,21 @@ describe('moving undo steps onto a Board that an agent changed', () => {
     )).toEqual([])
   })
 
+  it('keeps a step that added a Card when a save only marked who made it, and drops it when the agent changed it', () => {
+    const { next, entry } = edit(boardOf(), (draft) => { draft.cards = [...draft.cards, cardOf('mine')] })
+    const marked = (kind: 'user' | 'agent', x = 0) => change(next, (draft) => {
+      const card = draft.cards[3]!
+      card.createdBy = { kind: 'user', client: 'synthetic', sessionId: 'synthetic' }
+      card.lastModifiedBy = { kind, client: 'synthetic', sessionId: 'synthetic' }
+      card.position.x = x
+    })
+
+    expect(entry.inversePatches.map(({ path }) => path)).toEqual([['cards']])
+    expect(rebaseUndoStackForAuthoritativeUpdate([entry], 'undo', next, marked('user'))).toEqual([entry])
+    expect(rebaseUndoStackForAuthoritativeUpdate([entry], 'undo', next, marked('agent', 99))).toEqual([])
+    expect(rebaseUndoStackForAuthoritativeUpdate([entry], 'undo', next, next, next, marked('agent', 99))).toEqual([])
+  })
+
   it('does not redo a Connection that the agent added or removed itself', () => {
     const { entry } = edit(boardOf(), (draft) => { draft.connections.push(connectionOf('mine')) })
     const without = boardOf()

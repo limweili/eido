@@ -141,6 +141,7 @@ import { createUndoActions, type UndoActions } from './store/undo'
 import {
   authorityChangedAnyBoardCollection,
   rebaseUndoStackForAuthoritativeUpdate,
+  undoStackAfterAgentChange,
 } from './store/undoRebase'
 
 export type {
@@ -216,6 +217,7 @@ export type GraphState = {
   profileStartupError: string | null
   profileStartupErrorKind: 'restore' | 'restore-backup' | 'start-fresh' | 'too-large' | null
   profileRoomNotice: ProfileRoomNotice | null
+  undoNoticeId: string | null
   nativeTransferError: 'import' | 'restore' | null
   filesMissingFromExport: number
   recoveryCandidates: readonly ProfileRecoveryPointSummary[]
@@ -365,6 +367,7 @@ export const useGraph = create<GraphState>((set, get) => {
       highlightsPanelOpen: false,
       cardFocusRequest: null,
       undoStack: [],
+      undoNoticeId: null,
       redoStack: [],
       cardClipboard: null,
     }
@@ -530,9 +533,8 @@ export const useGraph = create<GraphState>((set, get) => {
     }
     const undoStack = switchingIdea
       ? []
-      : rebaseUndoStackForAuthoritativeUpdate(
+      : undoStackAfterAgentChange(
           get().undoStack,
-          'undo',
           base,
           next,
           authoritativeBefore,
@@ -837,6 +839,7 @@ export const useGraph = create<GraphState>((set, get) => {
     profileStartupError: null,
     profileStartupErrorKind: null,
     profileRoomNotice: null,
+    undoNoticeId: null,
     admitNewContent: room.admitNewContent,
     warnWhenNearlyFull: room.warnWhenNearlyFull,
     nativeTransferError: null,

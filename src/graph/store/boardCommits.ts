@@ -6,6 +6,7 @@ import type { Card, IntentLogEvent, IntentLogEventDraft } from '../types'
 import {
   UNDO_RING_LIMIT,
   captureCommitPatches,
+  withItemIds,
   getActorId,
   stampIntentEvents,
   type BoardCommitState,
@@ -250,8 +251,8 @@ export function createBoardCommits(
                 commitId,
                 label,
                 createdAt: at,
-                inversePatches,
-                forwardPatches,
+                inversePatches: withItemIds(base, inversePatches),
+                forwardPatches: withItemIds(base, forwardPatches),
               },
             ].slice(-UNDO_RING_LIMIT),
             redoStack: [],

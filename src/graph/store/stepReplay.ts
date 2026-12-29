@@ -1,6 +1,6 @@
 import type { Patch } from 'immer'
 import { stableStringify } from '../../shared/stableHash'
-import type { BoardCommitState, PatchUndoEntry } from '../commitFunnel'
+import type { BoardCommitState, BoardPatch, PatchUndoEntry } from '../commitFunnel'
 import type { Card } from '../types'
 
 type Item = { id: string }
@@ -15,7 +15,9 @@ function isItem(value: unknown): value is Item {
   return isFields(value) && typeof value.id === 'string'
 }
 
-function itemsById(value: unknown): Map<string, Item> | null {
+export type ItemsById = Map<string, Item>
+
+export function itemsById(value: unknown): ItemsById | null {
   if (value === undefined) return new Map()
   if (!Array.isArray(value) || !value.every(isItem)) return null
   const byId = new Map(value.map((item) => [item.id, item]))
@@ -57,7 +59,7 @@ function replayFields(from: Fields, to: Fields, live: Fields): Replay<Fields> {
   return { live: next, undone }
 }
 
-function replayChange(from: unknown, to: unknown, live: unknown): Replay {
+export function replayChange(from: unknown, to: unknown, live: unknown): Replay {
   if (from === to) return { live, undone: from }
   if (isFields(from) && isFields(to) && isFields(live) && from.id === to.id && from.id === live.id) {
     return replayFields(from, to, live)
@@ -79,21 +81,35 @@ function valueAt(board: BoardCommitState, path: Patch['path']): unknown {
   return path.reduce<unknown>((value, part) => (value as Fields | undefined)?.[part], board)
 }
 
-function withValue(patch: Patch, value: unknown): Patch {
-  if (value === undefined) return { op: 'remove', path: patch.path }
-  return { op: patch.op === 'remove' ? 'replace' : patch.op, path: patch.path, value }
+function withValue({ value: _value, ...patch }: BoardPatch, value: unknown): BoardPatch {
+  if (value === undefined) return { ...patch, op: 'remove' }
+  return { ...patch, op: patch.op === 'remove' ? 'replace' : patch.op, value }
+}
+
+function onLiveItem(board: BoardCommitState, patch: BoardPatch): BoardPatch | [] {
+  const [collection, index, ...rest] = patch.path
+  if (patch.itemId === undefined) return patch
+  const items = board[collection as keyof BoardCommitState] as Item[]
+  if (items[index as number]?.id === patch.itemId) return patch
+  const liveIndex = items.findIndex((item) => item.id === patch.itemId)
+  return liveIndex < 0 ? [] : { ...patch, path: [collection!, liveIndex, ...rest] }
 }
 
 const pathKey = (patch: Patch) => patch.path.join('/')
 
 export function replayStepOnLiveBoard(
   board: BoardCommitState,
-  entry: PatchUndoEntry,
+  recordedEntry: PatchUndoEntry,
   direction: 'undo' | 'redo',
 ): { patches: Patch[]; entry: PatchUndoEntry } {
   const [own, opposite] = direction === 'undo'
     ? ['inversePatches', 'forwardPatches'] as const
     : ['forwardPatches', 'inversePatches'] as const
+  const entry = {
+    ...recordedEntry,
+    [own]: recordedEntry[own].flatMap((patch) => onLiveItem(board, patch)),
+    [opposite]: recordedEntry[opposite].flatMap((patch) => onLiveItem(board, patch)),
+  }
   const recorded = new Map(entry[opposite].map((patch) => [pathKey(patch), patch]))
   const undone = new Map<string, Patch>()
 
