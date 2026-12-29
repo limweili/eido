@@ -29,6 +29,9 @@ export const AGENT_RUN_CREDENTIAL_UNAVAILABLE_MESSAGE =
 export const AGENT_RUN_PLAN_CHANGED_MESSAGE =
   'The live Board changed after this agent run was admitted. Submit it again.'
 
+export const AGENT_RUN_REMOVED_MESSAGE =
+  'The Card of this run or its Result was removed from the Board in Eido, so this run stopped. The user may have removed it on purpose. Ask the user before you submit it again.'
+
 export const AGENT_RUN_PERSISTENCE_FAILED_MESSAGE =
   'The agent run finished, but Eido could not persist its artifacts.'
 
@@ -117,6 +120,7 @@ function failureMessage(failure: AgentRunExecutorFailure): string {
     case 'idea-not-live': return AGENT_RUN_IDEA_NOT_LIVE_MESSAGE
     case 'board-deleted': return AGENT_RUN_BOARD_DELETED_MESSAGE
     case 'not-saved': return AGENT_RUN_NOT_SAVED_MESSAGE
+    case 'removed': return AGENT_RUN_REMOVED_MESSAGE
     case 'plan-changed': return AGENT_RUN_PLAN_CHANGED_MESSAGE
     case 'credential-unavailable': return AGENT_RUN_CREDENTIAL_UNAVAILABLE_MESSAGE
     case 'execution-failed': return AGENT_RUN_EXECUTION_FAILED_MESSAGE

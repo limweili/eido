@@ -9,6 +9,8 @@ import { runCard } from '../src/brain/runEngine'
 import {
   AGENT_RUN_BOARD_DELETED_MESSAGE,
   AGENT_RUN_NOT_SAVED_MESSAGE,
+  AGENT_RUN_PLAN_CHANGED_MESSAGE,
+  AGENT_RUN_REMOVED_MESSAGE,
   createAgentRunExecutionAdapter,
 } from '../src/desktop/agentRunExecutionAdapter'
 import { useGraph } from '../src/graph/store'
@@ -217,6 +219,49 @@ it('runs all variations of an agent when the person leaves before the first answ
   expect(outcome.executedStepIds).toHaveLength(3)
   expect(requests).toBeGreaterThanOrEqual(3)
   expect(store()).toMatchObject({ currentIdeaId: 'second', runs: [], outputs: [] })
+})
+
+it.each([
+  ['conversation', 'Card'], ['conversation', 'Result'], ['askAi', 'Card'], ['askAi', 'Result'],
+] as const)('tells an agent that the user removed the %s %s, not to submit it again', async (kind, removed) => {
+  const target = kind === 'askAi' ? addCards('askAi').at(-1)! : addCards('askAi', 'conversation').at(-1)!
+  let requests = 0
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    requests += 1
+    onChunk('Answer')
+    store().deleteCard(removed === 'Card' ? target : store().cards.find((card) => card.kind === 'result')!.id)
+    return ''
+  }, 3)
+
+  expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_REMOVED_MESSAGE })
+  expect(requests).toBe(1)
+})
+
+it('tells an agent that the Card was removed before its run began', async () => {
+  const target = addCards('askAi').at(-1)!
+  let requests = 0
+  const { execute, ended } = agentRuns(target, async () => { requests += 1; return '' })
+  store().deleteCard(target)
+  expect(execute).toBeTypeOf('function')
+  expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_REMOVED_MESSAGE })
+  expect(requests).toBe(0)
+})
+
+it('tells an agent to submit it again when the user changed a Card', async () => {
+  const [speaker, target] = addCards('askAi', 'conversation')
+  const { ended } = agentRuns(target!, async (_instruction, { onChunk }) => {
+    onChunk('Answer')
+    store().setCardText(speaker!, 'A changed synthetic question')
+    return ''
+  })
+  expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_PLAN_CHANGED_MESSAGE })
+})
+
+it('does not say that the user removed the Result of an answer that failed without text', async () => {
+  const { ended } = agentRuns(addCards('askAi').at(-1)!, async () => { throw new Error('Synthetic failure') })
+  const { status, error } = await ended
+  expect(status).toBe('failed')
+  expect(error).not.toBe(AGENT_RUN_REMOVED_MESSAGE)
 })
 
 it('tells an agent that the Board of its Conversation was deleted', async () => {

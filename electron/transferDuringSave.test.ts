@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, onTestFinished } from 'vitest'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
-import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
+import { configureGraphPersistence, isProfileMutationAdmitted, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
 import {
   cancelConversation,
   runConversation,
@@ -524,6 +524,41 @@ it('starts the conversation that is asked for during an import when the import i
   expect(await starting).toMatchObject({ status: 'done' })
   await store().flushBackgroundIdeaWrites()
   expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Late'], status: 'done' })
+  await expectSavingGoesOn(eido)
+})
+
+it.each([
+  ['a cancelled import', () => store().importIdeaFromNative()],
+  ['a cancelled restore', () => store().restoreFullBackupFromNative()],
+])('keeps a paid summary and goes on after %s', async (_name, transfer) => {
+  const eido = await openConversation()
+  const note = store().addCard('note', { x: -800, y: 0 })
+  store().setCardText(note, 'LONG-NOTE '.repeat(2_000))
+  useGraph.setState(({ connections, settings }) => ({
+    settings: { ...settings, compactionMode: 'eager' },
+    connections: [...connections, {
+      id: 'long', from: { cardId: note }, to: { cardId: 'speaker' }, strength: 'weak', polarity: 'helps', role: 'feeds',
+    }],
+  }))
+  let summaries = 0
+  let instruction = ''
+  const options: ConversationRunOptions = {
+    compactionStream: async (_instruction, { onChunk }) => {
+      summaries += 1
+      await new Promise<void>((resolve) => {
+        eido.pick(undefined, resolve)
+        void transfer()
+      })
+      expect(isProfileMutationAdmitted()).toBe(false)
+      onChunk('PAID SUMMARY')
+      return ''
+    },
+    stream: async (sent, { onChunk }) => { instruction = sent; onChunk('Answer'); return '' },
+  }
+  expect(await talk(options)).toMatchObject({ status: 'done' })
+  expect(instruction).toContain('PAID SUMMARY')
+  expect(await talk(options)).toMatchObject({ status: 'done' })
+  expect(summaries).toBe(1)
   await expectSavingGoesOn(eido)
 })
 

@@ -31,6 +31,7 @@ export type AgentRunExecutorFailure =
   | 'board-deleted'
   | 'not-saved'
   | 'plan-changed'
+  | 'removed'
   | 'credential-unavailable'
   | 'execution-failed'
 
@@ -87,7 +88,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     const baseline = options.readLiveBoard()
     if (baseline.ideaId !== request.ideaId) return failed('idea-not-live')
     if (!sameAdmission(request.admission, baseline.board, request.ideaId, request.targetCardId)) {
-      return failed('plan-changed')
+      return failed(whyChanged(baseline.board, request.targetCardId, []))
     }
 
     const baselineOutputs = new Map(baseline.board.outputs.map((output) => [output.id, output]))
@@ -107,7 +108,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       }
       const current = boardOf(request)!
       if (!validateExactArtifacts(current, inFlightArtifacts, request.actor)) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...inFlightArtifacts])
         return false
       }
       const mutableArtifacts = mutable
@@ -119,7 +120,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         request.actor,
         ownedChanges,
       ))) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...inFlightArtifacts])
         return false
       }
       const projected = projectOwnedAdmissionChanges(
@@ -134,7 +135,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         request.ideaId,
         request.targetCardId,
       )) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...inFlightArtifacts])
         return false
       }
       return true
@@ -148,7 +149,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       }
       const current = boardOf(request)!
       if (!recordOwnedArtifactChanges(current, outcomeArtifacts, request.actor, ownedChanges)) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...outcomeArtifacts])
         return false
       }
       artifacts.push(...outcomeArtifacts)
@@ -364,6 +365,21 @@ function sameAdmission(
     && JSON.stringify(planned.schedule) === JSON.stringify(admission.schedule)
     && sameIds(planned.plannedStepIds, admission.plannedStepIds)
     && planned.budgetedModelCalls <= admission.budgetedModelCalls
+}
+
+function whyChanged(
+  { cards, outputs, runs }: SavedBoard,
+  targetCardId: string,
+  artifacts: readonly AgentRunArtifactReference[],
+): 'removed' | 'plan-changed' {
+  const runIds = new Set(artifacts.flatMap(({ kind, recordId }) => kind === 'run-record' ? [recordId] : []))
+  const endedWithoutText = runs.some(({ id, status }) => runIds.has(id) && status === 'failed')
+  const isGone = (artifact: AgentRunArtifactReference) => (
+    artifact.kind === 'output-version'
+      ? !endedWithoutText && !outputs.some(({ versions }) => versions.some(({ id }) => id === artifact.versionId))
+      : !runs.some(({ id }) => id === artifact.recordId)
+  )
+  return !cards.some(({ id }) => id === targetCardId) || artifacts.some(isGone) ? 'removed' : 'plan-changed'
 }
 
 function validateExactArtifacts(
