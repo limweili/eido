@@ -217,6 +217,38 @@ describe('Profile Agent mutation barrier handler', () => {
     expect(onTerminalFailure).not.toHaveBeenCalled()
   })
 
+  it('refuses to seal an agent edit that has not begun yet', async () => {
+    const target = new EventTarget()
+    const checkpoint = { generation: 3, nativeGeneration: 2, revision: 7 }
+    const began = deferred<typeof checkpoint>()
+    const acknowledgements: ProfileRendererAgentBarrierAck[] = []
+    const persistence = {
+      beginAuthoritativeMutation: vi.fn(() => began.promise),
+      sealAuthoritativeMutation: vi.fn(async () => checkpoint),
+      applyAuthoritativeSnapshot: vi.fn(),
+      finishAuthoritativeMutation: vi.fn(async () => checkpoint),
+    }
+    const unregister = registerProfileAgentMutationBarrierHandler(
+      target, {} as InstalledProfileBridge, persistence, () => ({}) as never,
+    )
+    target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+      acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
+    })
+
+    dispatch(target, { token: 'early-seal', phase: 'begin' })
+    await vi.waitFor(() => expect(persistence.beginAuthoritativeMutation).toHaveBeenCalled())
+    dispatch(target, { token: 'early-seal', phase: 'seal' })
+    expect(acknowledgements).toEqual([{ token: 'early-seal', phase: 'seal', ok: false }])
+    expect(persistence.sealAuthoritativeMutation).not.toHaveBeenCalled()
+
+    began.resolve(checkpoint)
+    await vi.waitFor(() => expect(acknowledgements).toHaveLength(2))
+    dispatch(target, { token: 'early-seal', phase: 'cancel' })
+    await vi.waitFor(() => expect(acknowledgements).toContainEqual({ token: 'early-seal', phase: 'cancel', ok: true }))
+    expect(persistence.finishAuthoritativeMutation).toHaveBeenCalledOnce()
+    unregister()
+  })
+
   it.each(['the end of an agent run', 'the end of a Board change'])(
     'cancels at once while it waits for %s, and lets the next agent edit wait',
     async (waitsFor) => {

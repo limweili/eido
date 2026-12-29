@@ -93,21 +93,22 @@ describe('Profile renderer persistence order', () => {
     editInBackground: (persistence: Persistence) => (
       persistence.updateIdeaBoard!('two', (board) => ({ ...board }))
     ),
-    begin: (persistence: Persistence) => (
-      persistence.beginAuthoritativeMutation(STATE, () => STATE)
-    ),
-    seal: (persistence: Persistence) => persistence.sealAuthoritativeMutation(STATE),
+    agentEdit: async (persistence: Persistence) => {
+      await persistence.beginAuthoritativeMutation(STATE, () => STATE)
+      await persistence.sealAuthoritativeMutation(STATE)
+      await persistence.finishAuthoritativeMutation()
+    },
   }
 
   it.each<{ started: (keyof typeof start)[], order: string }>([
     { started: ['flush', 'export'], order: 'ask flush, ask export, export done, ask flush, flush done' },
     { started: ['flush', 'create'], order: 'ask authorize, ask flush, ask save, flush done, ask flush, create done' },
-    { started: ['flush', 'load'], order: 'ask save, flush failed, ask flush, load done' },
+    { started: ['flush', 'load'], order: 'ask save, ask flush, ask flush, flush done, load done' },
     { started: ['export', 'import', 'export'], order: 'ask flush, ask export, export done, ask flush, ask import, import done, ask flush, ask export, export done' },
     { started: ['editInBackground', 'flush'], order: 'ask save, ask flush, ask flush, flush done, editInBackground done' },
     { started: ['flush', 'duplicate'], order: 'ask flush, ask duplicate, ask hydrate, ask acknowledge, ask flush, duplicate done, flush done' },
     { started: ['import', 'editInBackground'], order: 'ask flush, ask import, ask save, import done, ask flush, editInBackground done' },
-    { started: ['begin', 'rename', 'seal'], order: 'ask save, begin failed, ask flush, ask flush, ask save, seal failed, ask flush, rename done' },
+    { started: ['agentEdit', 'rename'], order: 'ask flush, ask save, ask flush, ask flush, ask flush, agentEdit done, ask flush, ask save, ask flush, rename done' },
   ])('settles $started in the released order', async ({ started, order }) => {
     const events: string[] = []
     const { bridge, persistence } = connect({
@@ -179,6 +180,42 @@ describe('Profile renderer persistence clean-up', () => {
     persistence.schedule(STATE)
     expect(bridge.commitGuiProjection).toHaveBeenCalledOnce()
     await expect(persistence.flush()).resolves.toMatchObject({ generation: 1 })
+  })
+
+  it.each([
+    ['cannot begin', 0],
+    ['is cancelled', undefined],
+    ['cannot be sealed and is cancelled', 1],
+  ])('lets a waiting rename go on when an agent edit %s', async (_end, refusedFlush) => {
+    let flushes = 0
+    const { bridge, persistence } = connect({
+      flush: vi.fn(async () => {
+        const refused = flushes === refusedFlush
+        flushes += 1
+        return refused
+          ? profileServiceFailure('conflict')
+          : { ok: true, value: { generation: 1_000, revision: 1_000 } }
+      }),
+    })
+    await persistence.hydrate()
+    const begun = persistence.beginAuthoritativeMutation(STATE)
+    const renamed = persistence.renameIdea('two', 'Renamed')
+    if (refusedFlush === 0) {
+      await expect(begun).rejects.toThrow('Profile flush failed')
+    } else {
+      await begun
+      if (refusedFlush === 1) {
+        await expect(persistence.sealAuthoritativeMutation(STATE)).rejects.toThrow('Profile flush failed')
+      }
+      expect(persistence.waitForProfileOperation()).toBeDefined()
+      await persistence.finishAuthoritativeMutation()
+    }
+
+    await renamed
+    expect(persistence.waitForProfileOperation()).toBeUndefined()
+    expect(bridge.commitGuiProjection).toHaveBeenLastCalledWith(expect.objectContaining({
+      ideas: [expect.objectContaining({ name: 'one' }), expect.objectContaining({ name: 'Renamed' })],
+    }))
   })
 
   it.each([
