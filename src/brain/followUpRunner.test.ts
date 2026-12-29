@@ -394,8 +394,48 @@ describe('runFollowUp', () => {
 
       while (useGraph.getState().undoStack.length) useGraph.getState().undo()
       expect(useGraph.getState().cards.map(({ id }) => id)).toEqual(['note', 'a', 'b'])
-      expect(threads()).toEqual([shown('a', 'streaming'), shown('b', 'streaming')])
+      expect(threads()).toEqual([shown('a', 'stopped'), shown('b', 'stopped')])
       await streams.finishAll()
+    })
+
+    it.each(
+      [0, 2].flatMap((earlier) => ['more text', 'a tool call', 'its end'].map((later) => ({ earlier, later }))),
+    )('stops a reply after $earlier messages that Undo took back and Redo returned before $later', async ({ earlier, later }) => {
+      let send: (chunk: string) => void = () => undefined
+      let finish: () => void = () => undefined
+      let restartAnswer: () => void = () => undefined
+      const streams = await streamInto(['a'])
+      await streams.finishAll()
+      useGraph.setState(({ outputs }) => ({
+        undoStack: [],
+        redoStack: [],
+        outputs: earlier ? outputs : outputs.map((output) => ({
+          ...output, versions: output.versions.map(({ followUpThread: _followUpThread, ...version }) => version),
+        })),
+      }))
+      const reply = () => threads()[0]?.[earlier + 1]
+      const outcome = runFollowUp('version-a', 'Ask again', {
+        stream: (_instruction, opts) => new Promise((resolve) => {
+          send = opts.onChunk
+          restartAnswer = () => opts.onAnswerRestart?.()
+          finish = () => resolve('')
+        }),
+      })
+      await vi.waitFor(() => {
+        send('early')
+        expect(reply()?.text).toContain('early')
+      })
+      const written = reply()!.text
+
+      useGraph.getState().undo()
+      expect(reply()).toBeUndefined()
+      useGraph.getState().redo()
+      if (later === 'more text') send(' late')
+      if (later === 'a tool call') restartAnswer()
+      finish()
+
+      expect(await outcome).toMatchObject({ ok: true, status: 'stopped' })
+      expect(reply()).toEqual({ text: written, status: 'stopped' })
     })
 
     it('keeps text that streams into an answer between the deletion of a note and its Undo', async () => {

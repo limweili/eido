@@ -57,7 +57,7 @@ import {
   type RunToolStep,
 } from './agenticRun'
 import { editedCard } from './editedCard'
-import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, interruptedText, isRunCanceled, plainError } from './runLifecycle'
+import { abortWhenRunIsTakenBack, compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, interruptedText, isRunCanceled, plainError } from './runLifecycle'
 import { researchDepthOf } from './researchDepth'
 import type { ResearchReasoningDepth } from './linkup'
 import { resolveBoardWorkspaceId } from './boardFolders'
@@ -198,7 +198,7 @@ export function cancelAiRun(
           ...(progress.toolSteps().length > 0 ? { appendToolSteps: [...progress.toolSteps()] } : {}),
         }
       : undefined
-    void state.cancelRun(run.id, ideaId, opts).catch(() => {})
+    void state.cancelRun(run.id, ideaId, opts).catch(() => state.cancelRun(run.id, ideaId)).catch(() => {})
   }
 }
 
@@ -699,6 +699,7 @@ async function runCardWithAccess(
     finalText: () => streamedFinalText,
     toolSteps: () => recordedToolSteps,
   })
+  const stopWatching = abortWhenRunIsTakenBack(controller, runId, initialIdeaId)
 
   const visibleReply = (): Promise<string> => executionBatch.runProvider(
     providerOccurrence('visible-reply', model, provider),
@@ -848,6 +849,7 @@ async function runCardWithAccess(
       artifacts: Object.freeze([...prerequisiteArtifacts, ...durableArtifacts(runIdentity, askAiCardId)]),
     }
   } finally {
+    stopWatching()
     activeRunProgress.delete(runId)
     activeRuns.remove(runKey, controller)
   }
@@ -901,6 +903,7 @@ export async function resumeResearchRun(
 
   let begun: ReturnType<typeof store.beginRun> | null = null
   let settledJobId: string | null = null
+  let stopWatching = () => {}
   try {
     begun = store.beginRun(askAiCardId, {
       text: '',
@@ -913,6 +916,7 @@ export async function resumeResearchRun(
       agentic: true,
     })
     const { runId, versionId } = begun
+    stopWatching = abortWhenRunIsTakenBack(controller, runId, initialIdeaId)
     const resumed = await resumeResearchJob(useGraph.getState().settings, job.id, {
       signal: controller.signal,
       onSettled: (jobId) => {
@@ -992,6 +996,7 @@ export async function resumeResearchRun(
       artifacts: begun ? durableArtifacts(begun, askAiCardId) : Object.freeze([]),
     }
   } finally {
+    stopWatching()
     activeRuns.remove(runKey, controller)
     activePaidResearchRuns.delete(runKey)
   }
@@ -1396,6 +1401,7 @@ async function createGroupDigestVersion(
   activeRuns.add(groupRunKey, opts.controller)
   let begun: ReturnType<ReturnType<typeof useGraph.getState>['beginGroupDigestRun']> | null = null
   let streamedFinalText = ''
+  let stopWatching = () => {}
   try {
     begun = useGraph.getState().beginGroupDigestRun(group.id, {
       text: sent.instruction,
@@ -1408,6 +1414,7 @@ async function createGroupDigestVersion(
       sourceContext: createSourceContextSnapshot(board, sourceRefs, { groupContentOnly: true }),
     })
     const { runId, versionId } = begun
+    stopWatching = abortWhenRunIsTakenBack(opts.controller, runId, opts.ideaId)
     activeRunProgress.set(runId, {
       finalText: () => streamedFinalText,
       toolSteps: () => [],
@@ -1475,6 +1482,7 @@ async function createGroupDigestVersion(
     }
     throw new FailedRun(err, durableArtifacts(begun, group.id))
   } finally {
+    stopWatching()
     if (begun) activeRunProgress.delete(begun.runId)
     activeRuns.remove(groupRunKey, opts.controller)
   }

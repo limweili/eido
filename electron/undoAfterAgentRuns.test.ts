@@ -488,7 +488,6 @@ it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no 
 
   store().undo()
   store().undo()
-  store().undo()
   expect(store().outputs[0]!.versions[0]!.followUpThread).toBeUndefined()
   expect(cardById(resultId)!.position).toEqual({ x: 300, y: 600 })
   expect(cardById(resultId)).not.toHaveProperty('meta')

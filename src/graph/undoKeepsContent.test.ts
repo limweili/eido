@@ -226,6 +226,30 @@ function takeStep(label: string) {
   expect(store().undoStack).toHaveLength(1)
 }
 
+function withStoppedAnswers(shown: BoardCommitState, runIds: readonly string[]): BoardCommitState {
+  const stopped = new Set(shown.runs.filter(({ id }) => runIds.includes(id)).map((run) => run.producedVersionId))
+  return {
+    ...shown,
+    runs: shown.runs.map((run) => (
+      runIds.includes(run.id) ? { ...run, status: 'canceled', finishedAt: expect.any(String) as string } : run
+    )),
+    outputs: shown.outputs.map((output) => ({
+      ...output,
+      versions: output.versions.map((item) => (
+        stopped.has(item.id) ? { ...item, provisional: true, provisionalReason: 'canceled' as const } : item
+      )),
+    })),
+  }
+}
+
+function runsChangedBy(step: string, before: BoardCommitState, after: BoardCommitState) {
+  const known = new Set(before.runs.map(({ id }) => id))
+  return {
+    broughtBackByUndo: step.startsWith('Fail run') ? ['run-failing'] : [],
+    broughtBackByRedo: after.runs.filter(({ id }) => !known.has(id)).map(({ id }) => id),
+  }
+}
+
 describe('Undo and Redo change only what their step changed', () => {
   beforeEach(openBoard)
 
@@ -279,9 +303,7 @@ describe('Undo and Redo change only what their step changed', () => {
     const finished = board()
 
     store().undo()
-    store().undo()
     expect(store().runs.some(({ id }) => id === runId)).toBe(false)
-    store().redo()
     store().redo()
 
     expect(board()).toEqual(finished)
@@ -563,13 +585,15 @@ describe('Undo and Redo change only what their step changed', () => {
     const before = board()
     takeStep(label)
     const after = board()
+    const { broughtBackByUndo, broughtBackByRedo } = runsChangedBy(label, before, after)
+    const undone = withStoppedAnswers(before, broughtBackByUndo)
 
     store().undo()
-    expect(board()).toStrictEqual(before)
+    expect(board()).toStrictEqual(undone)
     store().redo()
-    expect(board()).toStrictEqual(after)
+    expect(board()).toStrictEqual(withStoppedAnswers(after, broughtBackByRedo))
     store().undo()
-    expect(board()).toStrictEqual(before)
+    expect(board()).toStrictEqual(undone)
   })
 
   it.each(Object.keys(steps))('%s: keeps content written after the step', (label) => {
@@ -587,11 +611,14 @@ describe('Undo and Redo change only what their step changed', () => {
     writeWithoutUndoSteps(shared, { answers: !stepChangesAnswers })
     const written = board()
 
+    const { broughtBackByUndo, broughtBackByRedo } = runsChangedBy(label, writtenWithoutStep, written)
+    const undone = withStoppedAnswers(writtenWithoutStep, broughtBackByUndo)
+
     store().undo()
-    expect(board()).toStrictEqual(writtenWithoutStep)
+    expect(board()).toStrictEqual(undone)
     store().redo()
-    expect(board()).toStrictEqual(written)
+    expect(board()).toStrictEqual(withStoppedAnswers(written, broughtBackByRedo))
     store().undo()
-    expect(board()).toStrictEqual(writtenWithoutStep)
+    expect(board()).toStrictEqual(undone)
   })
 })

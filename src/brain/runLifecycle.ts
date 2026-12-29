@@ -34,6 +34,23 @@ export function createAbortRegistry(): AbortRegistry {
   }
 }
 
+type LiveGraph = ReturnType<ReturnType<typeof useGraph.getState>['graph']>
+
+export function abortWhenTakenBack(
+  controller: AbortController,
+  ideaId: string | null,
+  isOnBoard: (graph: LiveGraph) => boolean,
+): () => void {
+  return useGraph.subscribe((state, previous) => {
+    if (state.currentIdeaId !== ideaId || (state.runs === previous.runs && state.outputs === previous.outputs)) return
+    if (!isOnBoard(state.graph())) controller.abort()
+  })
+}
+
+export function abortWhenRunIsTakenBack(controller: AbortController, runId: string, ideaId: string | null): () => void {
+  return abortWhenTakenBack(controller, ideaId, (graph) => graph.runById(runId) !== undefined)
+}
+
 export function isRunCanceled(
   runId: string,
   signal: AbortSignal,

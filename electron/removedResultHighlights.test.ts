@@ -228,6 +228,7 @@ describe('a failed Run that removes its highlighted Result Card', () => {
 
   it('removes a Highlight added between undo and redo', async () => {
     const run = beginRun()
+    store().appendVersionText(run.versionId, 'Streamed answer', 'first')
     await failAndRemoveResult(run.runId)
     store().undo()
     store().addHighlight({ cardId: run.resultCardId, text: 'Streamed', occurrence: 0 })
@@ -267,12 +268,14 @@ describe('Highlights when a Card comes back or goes away on undo and redo', () =
   const removals = [
     ['a failed Run whose Result Card had no Highlight', async () => {
       const run = beginRun()
+      store().appendVersionText(run.versionId, 'Streamed answer', 'first')
       const note = highlightNote()
       await failAndRemoveResult(run.runId)
       return { note, cardId: run.resultCardId, returning: [] as string[] }
     }],
     ['a failed Run whose Result Card had a Highlight', async () => {
       const run = beginRun()
+      store().appendVersionText(run.versionId, 'Streamed answer', 'first')
       const removed = store().addHighlight({ cardId: run.resultCardId, text: 'Streamed', occurrence: 0 })!
       const note = highlightNote()
       await failAndRemoveResult(run.runId)
@@ -316,6 +319,7 @@ describe('Highlights when a Card comes back or goes away on undo and redo', () =
 
   it('keeps the current Tag of a Highlight on another Card', async () => {
     const run = beginRun()
+    store().appendVersionText(run.versionId, 'Streamed answer', 'first')
     store().addHighlight({ cardId: run.resultCardId, text: 'Streamed', occurrence: 0 })
     const note = highlightNote()
     await failAndRemoveResult(run.runId)
@@ -346,7 +350,7 @@ describe('Highlights when a Card comes back or goes away on undo and redo', () =
       store().setCardText(cardId, 'Streamed text')
       return cardId
     }],
-    ['a finished answer', 2, async () => {
+    ['a finished answer', 1, async () => {
       const run = beginRun()
       store().appendVersionText(run.versionId, 'Streamed answer', 'first')
       await store().finishRun(run.runId, 'first')

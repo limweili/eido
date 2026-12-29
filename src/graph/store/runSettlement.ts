@@ -499,7 +499,7 @@ export function createRunSettlement(
             packagedProfilePersistence() || (get().hydrated && get().currentIdeaId),
           )
           const label = status === 'done' ? 'Finish run' : status === 'failed' ? 'Fail run' : 'Cancel run'
-          const historyMode = run.triggeredBy?.kind === 'agent' ? 'external' : 'user'
+          const historyMode = run.triggeredBy?.kind === 'agent' ? 'external' : 'ending'
           if (requirePersisted && hasDurableBackend) {
             return persistCandidateCommitDurably(
               label,

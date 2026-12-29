@@ -47,7 +47,7 @@ import {
   compactionMaterialFloor,
   compactionStep,
 } from './conversationCompaction'
-import { createAbortRegistry, plainError } from './runLifecycle'
+import { abortWhenTakenBack, createAbortRegistry, plainError } from './runLifecycle'
 import { imagesNotSent, withoutImages } from './imageInput'
 import { eidoWebToolSetFor } from './webTools'
 
@@ -485,13 +485,16 @@ export async function runFollowUp(
       && currentVersion.createdAt === sourceCreatedAt
       && currentVersion.text === selectedText
       && current?.run?.compiledInstruction === frozenInstruction
-      && priorMessages.every((message, index) => messages[index] === message)
+      && priorMessages.every(({ id, text, status }, index) => (
+        messages[index]?.id === id && messages[index].text === text && messages[index].status === status
+      ))
       && (additions.length === 0 || (additions.length === 2
         && additions[0]?.id === userMessage.id && additions[0].text === trimmed
         && additions[1]?.id === assistantMessage.id))
   }
 
   registerFollowUpActivity(versionId, controller)
+  let stopWatching = () => {}
 
   try {
     const lastProvider = discussion[discussion.length - 2]?.provider ?? runProvider
@@ -616,6 +619,9 @@ export async function runFollowUp(
       return { ok: false, reason: 'plan-changed', message: 'chainPlanChanged' }
     }
 
+    stopWatching = abortWhenTakenBack(controller, sourceIdeaId, (graph) => (
+      graph.versionById(versionId)?.version.followUpThread?.messages.some(({ id }) => id === assistantMessage.id) ?? false
+    ))
     try {
       const stream = opts.stream
         ? bindCompletionAccess(accessDecision.grant, opts.stream)
@@ -795,6 +801,7 @@ export async function runFollowUp(
       return { ok: false, reason: 'failed', message: plainError(err) }
     }
   } finally {
+    stopWatching()
     removeFollowUpActivity(versionId, controller)
   }
 }

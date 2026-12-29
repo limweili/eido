@@ -18,7 +18,7 @@
 - **Link Preview:** The title, summary text, and preview image fetched for a public URL on a note.
 - **Playback:** A timeline replay showing how a Board changed over time.
 - **Checkpoint:** A saved snapshot of Board state that makes Playback fast.
-- **Undo:** A short in-memory history of recent changes to the open Board in the current session, made by you or an agent. One agent edit call is one step.
+- **Undo:** A short in-memory history of recent changes to the open Board in the current session, made by you or an agent. One agent edit call is one step. A follow-up, a variation of a Result, a Conversation and a Group summary are each one step, from start to end. An answer written in an Ask AI Card is not a step.
 
 ## AI and automation
 

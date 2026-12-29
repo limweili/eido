@@ -37,6 +37,7 @@ import type { BoardSaving } from './boardSaving'
 import type { ProfileRoomChecks } from './profileRoom'
 import { stageKnownOriginsIntroducedBetween } from './profileSession'
 import { replayAgentEntry } from './agentSteps'
+import { withRoundOnLiveBoard, withoutRevivedAnswers } from './runEndings'
 import { replayStepOnLiveBoard, withoutMissingGroups } from './stepReplay'
 import { olderStepsAfterReplay } from './undoRebase'
 
@@ -165,11 +166,18 @@ export function createUndoActions(
   ) => {
     if (!profileMutationAdmitted()) return
     const base = boardCommitState()
-    const { patches, entry: refreshed } = replayStepOnLiveBoard(base, recorded, direction)
+    const { patches, entry: refreshed } = replayStepOnLiveBoard(
+      base,
+      direction === 'undo' ? withRoundOnLiveBoard(base, recorded) : recorded,
+      direction,
+    )
     const entry = { ...refreshed, highlightsBeforeReplay: base.highlights }
     const patched = applyRingPatches(base, patches)
     const recordedHighlights = recorded.highlightsBeforeReplay ?? patched.highlights
-    const replayed = { ...patched, highlights: highlightsAfterReplay(base, patched, recordedHighlights) }
+    const replayed = withoutRevivedAnswers(base, {
+      ...patched,
+      highlights: highlightsAfterReplay(base, patched, recordedHighlights),
+    })
     const next: BoardCommitState = {
       ...replayed,
       cards: replayed.cards === base.cards
