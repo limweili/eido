@@ -427,27 +427,6 @@ it('redoes every undone Connection after an agent Run started in the open app', 
   await expectBoardToReachDisk()
 })
 
-it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no Card, after an agent edit when the images not sent are %j', async (names) => {
-  const { versionId } = await ask('user')
-  const resultId = store().outputs[0]!.resultCardId
-  drag({ id: resultId, position: { x: 300, y: 600 } })
-  const message = { text: 'What is on it?', createdAt: AT, status: 'complete' as const }
-  await store().beginFollowUpTurn(
-    versionId, { ...message, id: 'question', role: 'user' }, { ...message, id: 'answer', role: 'assistant', status: 'streaming' }, names,
-  )
-  store().finishFollowUpMessage(versionId, 'answer', 'complete')
-  expect(followUpImagesNotSent(cardById(resultId), { id: 'question' })).toEqual(names.length ? names : undefined)
-  await persistence.flush()
-  await agentAddsNote()
-
-  store().undo()
-  store().undo()
-  expect(store().outputs[0]!.versions[0]!.followUpThread).toBeUndefined()
-  expect(cardById(resultId)!.position).toEqual({ x: 300, y: 600 })
-  expect(cardById(resultId)).not.toHaveProperty('meta')
-  await expectBoardToReachDisk()
-})
-
 it('keeps the images not sent of each question apart, and forgets those of a question that was not sent', async () => {
   const { versionId } = await ask('user')
   const resultId = store().outputs[0]!.resultCardId
@@ -467,5 +446,26 @@ it('keeps the images not sent of each question apart, and forgets those of a que
   store().discardUnsentFollowUp(versionId, 'question-3', 'question-3-answer')
   expect(['question-1', 'question-2', 'question-3'].map(names)).toEqual([['one.png'], undefined, undefined])
   expect(JSON.stringify(cardById(resultId))).not.toContain('three.png')
+  await expectBoardToReachDisk()
+})
+
+it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no Card, after an agent edit when the images not sent are %j', async (names) => {
+  const { versionId } = await ask('user')
+  const resultId = store().outputs[0]!.resultCardId
+  drag({ id: resultId, position: { x: 300, y: 600 } })
+  const message = { text: 'What is on it?', createdAt: AT, status: 'complete' as const }
+  await store().beginFollowUpTurn(
+    versionId, { ...message, id: 'question', role: 'user' }, { ...message, id: 'answer', role: 'assistant', status: 'streaming' }, names,
+  )
+  store().finishFollowUpMessage(versionId, 'answer', 'complete')
+  expect(followUpImagesNotSent(cardById(resultId), { id: 'question' })).toEqual(names.length ? names : undefined)
+  await persistence.flush()
+  await agentAddsNote()
+
+  store().undo()
+  store().undo()
+  expect(store().outputs[0]!.versions[0]!.followUpThread).toBeUndefined()
+  expect(cardById(resultId)!.position).toEqual({ x: 300, y: 600 })
+  expect(cardById(resultId)).not.toHaveProperty('meta')
   await expectBoardToReachDisk()
 })
