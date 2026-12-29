@@ -52,7 +52,7 @@ export function abortWhenTakenBack(
 }
 
 export function abortWhenRunIsTakenBack(controller: AbortController, runId: string, ideaId: string | null): () => void {
-  return abortWhenTakenBack(controller, ideaId, (graph) => graph.runById(runId) !== undefined)
+  return abortWhenTakenBack(controller, ideaId, (graph) => (graph.runById(runId)?.status ?? 'canceled') !== 'canceled')
 }
 
 export function isRunCanceled(

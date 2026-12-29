@@ -706,6 +706,7 @@ export const words = {
   errProviderTrouble: 'The AI service had a problem. Try again later, or choose another model.',
   errAnswerCutOff: 'The AI service stopped before it finished. Try again.',
   errConnectionLost: 'The connection was lost before the AI finished. Try again.',
+  errEidoClosed: 'Eido closed before the AI finished. Try again.',
   errAnswerSilent: 'Nothing arrived from the AI for 10 minutes, so Eido stopped waiting. Try again.',
   errHarnessBusy: 'This conversation is already running. Wait for it to finish, or stop it and try again.',
   errHarnessAttachments: 'The CLI accepts up to 32 files, 12 MiB each and 24 MiB total after encoding. Try fewer or smaller files.',

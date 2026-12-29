@@ -10,7 +10,6 @@ import {
   sessionModOrigins,
   stagedModOrigins,
   packagedInFlightDeleteIds,
-  pendingPackagedRestoreResetTokens,
   packagedTransferFreezeTokens,
   activeBoardReplacementPromises,
   activeProfileTransitions,
@@ -33,7 +32,7 @@ import {
   requirePackagedIntentActorId,
 } from './profileSession'
 import { isActiveBoardReplacing } from './profileTransitions'
-import { rememberRunsLeftRunning } from './endedRuns'
+import { rememberRunsLeftRunning, rememberRunsOfRestoredBoards } from './endedRuns'
 import { cutRunsAtRestore } from './restoredRuns'
 
 export function createProfileAuthority(
@@ -146,16 +145,18 @@ export function createProfileAuthority(
     }
   }
 
-  shared.graphProfileHydrationApplier = (hydration) => {
+  shared.graphProfileHydrationApplier = (hydration, boardsWereRestored = false) => {
     installPackagedIntentActorId(hydration.intentActorId)
     shared.packagedHydrationApplySeq += 1
     cancelDeferredPackagedProfileCapture()
     clearReconciledPackagedCatalogState()
-    const resetOrigins = pendingPackagedRestoreResetTokens.size > 0
     const savedBoards = Object.values(packagedProfilePersistence()?.getCachedBoards?.() ?? {})
     rememberRunsLeftRunning(savedBoards)
-    if (resetOrigins) cutRunsAtRestore(savedBoards)
-    set(profileHydrationState(hydration, resetOrigins, false))
+    if (boardsWereRestored) {
+      cutRunsAtRestore(savedBoards)
+      rememberRunsOfRestoredBoards(savedBoards)
+    }
+    set(profileHydrationState(hydration, boardsWereRestored, false))
     return undefined
   }
 

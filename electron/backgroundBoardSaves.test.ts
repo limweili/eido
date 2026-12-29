@@ -14,6 +14,7 @@ import {
   resetGraphPersistenceForTests,
   useGraph,
 } from '../src/graph/store'
+import { rememberRunsLeftRunning } from '../src/graph/store/endedRuns'
 import type { Card, SavedBoard } from '../src/graph/types'
 import { createSeedMod } from '../src/mods'
 import type { GuiOrdinaryNewIdeaAuthorization } from '../src/persistence/profileGuiProjection'
@@ -329,6 +330,7 @@ async function openProfile(
       }
     : real
   configureGraphPersistence({ kind: 'packaged-profile', persistence })
+  rememberRunsLeftRunning([])
   useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
   await useGraph.getState().hydrate()
   expect(useGraph.getState().profileStartupState).toBe('ready')

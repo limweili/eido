@@ -5,6 +5,7 @@ import { researchJobOf } from '../../brain/researchJobMeta'
 import type { ProfileRendererPersistence, ProfileRendererStateSink } from '../profileRendererPersistence'
 import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../store'
 import type { SavedBoard } from '../types'
+import { rememberRunsLeftRunning } from './endedRuns'
 import { shared } from './sharedState'
 
 const boardIsReplacing = vi.hoisted(() => vi.fn(() => false))
@@ -95,6 +96,7 @@ const replaceDuringChecks = (isReplacing: (check: number) => boolean) => {
 
 beforeEach(() => {
   resetGraphPersistenceForTests()
+  rememberRunsLeftRunning([])
   const persistence = {
     connectStateSink: (sink: ProfileRendererStateSink) => {
       sink.applyHydration({

@@ -273,8 +273,9 @@ describe('native SQLite Profile portable lifecycle', () => {
     const originalBoard = hydrated.boards[sourceIdeaId]!
 
     expect(duplicatedBoard.cards.some((card) => researchJobOf(card) !== null)).toBe(false)
+    expect(sourceBoard.intentLog?.some((event) => event.type === 'run.completed' && event.runId === firstRun.id)).toBe(true)
+    expect(duplicatedBoard.runs[0]?.status).toBe('done')
     expect(duplicatedBoard.runs.some((run) => run.status === 'running')).toBe(false)
-    expect(duplicatedBoard.runs.some((run) => run.status === 'canceled')).toBe(true)
 
     expect(researchJobOf(originalBoard.cards.find((card) => card.id === askCard.id))?.id).toBe('job-packaged-1')
     expect(originalBoard.runs.find((run) => run.id === firstRun.id)?.status).toBe('running')

@@ -393,15 +393,14 @@ it('starts no second regular save of a long answer while one is on its way, and 
 })
 
 it.each([
-  { last: 'succeeds', text: 'Start 1 end 1', status: 'failed' },
-  { last: 'fails too', text: 'Start 1', status: 'running' },
-])('says that its closed Board cannot be saved, and asks for no more answers, when the last save $last', async ({ last, text, status }) => {
-  const isRefused = last === 'fails too'
+  { last: 'succeeds', text: 'Start 1 end 1', why: 'conversationNotSaved' },
+  { last: 'fails too', text: 'Start 1', why: 'errEidoClosed' },
+])('says that its closed Board cannot be saved, and asks for no more answers, when the last save $last', async ({ last, text, why }) => {
   const { conversation, ended, instructions } = startConversation({
     1: async () => {
       useGraph.setState({
         saveConversationProgress: () => Promise.reject(new Error('Synthetic save failure')),
-        ...(isRefused ? { failRun: () => Promise.reject(new Error('Synthetic save failure')) } : {}),
+        ...(last === 'fails too' ? { failRun: () => Promise.reject(new Error('Synthetic save failure')) } : {}),
       })
       await open('second')
     },
@@ -413,9 +412,10 @@ it.each([
   useGraph.setState({ failRun })
   await openAfterRestart('first')
   expect(texts()?.[0]).toBe(text)
-  expect(statuses()).toEqual([status])
+  expect(store().runs).toMatchObject([{ status: 'failed', errorMessage: why }])
+  expect(result()).toMatchObject({ provisional: true, provisionalReason: 'failed', provisionalMessage: why })
   cancelConversation(conversation)
-  expect(statuses()).toEqual([isRefused ? 'canceled' : 'failed'])
+  expect(statuses()).toEqual(['failed'])
 })
 
 it('does not give a speaker its new name again after the person removed it', async () => {

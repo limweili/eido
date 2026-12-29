@@ -20,6 +20,7 @@ const RUN_FAILURE_KEYS = [
   'errProviderTrouble',
   'errAnswerCutOff',
   'errConnectionLost',
+  'errEidoClosed',
   'errAnswerSilent',
   'errHarnessPaused',
   'errHarnessFailed',

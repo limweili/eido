@@ -5,6 +5,10 @@ import { store } from './liveEido'
 export type StreamedRequest = { signal: AbortSignal; send: (text: string) => void; end: () => void; breakOff: () => void }
 export const requests: StreamedRequest[] = []
 
+export const useMadeUpKey = () => useGraph.setState(({ settings }) => ({
+  settings: { ...settings, provider: 'openrouter', apiKey: 'made-up-key', model: 'made-up/model', models: ['made-up/model'] },
+}))
+
 export const useStreamedAnswers = () => beforeEach(() => {
   requests.length = 0
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -28,9 +32,7 @@ export const useStreamedAnswers = () => beforeEach(() => {
       },
     }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
   })
-  useGraph.setState(({ settings }) => ({
-    settings: { ...settings, provider: 'openrouter', apiKey: 'made-up-key', model: 'made-up/model', models: ['made-up/model'] },
-  }))
+  useMadeUpKey()
 })
 
 export const request = async (index: number) => {
