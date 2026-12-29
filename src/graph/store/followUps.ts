@@ -1,4 +1,5 @@
-import { withFollowUpImagesNotSent } from '../../brain/followUpImagesNotSent'
+import { followUpImagesNotSent, withFollowUpImagesNotSent } from '../../brain/followUpImagesNotSent'
+import { setCardEnvelope } from '../../persistence/settingsEnvelope'
 import { graphIndexForBoard } from '../graphIndex'
 import type {
   FollowUpMessage,
@@ -165,7 +166,7 @@ export function createFollowUpActions(
             if (imagesNotSent.length === 0) return
             const resultCardId = locateVersion(versionId, draft.outputs)?.output.resultCardId
             const result = findDraftItem(draft.cards, (card) => card.id === resultCardId)
-            if (result) result.meta = withFollowUpImagesNotSent(result, userMessage, [...new Set(imagesNotSent)]).meta
+            if (result) setCardEnvelope(result, withFollowUpImagesNotSent(result, userMessage, [...new Set(imagesNotSent)]).meta)
           },
           () => [
             { type: 'followup.message.added', versionId, data: followUpEventData(versionId, userMessage) },
@@ -453,6 +454,11 @@ export function createFollowUpActions(
           version.followUpThread.messages.splice(-2)
           if (version.followUpThread.messages.length === 0) delete version.followUpThread
         })
+        const resultCardId = locateVersion(versionId, draft.outputs)?.output.resultCardId
+        const result = findDraftItem(draft.cards, (card) => card.id === resultCardId)
+        if (result && followUpImagesNotSent(result, user)) {
+          setCardEnvelope(result, withFollowUpImagesNotSent(result, user, []).meta)
+        }
       }, [{
         type: 'followup.message.finished', versionId,
         data: followUpEventData(versionId, { ...pending, status: 'stopped' }),
