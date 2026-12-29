@@ -59,6 +59,7 @@ it('takes back folder access only after the Board is really deleted, even when t
     schedule: () => 1,
     flush: async () => ({ generation: 1, nativeGeneration: 1, revision: 2 }),
     getCachedBoards: () => ({ [open.id]: hydration.board }),
+    waitForProfileOperation: () => undefined,
     deleteIdea: async (id: string) => {
       steps.push(`deleted ${id}`)
       return hydration
