@@ -6,6 +6,7 @@ import { UNDO_RING_LIMIT } from '../src/graph/commitFunnel'
 import { chosenVersion } from '../src/graph/graphHelpers'
 import { useGraph } from '../src/graph/store'
 import { SEND_TAKEN_BACK, newSend } from '../src/graph/store/askSends'
+import { shared } from '../src/graph/store/sharedState'
 import { agentAddsNote, expectSavedAndKeptAfterRestart, hasCard, restart, save, store, useLiveEido } from './fixtures/liveEido'
 import { request, requests, useStreamedAnswers, writing } from './fixtures/streamedAnswers'
 
@@ -434,7 +435,7 @@ it.each([1, 2])('brings no unfinished summary back when Redo comes before the re
   await expectSavable()
 })
 
-it('goes back to the summary the user chose after two quick Undos', async () => {
+it.each([1, 2])('goes back to the summary the user chose after quick Undos: %i', async (times) => {
   const { askId } = await compactedBefore(2)
   const [output] = store().outputs
   store().chooseVersion(output!.id, output!.versions[0]!.id)
@@ -444,9 +445,8 @@ it('goes back to the summary the user chose after two quick Undos', async () => 
   const outcome = runInlineAnswer(askId, 'Name three fruits', MODEL)
   ;(await request(2)).send('Half')
   await writing('Half')
-  store().undo()
-  store().undo()
-  expect(summaries()).toEqual(before)
+  for (let press = 0; press < times; press += 1) store().undo()
+  if (times === 2) expect(summaries()).toEqual(before)
   await outcome
   expect(summaries()).toEqual(before)
   await expectSavable()
@@ -812,6 +812,39 @@ it('ends the summary of a Send the normal way when the Board refuses the change'
   expect(signal.aborted).toBe(true)
   expect(store().runs.filter(({ status }) => status === 'running')).toEqual([])
   await expectSavable()
+})
+
+it('says so when the Board takes no change while the summary of a Send is taken back', async () => {
+  const askId = askWithGroup()
+  const outcome = runInlineAnswer(askId, 'Name three fruits', MODEL)
+  ;(await request(0)).send('Half')
+  await writing('Half')
+  const { id } = store().runs[0]!
+  shared.profileRendererMutationAdmissionFrozen = true
+  try {
+    expect(store().takeRunBack(id)).toBe(false)
+  } finally {
+    shared.profileRendererMutationAdmissionFrozen = false
+  }
+  expect(store().runs.map((run) => run.id)).toEqual([id])
+  expect(store().takeRunBack(id)).toBe(true)
+  expect([store().runs, store().outputs]).toEqual([[], []])
+  store().undo()
+  await outcome
+})
+
+it('writes no late text of a Send that was taken back', () => {
+  const askId = addAsk()
+  const send = newSend()
+  const write = (text: string) => store().updateAskV3State(askId, (state) => ({
+    ...state,
+    versions: [{ id: 'version', number: 1, messages: [{ id: text, role: 'user', text, createdAt: '2026-01-01T00:00:00.000Z' }] }],
+  }), { send })
+  write('Early')
+  expect(texts(askId)).toEqual(['Early'])
+  store().undo()
+  write('Late')
+  expect(texts(askId)).toEqual([])
 })
 
 function seededRandom(seed: number) {

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { readAskV3State, writeAskV3Meta, type RoomVersion } from '../../brain/askMode'
-import type { BoardCommitState, SendUndoEntry } from '../commitFunnel'
+import { UNDO_RING_LIMIT, type BoardCommitState, type SendUndoEntry } from '../commitFunnel'
 import type { Card } from '../types'
 import {
   isSendUnwritten,
@@ -117,4 +117,39 @@ it('keeps one step from the press of Send, and knows when nothing was written ye
   expect(written.undoStack).toHaveLength(1)
   expect(isSendUnwritten(written, send)).toBe(false)
   expect(undoStacksWithSend({ undoStack: [], redoStack: [] }, send, before, after, []).undoStack).toEqual([])
+})
+
+it('goes back to the Version that was open before the Send, not to the newest one', () => {
+  const opened = (...ids: string[]): Card => ({
+    ...askWith(),
+    meta: writeAskV3Meta(undefined, {
+      versions: ids.map((id, index) => versionOf(id, index + 1)),
+      activeVersionId: ids.length === 2 ? 'one' : 'three',
+      standaloneParticipants: [],
+    }),
+  })
+  const after = opened('one', 'two', 'three')
+  const { undoStack } = undoStacksWithSend({ undoStack: [], redoStack: [] }, newSend(), opened('one', 'two'), after, [])
+  const { next } = takeSendBack(boardOf(after), undoStack[0] as SendUndoEntry)
+  expect(readAskV3State(next.cards[0]!.meta)).toMatchObject({ activeVersionId: 'one', versions: [{ id: 'one' }, { id: 'two' }] })
+})
+
+it('brings the details of the later answer back with Redo', () => {
+  const answerOf = (id: string) => ({ id, role: 'assistant' as const, text: id, createdAt: '2026-01-01T00:00:00.000Z' })
+  const [first, second] = [versionOf('one', 1).messages[0]!, versionOf('two', 2).messages[0]!]
+  const before = askWith({ id: 'one', number: 1, model: 'made-up/first', messages: [first, answerOf('pear')] })
+  const after = askWith({
+    id: 'one', number: 1, model: 'made-up/second', messages: [first, answerOf('pear'), second, answerOf('apple')],
+  })
+  const { undoStack } = undoStacksWithSend({ undoStack: [], redoStack: [] }, newSend(), before, after, [])
+  const { next, entry } = takeSendBack(boardOf(after), undoStack[0] as SendUndoEntry)
+  expect(versionsOf(next)).toEqual(versionsOf(boardOf(before)))
+  expect(versionsOf(putSendBack(next, entry!).next)).toEqual(versionsOf(boardOf(after)))
+})
+
+it('drops the oldest step when a Send goes past the number of steps that Eido keeps', () => {
+  const send = newSend()
+  const older = Array.from({ length: UNDO_RING_LIMIT }, () => undoStacksWithOpenSend({ undoStack: [], redoStack: [] }, newSend(), []).undoStack[0]!)
+  const { undoStack } = undoStacksWithOpenSend({ undoStack: older, redoStack: [] }, send, [])
+  expect(undoStack.map(({ id }) => id)).toEqual([...older.slice(1).map(({ id }) => id), send.id])
 })

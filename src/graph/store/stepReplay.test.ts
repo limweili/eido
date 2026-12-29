@@ -6,7 +6,7 @@ import {
   type BoardCommitState,
   type PatchUndoEntry,
 } from '../commitFunnel'
-import type { RunRecord } from '../types'
+import type { Card, Output, OutputVersion, RunRecord } from '../types'
 import { replayStepOnLiveBoard } from './stepReplay'
 
 function boardWith(...runIds: string[]): BoardCommitState {
@@ -66,4 +66,42 @@ it('puts an item back that was removed in front of others', () => {
   const undone = replay(boardWith('b', 'c'), entry, 'undo')
   expect(idsIn(undone.board)).toEqual(['a', 'b', 'c'])
   expect(idsIn(replay(undone.board, undone.entry, 'redo').board)).toEqual(['b', 'c'])
+})
+
+const summaryOf = (id: string, isHalf = false) => ({
+  id, number: 1, text: id, createdAt: '2026-01-01T00:00:00.000Z', fromRunId: `run-${id}`, ...(isHalf ? { provisional: true } : {}),
+}) as OutputVersion
+
+const groupWith = (chosenVersionId?: string, ...versions: OutputVersion[]): BoardCommitState => ({
+  ...boardWith(),
+  cards: [{ id: 'group', kind: 'group', blocks: [], position: { x: 0, y: 0 } } as Card],
+  outputs: versions.length ? [{ id: 'output', resultCardId: 'group', chosenVersionId, versions } as Output] : [],
+})
+
+const firstCompact = () => step(groupWith(), ({ outputs }) => { outputs.push(groupWith('own', summaryOf('own')).outputs[0]!) })
+
+it('keeps a later summary when the step that made the first one is undone, but no unfinished one', () => {
+  const { board } = replay(groupWith('later', summaryOf('own'), summaryOf('later')), firstCompact(), 'undo')
+  expect(board.outputs.map(({ versions }) => versions.map(({ id }) => id))).toEqual([['later']])
+  expect(replay(groupWith('half', summaryOf('own'), summaryOf('half', true)), firstCompact(), 'undo').board.outputs).toEqual([])
+})
+
+it('takes a Group back with every summary of it when its own step is undone', () => {
+  const made = step(boardWith(), (board) => {
+    const { cards, outputs } = groupWith('own', summaryOf('own'))
+    board.cards.push(...cards)
+    board.outputs.push(...outputs)
+  })
+  const { board } = replay(groupWith('later', summaryOf('own'), summaryOf('later')), made, 'undo')
+  expect([board.cards, board.outputs]).toEqual([[], []])
+})
+
+it('keeps a newer finished summary chosen when an older choice is undone, but no unfinished one', () => {
+  const [one, two] = [summaryOf('one'), summaryOf('two')]
+  const choice = step(groupWith('one', one, two), ({ outputs }) => { outputs[0]!.chosenVersionId = 'two' })
+  const chosenAfter = (newer: OutputVersion) => (
+    replay(groupWith(newer.id, one, two, newer), choice, 'undo').board.outputs[0]!.chosenVersionId
+  )
+  expect(chosenAfter(summaryOf('newer'))).toBe('newer')
+  expect(chosenAfter(summaryOf('half', true))).toBe('one')
 })

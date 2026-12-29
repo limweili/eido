@@ -148,6 +148,14 @@ describe('moving undo steps onto a Board that an agent changed', () => {
     )).toEqual([])
   })
 
+  it('keeps a step whose Output had already lost its chosen Version before the change', () => {
+    const start = boardOf({ outputs: [outputOf(versionOf('one', 1), versionOf('two', 2))] })
+    const chosen = edit(start, (draft) => { draft.outputs[0]!.chosenVersionId = 'two' })
+    const before = change(chosen.next, (draft) => { draft.outputs[0]!.versions.splice(0, 1) })
+    const after = change(before, (draft) => { draft.cards.push(cardOf('agent')) })
+    expect(rebaseUndoStackForAuthoritativeUpdate([chosen.entry], 'undo', before, after)).toHaveLength(1)
+  })
+
   it('drops a step that no longer fits the Board, and the steps below it, instead of throwing', () => {
     const { next, entry } = edit(boardOf(), (draft) => { draft.cards[0]!.position.x = 10 })
     const broken = { ...entry, inversePatches: [
