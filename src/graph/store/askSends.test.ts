@@ -85,6 +85,17 @@ it('keeps the step of a Send that could not go on when something of it was writt
   expect(undoStacksWithoutUnsentSend(stacks, send, boardOf(after))).toBe(stacks)
 })
 
+it('gives Redo back after a Send that could not start, also when a Send that was taken back writes late', () => {
+  const [before, after] = [askWith(versionOf('one', 1)), askWith(versionOf('one', 1), versionOf('two', 2))]
+  const [earlier, unsent] = [newSend(), newSend()]
+  const { undoStack } = undoStacksWithSend({ undoStack: [], redoStack: [] }, earlier, before, after, [])
+  const board = { ...boardOf(before), outputs: [] }
+  const redoStack = [takeSendBack(boardOf(after), undoStack[0] as SendUndoEntry).entry!]
+  const opened = undoStacksWithOpenSend({ undoStack: [], redoStack }, unsent, board.outputs)
+  const written = undoStacksWithSend(opened, earlier, before, after, board.outputs)
+  expect(undoStacksWithoutUnsentSend(written, unsent, board)).toEqual({ undoStack: [], redoStack })
+})
+
 it('keeps the details of an answer that ended after a later Send, when Undo takes that Send back', () => {
   const answer = { id: 'answer', role: 'assistant' as const, text: 'Pear', createdAt: '2026-01-01T00:00:00.000Z' }
   const [first, second] = [versionOf('one', 1).messages[0]!, versionOf('two', 2).messages[0]!]
