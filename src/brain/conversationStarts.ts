@@ -126,7 +126,7 @@ async function start(
       hold?.release()
     })
     if (!outcome.ok) {
-      if (outcome.reason === 'no-key') useGraph.getState().setKeyPromptOpen(true)
+      if (outcome.reason === 'no-key' && useGraph.getState().currentIdeaId === ideaId) useGraph.getState().setKeyPromptOpen(true)
       else error = failureText(outcome)
     }
   } catch {

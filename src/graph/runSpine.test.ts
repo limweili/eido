@@ -265,15 +265,16 @@ describe('run spine - start', () => {
   })
 
   it('keeps no inline result-card scan in the store (Graph Index owns the lookup)', () => {
-    const sources = import.meta.glob('./store.ts', {
+    const sources = import.meta.glob(['./store.ts', './store/runStarts.ts'], {
       query: '?raw',
       import: 'default',
       eager: true,
     }) as Record<string, string>
     const store = sources['./store.ts']
+    const starts = sources['./store/runStarts.ts']
     expect(store).toBeTruthy()
-    expect(store).not.toMatch(/kind === 'result'/)
-    expect(store).toMatch(/\.resultCardFor\(/)
+    expect(`${store}${starts}`).not.toMatch(/kind === 'result'/)
+    expect(starts).toMatch(/\.resultCardFor\(/)
   })
 })
 

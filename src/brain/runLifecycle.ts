@@ -120,7 +120,7 @@ export class ContextChangedMeanwhile extends Error {
 
 export async function compileUnderBudget<T>(
   compile: (summaries: Map<string, string>) => { compiled: T; compactionInputs: Record<string, string> },
-  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: () => boolean },
+  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: () => boolean; ideaId?: string | null },
 ): Promise<T> {
   const first = compile(new Map())
   if (Object.keys(first.compactionInputs).length === 0) return first.compiled

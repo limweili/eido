@@ -1,7 +1,6 @@
 import { toolStepKey } from '../../brain/agenticRun'
 import { RESEARCH_JOB_SETTING, researchJobOf } from '../../brain/researchJobMeta'
 import { clearSetting, hasSetting, setCardEnvelope } from '../../persistence/settingsEnvelope'
-import { newId } from '../../shared/ids'
 import { versionToGoBackTo } from '../graphHelpers'
 import type {
   Card,
@@ -12,12 +11,7 @@ import type {
   RunToolStep,
   SavedBoard,
 } from '../types'
-import {
-  getActorId,
-  findDraftItem,
-  stampIntentEvents,
-  type BoardCommitState,
-} from '../commitFunnel'
+import { findDraftItem, type BoardCommitState } from '../commitFunnel'
 import type { SettleRunOptions, RunTerminalStatus, SetGraph, GetGraph } from './types'
 import { pendingBackgroundVersionChunks } from './sharedState'
 import type { BackgroundWrites } from './backgroundWrites'
@@ -25,9 +19,10 @@ import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { applyConversationProgress } from './conversationProgress'
 import { cloneForLog } from './cardHelpers'
+import { latestTimeOnBoard, withEventsOnClosedBoard } from './closedBoardHistory'
 import type { DurableCommits } from './durableCommits'
 import type { ProfileAuthority } from './profileAuthority'
-import { packagedProfilePersistence, requirePackagedIntentActorId } from './profileSession'
+import { packagedProfilePersistence } from './profileSession'
 import { BOARD_REPLACEMENT_DEFERRED_ERROR } from './profileTransitions'
 import { isRunCutByRestore } from './restoredRuns'
 
@@ -274,12 +269,7 @@ export function createRunSettlement(
     if (!validateRunSettlementTarget(run, board.outputs, runId, status, targetIdeaId, opts)) {
       return null
     }
-    const existingIntentLog = board.intentLog ?? []
-    const latestLogAt = existingIntentLog[existingIntentLog.length - 1]?.at
-    const latestBaseAt = latestLogAt && Date.parse(latestLogAt) > Date.parse(board.updatedAt)
-      ? latestLogAt
-      : board.updatedAt
-    const finishedAt = monotonicIsoTimestamp(latestBaseAt)
+    const finishedAt = monotonicIsoTimestamp(latestTimeOnBoard(board))
     const settledToolSteps = opts?.appendToolSteps?.length
       ? mergeToolSteps(run.toolSteps, opts.appendToolSteps)
       : run.toolSteps
@@ -353,19 +343,7 @@ export function createRunSettlement(
     run.status = status
     run.finishedAt = finishedAt
     if (status === 'failed') run.errorMessage = message
-    board.updatedAt = finishedAt
-    const stamped = events.length
-      ? stampIntentEvents(events, {
-          commitId: newId('commit'),
-          actorId: packagedProfilePersistence() ? requirePackagedIntentActorId() : getActorId(),
-          clientTxnId: newId('txn'),
-          at: finishedAt,
-          ideaId: targetIdeaId ?? undefined,
-          retainedEvents: existingIntentLog,
-        })
-      : []
-    const intentLog = stamped.length ? [...existingIntentLog, ...stamped] : existingIntentLog
-    return { ...board, intentLog }
+    return withEventsOnClosedBoard(board, events, finishedAt, targetIdeaId ?? undefined)
   }
 
   const settleRun = (

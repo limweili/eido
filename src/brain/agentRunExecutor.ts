@@ -23,15 +23,16 @@ import {
 } from './conversationRunner'
 import { closedBoard, useGraph } from '../graph/store'
 import { chosenVersion, isCutOffVersion } from '../graph/graphHelpers'
+import { graphIndexForBoard } from '../graph/graphIndex'
 import type { SavedBoard } from '../graph/types'
 
 export type AgentRunExecutorFailure =
   | 'live-required'
   | 'idea-not-live'
-  | 'board-left'
   | 'board-deleted'
   | 'not-saved'
   | 'plan-changed'
+  | 'removed'
   | 'credential-unavailable'
   | 'execution-failed'
 
@@ -88,7 +89,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     const baseline = options.readLiveBoard()
     if (baseline.ideaId !== request.ideaId) return failed('idea-not-live')
     if (!sameAdmission(request.admission, baseline.board, request.ideaId, request.targetCardId)) {
-      return failed('plan-changed')
+      return failed(whyChanged(baseline.board, request.targetCardId, []))
     }
 
     const baselineOutputs = new Map(baseline.board.outputs.map((output) => [output.id, output]))
@@ -108,7 +109,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       }
       const current = boardOf(request)!
       if (!validateExactArtifacts(current, inFlightArtifacts, request.actor)) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...inFlightArtifacts])
         return false
       }
       const mutableArtifacts = mutable
@@ -120,7 +121,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         request.actor,
         ownedChanges,
       ))) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...inFlightArtifacts])
         return false
       }
       const projected = projectOwnedAdmissionChanges(
@@ -135,7 +136,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         request.ideaId,
         request.targetCardId,
       )) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...inFlightArtifacts])
         return false
       }
       return true
@@ -149,7 +150,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       }
       const current = boardOf(request)!
       if (!recordOwnedArtifactChanges(current, outcomeArtifacts, request.actor, ownedChanges)) {
-        guardFailure = 'plan-changed'
+        guardFailure = whyChanged(current, request.targetCardId, [...artifacts, ...outcomeArtifacts])
         return false
       }
       artifacts.push(...outcomeArtifacts)
@@ -207,14 +208,9 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     const conversationSchedule = schedule
     for (const step of conversationSchedule.runs) {
       if (!guard(artifacts, false)) return finishFailure(guardFailure ?? 'plan-changed')
-      if (options.readLiveBoard().ideaId !== request.ideaId) return finish('failed', 'board-left')
       executedStepIds.push(step.stepId)
       const outcome = await runConversation(step, request, conversationSchedule.plan)
       if (!settle(outcome.artifacts)) return finishFailure(guardFailure ?? 'plan-changed')
-      if (!outcome.ok && outcome.reason === 'board-left') {
-        executedStepIds.pop()
-        return finish('failed', 'board-left')
-      }
       const terminal = terminalFromConversation(outcome, guardFailure)
       if (terminal) return finish(terminal.status, terminal.failure)
     }
@@ -224,12 +220,14 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       status: AgentRunTerminalStatus,
       failure?: AgentRunExecutorFailure,
     ): AgentRunExecutorOutcome {
+      const board = failure === 'execution-failed' ? boardOf(request) : undefined
+      const cause = board && whyChanged(board, request.targetCardId, artifacts) === 'removed' ? 'removed' : failure
       return Object.freeze({
         status,
         executedStepIds: Object.freeze([...executedStepIds]),
         reusedStepIds: Object.freeze([...request.admission.reusedStepIds]),
         artifacts: Object.freeze([...artifacts]),
-        ...(failure ? { failure } : {}),
+        ...(cause ? { failure: cause } : {}),
       })
     }
 
@@ -256,6 +254,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         return await runAgentConversation(
           executionRequest.targetCardId,
           {
+            ideaId: executionRequest.ideaId,
             admittedPlan: plan,
             admissionGuard: (inFlight) => guard([...artifacts, ...inFlight], true),
             triggeredBy: executionRequest.actor,
@@ -369,6 +368,28 @@ function sameAdmission(
     && JSON.stringify(planned.schedule) === JSON.stringify(admission.schedule)
     && sameIds(planned.plannedStepIds, admission.plannedStepIds)
     && planned.budgetedModelCalls <= admission.budgetedModelCalls
+}
+
+function whyChanged(
+  board: SavedBoard,
+  targetCardId: string,
+  artifacts: readonly AgentRunArtifactReference[],
+): 'removed' | 'plan-changed' {
+  const graph = graphIndexForBoard(board)
+  const failedRuns = artifacts.flatMap(({ kind, recordId }) => {
+    const run = kind === 'run-record' ? graph.runById(recordId) : undefined
+    return run?.status === 'failed' && run.kind !== 'groupDigest' ? [run] : []
+  })
+  const isGone = (artifact: AgentRunArtifactReference) => (
+    artifact.kind === 'output-version'
+      ? !graph.versionById(artifact.versionId)
+      : !graph.runById(artifact.recordId)
+  )
+  return !graph.cardById(targetCardId)
+    || failedRuns.some(({ askAiCardId }) => !graph.resultCardFor(askAiCardId))
+    || artifacts.some(isGone)
+    ? 'removed'
+    : 'plan-changed'
 }
 
 function validateExactArtifacts(

@@ -1,10 +1,11 @@
-import { isProfileMutationAdmitted, registerConversationStopper, useGraph } from '../graph/store'
+import { isProfileMutationAdmitted, readBoard, registerConversationStopper, useGraph, type ReadBoard } from '../graph/store'
 import { cardLabel, incomingConnections, membersOf } from '../graph/graphHelpers'
 import {
   DEFAULT_COMPACTION_MODE,
   nearestReasoningEffort,
   type BoardAiSettings,
   type AgentRunAttribution,
+  type SavedBoard,
   type Card,
   type ConversationProvenance,
   type ConversationTurnRecord,
@@ -74,6 +75,7 @@ export type ConversationStream = (
 ) => Promise<string>
 
 export type ConversationRunOptions = {
+  ideaId?: string | null
   continueInVersionId?: string
   leadingUserMessage?: string
   onMessageSaved?: () => void
@@ -114,6 +116,7 @@ export type ConversationOutcome =
     }>)
 
 export type AgentConversationRunOptions = Readonly<{
+  ideaId?: string | null
   admittedPlan: ConversationExecutionPlan
   triggeredBy: AgentRunAttribution
   mode: 'run' | 'variations'
@@ -128,6 +131,7 @@ class ConversationPlanChanged extends Error {
   constructor(readonly changedCard?: Card) { super('plan-changed') }
 }
 class ConversationGone extends Error {}
+class ConversationNotSaved extends Error {}
 class LinkedGroupChanged extends Error {
   constructor(readonly groupId: string) { super('linked-group-changed') }
 }
@@ -164,6 +168,7 @@ export async function stopAllConversations(): Promise<void> {
 }
 
 registerConversationStopper((versionIds) => {
+  if (!versionIds) activeRuns.abortAll()
   for (const [controller, { versionId }] of [...writingRuns]) {
     if (!versionIds || versionIds.includes(versionId)) void stopWriting(controller)
   }
@@ -330,9 +335,11 @@ async function admitConversationBatch(
   conversationCardId: string,
   opts: ConversationRunOptions,
   count: number,
+  ideaId: string | null,
 ): Promise<AdmittedConversationBatch | RejectedConversationBatch> {
-  const store = useGraph.getState()
-  const board = store.snapshot()
+  const read = readBoard(ideaId)
+  if (!read) return { admitted: false, outcome: whyGone(ideaId) }
+  const { board, settings: boardSettings } = read
   if (opts.admittedPlan && !sameConversationPlan(
     opts.admittedPlan,
     planConversationRun(board, conversationCardId),
@@ -380,14 +387,14 @@ async function admitConversationBatch(
     (occurrence) => occurrence.providerModelId,
   )
   const requestedModel = resolveProfileReviewModel(
-    preview.participants[0]?.model || store.settings.model,
+    preview.participants[0]?.model || boardSettings.model,
   )
-  const executionSettings = resolveCardAiSettings(undefined, store.settings)
-  const replies = plannedReplies(conversationCardId, executionSettings, rounds, delegated)
+  const executionSettings = resolveCardAiSettings(undefined, boardSettings)
+  const replies = plannedReplies(board, conversationCardId, executionSettings, rounds, delegated)
   const accessDecision = await resolveEngineAiAccess({
     action: count > 1 ? 'variation' : 'conversation',
     source: delegated ? 'agent-cli' : 'in-app',
-    byokCredential: store.settings.apiKey,
+    byokCredential: boardSettings.apiKey,
     requestedModel,
     providerModelIds,
     executionPlan: aiExecutionPlan,
@@ -413,33 +420,34 @@ async function admitConversationBatch(
 }
 
 function plannedReplies(
+  board: SavedBoard,
   conversationCardId: string,
   settings: BoardAiSettings,
   turnsPerParticipant: number,
   delegated: boolean,
 ): string {
-  const plan = planAiExecution({ ...useGraph.getState().snapshot(), aiSettings: settings }, {
+  const plan = planAiExecution({ ...board, aiSettings: settings }, {
     kind: 'conversation', conversationCardId, count: 1, delegated, turnsPerParticipant,
   })
   return JSON.stringify(plan?.providerCallManifest.filter(({ callClass }) => callClass === 'visible-reply'))
 }
 
 function continuesWithOtherAi(
+  { board, graph }: ReadBoard,
   preview: ResolvedConversation,
   versionId: string | undefined,
   settings: BoardAiSettings,
 ): boolean {
   if (!versionId) return false
-  const store = useGraph.getState()
-  const producingRun = store.graph().runForVersion(versionId)
+  const producingRun = graph.runForVersion(versionId)
   if (!producingRun) return false
   const defaultModel = resolveProfileReviewModel(settings.model)
   const currentProvider = providerOf(settings)
   if (providerOf(producingRun) !== currentProvider || resolveProfileReviewModel(producingRun.model) !== defaultModel) return true
-  const output = store.outputs.find((candidate) => candidate.versions.some((version) => version.id === versionId))
+  const output = board.outputs.find((candidate) => candidate.versions.some((version) => version.id === versionId))
   const version = output?.versions.find((candidate) => candidate.id === versionId)
   const recordedProviders = version
-    ? conversationProviders(store.graph().cardById(output?.resultCardId ?? ''), version.number)
+    ? conversationProviders(graph.cardById(output?.resultCardId ?? ''), version.number)
     : undefined
   const recordedParticipants = producingRun.conversation?.participants
   return recordedProviders === null
@@ -464,18 +472,25 @@ const BOARD_LEFT: ConversationOutcome = Object.freeze({
 })
 
 function whyGone(ideaId: string | null): ConversationOutcome {
-  return useGraph.getState().currentIdeaId === ideaId ? PLAN_CHANGED : BOARD_LEFT
+  if (readBoard(ideaId)) return PLAN_CHANGED
+  return useGraph.getState().ideas.some(({ id }) => id === ideaId) ? BOARD_LEFT : CANCELED
 }
 
-function groupsToCompact(conversationCardId: string, settings: BoardAiSettings): string[] {
-  return conversationGroupsToCompact({ ...useGraph.getState().snapshot(), aiSettings: settings }, conversationCardId)
+function groupsToCompact(ideaId: string | null, conversationCardId: string, settings: BoardAiSettings): string[] {
+  const read = readBoard(ideaId)
+  return read ? conversationGroupsToCompact({ ...read.board, aiSettings: settings }, conversationCardId) : []
 }
 
-function compactedGroupKeys(conversationCardId: string, settings: BoardAiSettings): ReadonlyMap<string, string> {
-  const store = useGraph.getState()
-  const board = { ...store.snapshot(), aiSettings: settings }
+function compactedGroupKeys(
+  ideaId: string | null,
+  conversationCardId: string,
+  settings: BoardAiSettings,
+): ReadonlyMap<string, string> | undefined {
+  const read = readBoard(ideaId)
+  if (!read) return undefined
+  const board = { ...read.board, aiSettings: settings }
   return new Map(conversationCompactedGroups(board, conversationCardId).flatMap((groupId) => {
-    const group = store.graph().cardById(groupId)
+    const group = read.graph.cardById(groupId)
     if (!group) return []
     const members = membersOf(board, groupId)
     const { model } = resolveCardAiSettings(group, settings)
@@ -484,10 +499,9 @@ function compactedGroupKeys(conversationCardId: string, settings: BoardAiSetting
 }
 
 function notCompacted(
-  groupId: string,
+  group: Card | undefined,
   cause: string,
   artifacts: readonly AgentRunArtifactReference[] = Object.freeze([]),
-  group = useGraph.getState().graph().cardById(groupId),
 ): ConversationOutcome {
   return {
     ok: false,
@@ -499,18 +513,21 @@ function notCompacted(
 }
 
 function isGone(conversationCardId: string, resultVersionId: string | undefined, ideaId: string | null): boolean {
-  const store = useGraph.getState()
-  const graph = store.graph()
-  return store.currentIdeaId !== ideaId
-    || !graph.cardById(conversationCardId)
+  const graph = readBoard(ideaId)?.graph
+  return !graph?.cardById(conversationCardId)
     || Boolean(resultVersionId && !graph.versionById(resultVersionId))
 }
 
-function willContinueWithOtherAi(conversationCardId: string, opts: ConversationRunOptions): boolean {
-  const store = useGraph.getState()
-  const settings = resolveCardAiSettings(undefined, store.settings)
-  const preview = resolveConversation({ ...store.snapshot(), aiSettings: settings }, conversationCardId)
-  return continuesWithOtherAi(preview, opts.continueInVersionId, settings)
+function willContinueWithOtherAi(ideaId: string | null, conversationCardId: string, opts: ConversationRunOptions): boolean {
+  const read = readBoard(ideaId)
+  if (!read) return false
+  const settings = resolveCardAiSettings(undefined, read.settings)
+  const preview = resolveConversation({ ...read.board, aiSettings: settings }, conversationCardId)
+  return continuesWithOtherAi(read, preview, opts.continueInVersionId, settings)
+}
+
+async function waitForConversationBoard(ideaId: string | null): Promise<void> {
+  if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(ideaId)
 }
 
 async function compactLinkedGroups(
@@ -523,30 +540,32 @@ async function compactLinkedGroups(
 ): Promise<ConversationOutcome | undefined> {
   const attempted = new Set<string>()
   for (;;) {
-    const liveSettings = useGraph.getState().settings
-    const settings = admittedSettings ?? liveSettings
-    const waiting = groupsToCompact(conversationCardId, settings)
+    await waitForConversationBoard(ideaId)
+    if (signal.aborted) return CANCELED
+    const read = readBoard(ideaId)
+    if (!read) return whyGone(ideaId)
+    const settings = admittedSettings ?? read.settings
+    const waiting = groupsToCompact(ideaId, conversationCardId, settings)
     if (!waiting.length) return undefined
-    const liveKeys = compactedGroupKeys(conversationCardId, liveSettings)
-    const admittedKeys = compactedGroupKeys(conversationCardId, settings)
-    if (waiting.some((id) => liveKeys.get(id) !== admittedKeys.get(id))) return PLAN_CHANGED
+    const liveKeys = compactedGroupKeys(ideaId, conversationCardId, read.settings)
+    const admittedKeys = compactedGroupKeys(ideaId, conversationCardId, settings)
+    if (waiting.some((id) => liveKeys?.get(id) !== admittedKeys?.get(id))) return PLAN_CHANGED
     const groupId = waiting.find((id) => !attempted.has(id))
-    if (opts.admittedPlan) return notCompacted(waiting[0]!, words.groupNeedsCompacting)
-    if (!groupId) return notCompacted(waiting[0]!, words.groupChangedMeanwhile)
+    const firstWaiting = read.graph.cardById(waiting[0]!)
+    if (opts.admittedPlan) return notCompacted(firstWaiting, words.groupNeedsCompacting)
+    if (!groupId) return notCompacted(firstWaiting, words.groupChangedMeanwhile)
     attempted.add(groupId)
-    const group = useGraph.getState().graph().cardById(groupId)
-    const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal })
+    const group = read.graph.cardById(groupId)
+    const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal, ideaId })
     if (signal.aborted) return CANCELED
     const hasKnownCause = !outcome.ok && outcome.reason !== 'plan-changed' && outcome.message !== 'errGeneric'
-    const isOnOtherBoard = useGraph.getState().currentIdeaId !== ideaId
-    if (!(hasKnownCause && isOnOtherBoard) && isGone(conversationCardId, resultVersionId, ideaId)) return whyGone(ideaId)
+    const isLost = !readBoard(ideaId)
+    if (!(hasKnownCause && isLost) && isGone(conversationCardId, resultVersionId, ideaId)) return whyGone(ideaId)
     if (!outcome.ok && outcome.reason === 'no-key') {
       return { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
     }
-    if (!outcome.ok) {
-      return notCompacted(groupId, words[outcome.message as keyof typeof words] ?? words.errGeneric, undefined, group)
-    }
-    if (outcome.status === 'canceled') return notCompacted(groupId, words.groupCompactionStopped)
+    if (!outcome.ok) return notCompacted(group, words[outcome.message as keyof typeof words] ?? words.errGeneric)
+    if (outcome.status === 'canceled') return notCompacted(group, words.groupCompactionStopped)
   }
 }
 
@@ -556,10 +575,11 @@ async function runConversationBatch(
   variations: readonly ConversationVariation[],
 ): Promise<ConversationOutcome> {
   const controller = new AbortController()
-  const runKey = runKeyOf(useGraph.getState().currentIdeaId, conversationCardId)
+  const { ideaId = useGraph.getState().currentIdeaId } = opts
+  const runKey = runKeyOf(ideaId, conversationCardId)
   activeRuns.add(runKey, controller)
   try {
-    return await runAdmittedConversation(conversationCardId, opts, variations, controller.signal)
+    return await runAdmittedConversation(conversationCardId, ideaId, opts, variations, controller.signal)
   } finally {
     activeRuns.remove(runKey, controller)
   }
@@ -567,19 +587,19 @@ async function runConversationBatch(
 
 async function runAdmittedConversation(
   conversationCardId: string,
+  ideaId: string | null,
   opts: ConversationRunOptions,
   variations: readonly ConversationVariation[],
   signal: AbortSignal,
 ): Promise<ConversationOutcome> {
-  const ideaId = useGraph.getState().currentIdeaId
-  let admission = await admitConversationBatch(conversationCardId, opts, variations.length)
+  let admission = await admitConversationBatch(conversationCardId, opts, variations.length, ideaId)
   if (signal.aborted) return CANCELED
   if (!admission.admitted) return admission.outcome
-  if (groupsToCompact(conversationCardId, admission.settings).length && !willContinueWithOtherAi(conversationCardId, opts)) {
+  if (groupsToCompact(ideaId, conversationCardId, admission.settings).length && !willContinueWithOtherAi(ideaId, conversationCardId, opts)) {
     await admission.executionBatch.finish()
     const stopped = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, opts.continueInVersionId)
     if (stopped) return stopped
-    admission = await admitConversationBatch(conversationCardId, opts, variations.length)
+    admission = await admitConversationBatch(conversationCardId, opts, variations.length, ideaId)
     if (signal.aborted) return CANCELED
     if (!admission.admitted) return admission.outcome
   }
@@ -602,14 +622,15 @@ async function runAdmittedConversation(
       }
       if (isGone(conversationCardId, resultVersionId, ideaId)) return afterEarlierVersions(whyGone(ideaId))
       if (index) {
-        if (plannedReplies(conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
+        const { board } = readBoard(ideaId)!
+        if (plannedReplies(board, conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
         const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, resultVersionId, admission.settings)
         if (stoppedVariation) return afterEarlierVersions(stoppedVariation)
-        if (isGone(conversationCardId, resultVersionId, ideaId)) return afterEarlierVersions(whyGone(ideaId))
       }
       try {
         last = await runConversationVariation(
           conversationCardId,
+          ideaId,
           { ...opts, ...variation, rounds: admission.rounds },
           {
             executionBatch: admission.executionBatch,
@@ -637,6 +658,7 @@ async function runAdmittedConversation(
 
 async function runConversationVariation(
   conversationCardId: string,
+  ideaId: string | null,
   opts: ConversationRunOptions,
   batch: Readonly<{
     executionBatch: AiExecutionBatch
@@ -645,9 +667,9 @@ async function runConversationVariation(
     resultVersionId: string | undefined
   }>,
 ): Promise<ConversationOutcome> {
-  const store = useGraph.getState()
-  const startedOn = store.currentIdeaId
-  const board = { ...store.snapshot(), aiSettings: batch.settings }
+  const startedOn = readBoard(ideaId)
+  if (!startedOn) return whyGone(ideaId)
+  const board = { ...startedOn.board, aiSettings: batch.settings }
   if (opts.admittedPlan && !sameConversationPlan(
     opts.admittedPlan,
     planConversationRun(board, conversationCardId),
@@ -693,7 +715,7 @@ async function runConversationVariation(
   const defaultModel = resolveProfileReviewModel(batch.settings.model)
   const currentProvider = providerOf(batch.settings)
   const isContinue = !!opts.continueInVersionId
-  if (continuesWithOtherAi(preview, opts.continueInVersionId, batch.settings)) {
+  if (continuesWithOtherAi(startedOn, preview, opts.continueInVersionId, batch.settings)) {
     await batch.executionBatch.release('failed')
     return {
       ok: false,
@@ -710,19 +732,56 @@ async function runConversationVariation(
   )
 
   const controller = new AbortController()
-  const runKey = runKeyOf(startedOn, conversationCardId)
+  const runKey = runKeyOf(ideaId, conversationCardId)
   let stopWatching = () => {}
   activeRuns.add(runKey, controller)
   try {
+  const boardNow = () => {
+    const read = readBoard(ideaId)
+    if (!read) throw new ConversationGone()
+    return { ...read.board, aiSettings: batch.settings }
+  }
+  const resolveNow = (summaries: Map<string, string>) => resolveConversation(
+    boardNow(), conversationCardId, { mode: compactionMode, summaries, budgetTokensForModel },
+  )
+  const requireSameCards = () => {
+    controller.signal.throwIfAborted()
+    if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) throw new ConversationPlanChanged()
+    if (isGone(conversationCardId, batch.resultVersionId, ideaId)) throw new ConversationGone()
+    const [changedGroup] = groupsToCompact(ideaId, conversationCardId, batch.settings)
+    if (changedGroup) throw new LinkedGroupChanged(changedGroup)
+  }
+  const wordsNow = () => JSON.stringify([
+    resolveNow(new Map()), planConversationRun(boardNow(), conversationCardId),
+  ])
+  const requireSameWords = (wordsSent: string) => {
+    requireSameCards()
+    const settings = resolveCardAiSettings(undefined, readBoard(ideaId)!.settings)
+    if (wordsNow() !== wordsSent || continuesWithOtherAi(readBoard(ideaId)!, preview, opts.continueInVersionId, settings)) {
+      throw new ConversationPlanChanged(editedCard(board, boardNow(), board.cards.map(({ id }) => id)))
+    }
+  }
+  const stoppedBeforeStart = async (error: unknown): Promise<ConversationOutcome> => {
+    const cancelled = controller.signal.aborted
+    await executionBatch.release(cancelled ? 'cancelled' : 'failed')
+    activeRuns.remove(runKey, controller)
+    if (cancelled) return CANCELED
+    if (error instanceof ConversationGone || !readBoard(ideaId)) return whyGone(ideaId)
+    if (error instanceof ConversationPlanChanged) {
+      return { ...PLAN_CHANGED, ...(error.changedCard ? { changedCard: cardLabel(error.changedCard) } : {}) }
+    }
+    if (error instanceof ConversationNotSaved) {
+      return { ok: false, reason: 'not-saved', message: 'conversationNotSaved', artifacts: Object.freeze([]) }
+    }
+    return error instanceof LinkedGroupChanged
+      ? notCompacted(readBoard(ideaId)?.graph.cardById(error.groupId), words.groupChangedMeanwhile)
+      : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }
+  }
   let resolved: ResolvedConversation
   try {
     resolved = await compileUnderBudget(
       (summaries) => {
-        const pass = resolveConversation(
-          { ...useGraph.getState().snapshot(), aiSettings: batch.settings },
-          conversationCardId,
-          { mode: compactionMode, summaries, budgetTokensForModel },
-        )
+        const pass = resolveNow(summaries)
         const compactionInputs: Record<string, string> = {}
         for (const participant of pass.participants) {
           Object.assign(compactionInputs, participant.privateContext.compactionInputs ?? {})
@@ -733,36 +792,23 @@ async function runConversationVariation(
         stream: compactionStream,
         signal: controller.signal,
         settings: batch.settings,
-        shouldContinue: () => !isGone(conversationCardId, batch.resultVersionId, startedOn),
+        shouldContinue: () => !isGone(conversationCardId, batch.resultVersionId, ideaId),
+        ideaId,
       },
     ).catch((error: unknown) => {
       if (!(error instanceof ContextChangedMeanwhile)) throw error
-      const [groupId] = groupsToCompact(conversationCardId, batch.settings)
-      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(editedCard(board, useGraph.getState().snapshot(), error.cardIds))
+      const [groupId] = groupsToCompact(ideaId, conversationCardId, batch.settings)
+      throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(editedCard(board, boardNow(), error.cardIds))
     })
     controller.signal.throwIfAborted()
-    if (!isProfileMutationAdmitted()) {
-      await useGraph.getState().waitForConversationBoard(startedOn)
-      throw new ConversationPlanChanged()
+    if (isProfileMutationAdmitted()) requireSameCards()
+    else {
+      const wordsSent = wordsNow()
+      await waitForConversationBoard(ideaId)
+      requireSameWords(wordsSent)
     }
-    if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
-      throw new ConversationPlanChanged()
-    }
-    if (isGone(conversationCardId, batch.resultVersionId, startedOn)) throw new ConversationGone()
-    const [changedGroup] = groupsToCompact(conversationCardId, batch.settings)
-    if (changedGroup) throw new LinkedGroupChanged(changedGroup)
   } catch (error) {
-    const cancelled = controller.signal.aborted
-    await executionBatch.release(cancelled ? 'cancelled' : 'failed')
-    activeRuns.remove(runKey, controller)
-    if (cancelled) return CANCELED
-    if (error instanceof ConversationGone || useGraph.getState().currentIdeaId !== startedOn) return whyGone(startedOn)
-    if (error instanceof ConversationPlanChanged) {
-      return { ...PLAN_CHANGED, ...(error.changedCard ? { changedCard: cardLabel(error.changedCard) } : {}) }
-    }
-    return error instanceof LinkedGroupChanged
-      ? notCompacted(error.groupId, words.groupChangedMeanwhile)
-      : { ok: false, reason: 'failed', message: plainError(error), artifacts: Object.freeze([]) }
+    return stoppedBeforeStart(error)
   }
   if (resolved.participants.length === 0) {
     await executionBatch.release('failed')
@@ -791,7 +837,7 @@ async function runConversationVariation(
   )
   if (opts.admittedPlan && !sameConversationPlan(
     opts.admittedPlan,
-    planConversationRun(useGraph.getState().snapshot(), conversationCardId),
+    planConversationRun(boardNow(), conversationCardId),
   )) {
     await executionBatch.release('failed')
     activeRuns.remove(runKey, controller)
@@ -835,73 +881,101 @@ async function runConversationVariation(
     turns: [],
   })
 
-  let runId: string
-  let versionId: string
-  let outputId: string | undefined
-  let resultCardId: string | undefined
-  if (isContinue) {
-    const cont = useGraph
-      .getState()
-      .continueConversationRun(
-        conversationCardId,
-        opts.continueInVersionId!,
-        buildProvenance(),
-        sourceContext,
-        canonicalMods,
-        executionBatch.grant,
-      )
-    runId = cont.runId
-    versionId = cont.versionId
-    const located = useGraph.getState().outputs.find((output) => (
-      output.versions.some((version) => version.id === versionId)
-    ))
-    outputId = located?.id
-    resultCardId = located?.resultCardId
-  } else {
-    const usedCardIds = new Set<string>()
-    for (const p of resolved.participants) {
-      usedCardIds.add(p.cardId)
-      for (const id of p.privateContext.usedCardIds) usedCardIds.add(id)
-    }
-    for (const c of resolved.sharedContext) usedCardIds.add(c.cardId)
-    for (const c of resolved.alreadyExplored) usedCardIds.add(c.cardId)
-    for (const m of resolved.topLevelMods) usedCardIds.add(m.cardId)
-    const usedConnectionIds = new Set(
-      incomingConnections(board, conversationCardId).map((c) => c.id),
-    )
-    for (const p of resolved.participants) {
-      for (const id of p.privateContext.usedConnectionIds) usedConnectionIds.add(id)
-    }
-    const begun = useGraph.getState().beginConversationRun(conversationCardId, {
-      model: defaultModel,
-      provider: currentProvider,
-      ...(resolved.participants.some((p) => p.provider !== currentProvider)
-        ? { participantProviders: Object.fromEntries(resolved.participants.map((p) => (
-            [p.cardId, p.provider ?? currentProvider]
-          ))) }
-        : {}),
-      usedCardIds: [...usedCardIds],
-      usedConnectionIds: [...usedConnectionIds],
-      ...canonicalMods,
-      conversation: buildProvenance(),
-      seedTranscript: [],
-      sourceContext,
-      contextBudget: resolved.contextBudget,
-      triggeredBy: opts.triggeredBy,
-      aiAccessPhases: [executionBatch.grant],
-    })
-    runId = begun.runId
-    versionId = begun.versionId
-    outputId = begun.outputId
-    resultCardId = begun.resultCardId
+  const usedCardIds = new Set<string>()
+  for (const p of resolved.participants) {
+    usedCardIds.add(p.cardId)
+    for (const id of p.privateContext.usedCardIds) usedCardIds.add(id)
   }
+  for (const c of resolved.sharedContext) usedCardIds.add(c.cardId)
+  for (const c of resolved.alreadyExplored) usedCardIds.add(c.cardId)
+  for (const m of resolved.topLevelMods) usedCardIds.add(m.cardId)
+  const usedConnectionIds = new Set(
+    incomingConnections(board, conversationCardId).map((c) => c.id),
+  )
+  for (const p of resolved.participants) {
+    for (const id of p.privateContext.usedConnectionIds) usedConnectionIds.add(id)
+  }
+  const continuation = isContinue ? {
+    conversationCardId,
+    versionId: opts.continueInVersionId!,
+    provenance: buildProvenance(),
+    sourceContext,
+    mods: canonicalMods,
+    aiAccessPhase: executionBatch.grant,
+  } : undefined
+  const init = {
+    model: defaultModel,
+    provider: currentProvider,
+    ...(resolved.participants.some((p) => p.provider !== currentProvider)
+      ? { participantProviders: Object.fromEntries(resolved.participants.map((p) => (
+          [p.cardId, p.provider ?? currentProvider]
+        ))) }
+      : {}),
+    usedCardIds: [...usedCardIds],
+    usedConnectionIds: [...usedConnectionIds],
+    ...canonicalMods,
+    conversation: buildProvenance(),
+    seedTranscript: [],
+    sourceContext,
+    contextBudget: resolved.contextBudget,
+    triggeredBy: opts.triggeredBy,
+    aiAccessPhases: [executionBatch.grant],
+  }
+  const startOnOpenBoard = () => {
+    const store = useGraph.getState()
+    return continuation
+      ? store.continueConversationRun(
+          conversationCardId, continuation.versionId, continuation.provenance, sourceContext, canonicalMods, executionBatch.grant,
+        )
+      : store.beginConversationRun(conversationCardId, init)
+  }
+  const startWhenPossible = async (onBoard: string) => {
+    const wordsSent = wordsNow()
+    const mayStart = () => {
+      try {
+        requireSameWords(wordsSent)
+        return true
+      } catch {
+        return false
+      }
+    }
+    for (let failures = 0; ;) {
+      await waitForConversationBoard(ideaId)
+      requireSameWords(wordsSent)
+      const store = useGraph.getState()
+      try {
+        const started = continuation
+          ? await store.continueConversationRunOnBoard(onBoard, continuation, mayStart)
+          : await store.beginConversationRunOnBoard(onBoard, conversationCardId, init, mayStart)
+        if (!started) continue
+        return started
+      } catch {
+        failures += 1
+        if (failures === CLOSED_BOARD_SAVE_ATTEMPTS) throw new ConversationNotSaved()
+      }
+    }
+  }
+  let begun: Readonly<{ runId: string; versionId: string }>
+  if (ideaId === null || (useGraph.getState().currentIdeaId === ideaId && isProfileMutationAdmitted())) {
+    begun = startOnOpenBoard()
+  } else {
+    const starting = startWhenPossible(ideaId)
+    const ended = starting.then(() => {}, () => {}).finally(() => { endingRuns.delete(ended) })
+    endingRuns.add(ended)
+    try {
+      begun = await starting
+    } catch (error) {
+      return stoppedBeforeStart(error)
+    }
+  }
+  const { runId, versionId } = begun
+  const { outputId, resultCardId } = placeOfVersion(ideaId, versionId)
 
-  const ideaId = startedOn
   const round: TranscriptMessage[] = []
   const turns: ConversationTurnRecord[] = []
-  const turnsBefore = useGraph.getState().graph().runById(runId)?.conversation?.turns.length ?? 0
+  const turnsBefore = readBoard(ideaId)?.graph.runById(runId)?.conversation?.turns.length ?? 0
   const unsavedTitles = new Map<string, string>()
-  let seenTranscript: readonly TranscriptMessage[] = currentTranscript(versionId)
+  let seenTranscript: readonly TranscriptMessage[] = currentTranscript(ideaId, versionId)
   let isBehind = false
   let isSavedOnClosedBoard = false
   let closedBoardSaves = 0
@@ -916,7 +990,7 @@ async function runConversationVariation(
     ...(unsavedTitles.size ? { participants: buildProvenance().participants } : {}),
   })
   const isOpen = () => useGraph.getState().currentIdeaId === ideaId && isProfileMutationAdmitted()
-  const transcriptNow = () => withRoundMessages(isOpen() ? currentTranscript(versionId) : seenTranscript, round)
+  const transcriptNow = () => withRoundMessages(isOpen() ? currentTranscript(ideaId, versionId) : seenTranscript, round)
   const mayWrite = () => writingRuns.has(controller)
   const showAll = () => {
     if (!isBehind || !isOpen()) return
@@ -969,9 +1043,7 @@ async function runConversationVariation(
     stopWatching()
     if (mayWrite()) await settle('failed', message).catch(() => {})
   }
-  const waitForBoard = async () => {
-    if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(ideaId)
-  }
+  const waitForBoard = () => waitForConversationBoard(ideaId)
   stopWatching = watchBoard(controller, {
     runId,
     versionId,
@@ -980,7 +1052,6 @@ async function runConversationVariation(
     isSavedOnClosedBoard: () => isSavedOnClosedBoard,
     onSeen: (transcript) => { seenTranscript = transcript },
     onClosed: () => {
-      isSavedOnClosedBoard = false
       if (mayWrite()) void saveOnClosedBoard()
     },
     onOpened: () => void waitForBoard().then(() => { if (mayWrite()) showAll() }),
@@ -1008,6 +1079,12 @@ async function runConversationVariation(
     return { ok: true, versionId, status: 'canceled', artifacts }
   }
 
+  if (controller.signal.aborted || !readBoard(ideaId)?.graph.runById(runId)) {
+    const outcome = await endStopped()
+    await executionBatch.release('cancelled')
+    return outcome
+  }
+
   if (opts.leadingUserMessage?.trim()) {
     const message = userMessage(opts.leadingUserMessage)
     round.push(message)
@@ -1016,7 +1093,7 @@ async function runConversationVariation(
   }
 
   const generatedNames = new Map<string, string>()
-  const groupKeys = opts.triggeredBy ? new Map<string, string>() : compactedGroupKeys(conversationCardId, batch.settings)
+  const groupKeys = opts.triggeredBy ? undefined : compactedGroupKeys(ideaId, conversationCardId, batch.settings)
   const generateName = opts.generateSpeakerName
     ?? ((participant: ResolvedParticipant) => defaultGenerateSpeakerName(
       participant,
@@ -1048,16 +1125,16 @@ async function runConversationVariation(
         await executionBatch.release('cancelled')
         return outcome
       }
-      const keysNow = compactedGroupKeys(conversationCardId, batch.settings)
-      const changedGroup = isOpen()
-        ? [...groupKeys].find(([groupId, key]) => key && key !== keysNow.get(groupId))?.[0]
+      const keysNow = compactedGroupKeys(ideaId, conversationCardId, batch.settings)
+      const changedGroup = keysNow
+        ? [...groupKeys ?? []].find(([groupId, key]) => key && key !== keysNow.get(groupId))?.[0]
         : undefined
       if (changedGroup) {
-        const stillLinked = keysNow.has(changedGroup)
+        const stillLinked = keysNow!.has(changedGroup)
         await failRun(stillLinked ? 'errGroupNotCompacted' : 'chainPlanChanged')
         await executionBatch.release('failed')
         return stillLinked
-          ? notCompacted(changedGroup, words.groupChangedMeanwhile, artifacts)
+          ? notCompacted(readBoard(ideaId)?.graph.cardById(changedGroup), words.groupChangedMeanwhile, artifacts)
           : { ...PLAN_CHANGED, artifacts }
       }
       nameByCard.set(participant.cardId, name)
@@ -1156,7 +1233,7 @@ async function runConversationVariation(
       }
 
       const endMessage = () => {
-        const unfinished = isOpen() && currentTranscript(versionId).some(({ id, streaming }) => id === message.id && streaming)
+        const unfinished = isOpen() && currentTranscript(ideaId, versionId).some(({ id, streaming }) => id === message.id && streaming)
         if (unfinished && mayWrite()) useGraph.getState().finishTranscriptMessage(versionId, message.id)
       }
 
@@ -1294,6 +1371,7 @@ export async function runAgentConversation(
   }
   const ordinal = options.variationIndex - 1
   return runConversation(conversationCardId, {
+    ideaId: options.ideaId,
     admittedPlan: options.admittedPlan,
     admissionGuard: options.admissionGuard ?? (() => true),
     triggeredBy: options.triggeredBy,
@@ -1322,8 +1400,13 @@ export async function makeConversationVariations(
   return runConversationBatch(conversationCardId, opts, variations)
 }
 
-function currentTranscript(versionId: string) {
-  return useGraph.getState().graph().versionById(versionId)?.version.transcript ?? []
+function currentTranscript(ideaId: string | null, versionId: string) {
+  return readBoard(ideaId)?.graph.versionById(versionId)?.version.transcript ?? []
+}
+
+function placeOfVersion(ideaId: string | null, versionId: string) {
+  const output = readBoard(ideaId)?.board.outputs.find(({ versions }) => versions.some(({ id }) => id === versionId))
+  return { outputId: output?.id, resultCardId: output?.resultCardId }
 }
 
 function sameConversationPlan(

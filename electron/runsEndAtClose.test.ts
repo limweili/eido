@@ -8,8 +8,9 @@ import { InterruptedAnswerError } from '../src/brain/openRouter'
 import { runCard } from '../src/brain/runEngine'
 import {
   AGENT_RUN_BOARD_DELETED_MESSAGE,
-  AGENT_RUN_BOARD_LEFT_MESSAGE,
   AGENT_RUN_NOT_SAVED_MESSAGE,
+  AGENT_RUN_PLAN_CHANGED_MESSAGE,
+  AGENT_RUN_REMOVED_MESSAGE,
   createAgentRunExecutionAdapter,
 } from '../src/desktop/agentRunExecutionAdapter'
 import { useGraph } from '../src/graph/store'
@@ -173,7 +174,7 @@ it.each(['first', 'last'])('goes on with the Conversation of an agent when the p
   expect(store().outputs[0]!.versions[0]!.transcript).toHaveLength(planned)
 })
 
-it('tells an agent which variation is done when the person leaves during the first of three', async () => {
+it('makes all three variations of an agent when the person leaves during the first one', async () => {
   const target = addCards('askAi', 'conversation').at(-1)!
   const planned = resolveConversation(store().snapshot(), target).settings.turnsPerParticipant
   let requests = 0
@@ -185,18 +186,20 @@ it('tells an agent which variation is done when the person leaves during the fir
   }, 3)
 
   const outcome = await ended
-  expect(outcome).toMatchObject({ status: 'failed', error: AGENT_RUN_BOARD_LEFT_MESSAGE })
-  expect(outcome.executedStepIds).toHaveLength(1)
-  expect(outcome.artifacts.map(({ kind }) => kind)).toEqual(['run-record', 'output-version'])
-  expect(requests).toBe(planned)
+  expect(outcome).toMatchObject({ status: 'done' })
+  expect(outcome.executedStepIds).toHaveLength(3)
+  expect(outcome.artifacts.filter(({ kind }) => kind === 'output-version')).toHaveLength(3)
+  expect(requests).toBe(planned * 3)
   expect(store()).toMatchObject({ currentIdeaId: 'second', runs: [], outputs: [] })
   await save()
   await restart()
   await store().loadIdea('first')
-  expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
+  expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual(
+    outcome.artifacts.filter(({ kind }) => kind === 'run-record').map(({ recordId }) => ({ id: recordId, status: 'done' })),
+  )
 })
 
-it('tells an agent that nothing is done when the person leaves before the first answer', async () => {
+it('runs all variations of an agent when the person leaves before the first answer', async () => {
   const target = addCards('askAi', 'conversation').at(-1)!
   const { resolveEngineAiAccess } = aiAccess
   const access = vi.spyOn(aiAccess, 'resolveEngineAiAccess').mockImplementationOnce(async (...asked) => {
@@ -205,12 +208,74 @@ it('tells an agent that nothing is done when the person leaves before the first 
   })
   onTestFinished(() => access.mockRestore())
   let requests = 0
-  const { ended } = agentRuns(target, async () => { requests += 1; return '' }, 3)
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    requests += 1
+    onChunk(`Answer ${requests}`)
+    return ''
+  }, 3)
 
-  expect(await ended).toMatchObject({
-    status: 'failed', executedStepIds: [], artifacts: [], error: AGENT_RUN_BOARD_LEFT_MESSAGE,
-  })
+  const outcome = await ended
+  expect(outcome).toMatchObject({ status: 'done' })
+  expect(outcome.executedStepIds).toHaveLength(3)
+  expect(requests).toBeGreaterThanOrEqual(3)
+  expect(store()).toMatchObject({ currentIdeaId: 'second', runs: [], outputs: [] })
+})
+
+it.each([
+  ['conversation', 'Card'], ['conversation', 'Result'], ['askAi', 'Card'], ['askAi', 'Result'],
+] as const)('tells an agent that the user removed the %s %s, not to submit it again', async (kind, removed) => {
+  const target = kind === 'askAi' ? addCards('askAi').at(-1)! : addCards('askAi', 'conversation').at(-1)!
+  let requests = 0
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    requests += 1
+    onChunk('Answer')
+    store().deleteCard(removed === 'Card' ? target : store().cards.find((card) => card.kind === 'result')!.id)
+    return ''
+  }, 3)
+
+  expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_REMOVED_MESSAGE })
+  expect(requests).toBe(1)
+})
+
+it('tells an agent that the Card was removed before its run began', async () => {
+  const target = addCards('askAi').at(-1)!
+  let requests = 0
+  const { execute, ended } = agentRuns(target, async () => { requests += 1; return '' })
+  store().deleteCard(target)
+  expect(execute).toBeTypeOf('function')
+  expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_REMOVED_MESSAGE })
   expect(requests).toBe(0)
+})
+
+it('tells an agent to submit it again when the user changed a Card', async () => {
+  const [speaker, target] = addCards('askAi', 'conversation')
+  const { ended } = agentRuns(target!, async (_instruction, { onChunk }) => {
+    onChunk('Answer')
+    store().setCardText(speaker!, 'A changed synthetic question')
+    return ''
+  })
+  expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_PLAN_CHANGED_MESSAGE })
+})
+
+it.each(['an answer', 'a Conversation', 'a Group summary'])('does not say that the user removed the Result when %s failed without text', async (what) => {
+  const target = what === 'a Conversation' ? addCards('askAi', 'conversation').at(-1)! : addCards('askAi').at(-1)!
+  if (what === 'a Group summary') {
+    const group = store().addCard('group', { x: 900, y: 500 })
+    store().setCardTitle(group, 'Facts')
+    const fact = store().addCard('note', { x: 900, y: 520 })
+    store().setCardText(fact, 'SYNTHETIC-FACT')
+    useGraph.setState(({ cards, connections }) => ({
+      cards: cards.map((card) => card.id === fact ? { ...card, groupId: group } : card),
+      connections: [...connections, {
+        id: 'facts', from: { cardId: group }, to: { cardId: target }, strength: 'strong', polarity: 'helps', role: 'feeds',
+        meta: { groupMode: 'compress' },
+      } satisfies Connection],
+    }))
+  }
+  const { ended } = agentRuns(target, async () => { throw new Error('Synthetic failure') })
+  const { status, error } = await ended
+  expect(status).toBe('failed')
+  expect(error).not.toBe(AGENT_RUN_REMOVED_MESSAGE)
 })
 
 it('tells an agent that the Board of its Conversation was deleted', async () => {
