@@ -5,12 +5,14 @@ import {
   activeProfileTransitions,
   liveTextFlushers,
   packagedDeletingIds,
+  waitingTexts,
   shared,
 } from './sharedState'
 import { packagedProfilePersistence } from './profileSession'
 
 export function releaseTransferFreezeToken(token: symbol): void {
   packagedTransferFreezeTokens.delete(token)
+  shared.saveWaitingText()
   if (packagedTransferFreezeTokens.size === 0 && transferFreezeWaiters.size > 0) {
     const waiters = [...transferFreezeWaiters]
     transferFreezeWaiters.clear()
@@ -112,9 +114,12 @@ export async function waitForActiveProfileTransitionsOnly(): Promise<void> {
   }
 }
 
+const textWaitsForTransfer = () => waitingTexts.size > 0 && packagedTransferFreezeTokens.size > 0
+
 export async function waitForActiveProfileTransition(): Promise<void> {
   while (
     activeProfileTransitions.size > 0
+    || textWaitsForTransfer()
     || shared.queuedCandidateCommitCount > 0
     || shared.activeCandidateCommitCount > 0
   ) {
@@ -123,6 +128,9 @@ export async function waitForActiveProfileTransition(): Promise<void> {
     }
     if (shared.queuedCandidateCommitCount > 0 || shared.activeCandidateCommitCount > 0) {
       await shared.candidateCommitQueue
+    }
+    if (textWaitsForTransfer()) {
+      await new Promise<void>((resolve) => { transferFreezeWaiters.add(resolve) })
     }
   }
 }

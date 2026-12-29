@@ -93,6 +93,7 @@ import { createBoardTransferActions, type BoardTransferActions } from './store/b
 import { createCardAiActions, type CardAiActions } from './store/cardAi'
 import { cloneForLog } from './store/cardHelpers'
 import { createCardLayoutActions, type CardLayoutActions } from './store/cardLayout'
+import { createWaitingText, type ShownWaitingText } from './store/waitingText'
 import { createCardActions, type CardActions } from './store/cards'
 import { unmarkPackagedBoardDeleting } from './store/catalogQueue'
 import { createConnectionChanges } from './store/connectionChanges'
@@ -221,6 +222,7 @@ export type GraphState = {
   profileRoomNotice: ProfileRoomNotice | null
   undoNoticeId: string | null
   undoNoticeWords: 'undoKeptLaterEdit' | SendNotice
+  waitingText: ShownWaitingText
   nativeTransferError: 'import' | 'restore' | null
   filesMissingFromExport: number
   recoveryCandidates: readonly ProfileRecoveryPointSummary[]
@@ -648,8 +650,11 @@ export const useGraph = create<GraphState>((set, get) => {
 
   const room = createProfileRoom(set, get)
 
+  const waitingTexts = createWaitingText(set, get, { ...saving, ...commits, ...background })
+
   const core = {
     ...saving,
+    ...waitingTexts,
     ...room,
     ...followUpDestinations,
     ...authority,
@@ -704,6 +709,7 @@ export const useGraph = create<GraphState>((set, get) => {
     profileRoomNotice: null,
     undoNoticeId: null,
     undoNoticeWords: 'undoKeptLaterEdit',
+    waitingText: {},
     admitNewContent: room.admitNewContent,
     warnWhenNearlyFull: room.warnWhenNearlyFull,
     nativeTransferError: null,

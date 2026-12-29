@@ -15,7 +15,7 @@ export function TitleCard({ id, selected }: NodeProps) {
     const found = s.graph().cardById(id)
     return {
       exists: Boolean(found),
-      blocks: found?.blocks,
+      blocks: s.waitingText[id]?.blocks ?? found?.blocks,
       fixedHeight: Boolean(found?.size?.height),
       createdBy: found?.createdBy,
       lastModifiedBy: found?.lastModifiedBy,

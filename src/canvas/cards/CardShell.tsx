@@ -143,7 +143,7 @@ export function CardShell({
   const card = useGraph(useShallow((s) => {
     const found = s.graph().cardById(id)
     return {
-      title: found?.title,
+      title: s.waitingText[id]?.title ?? found?.title,
       headerColor: found?.headerColor,
       headerFill: found?.headerFill,
       createdBy: found?.createdBy,

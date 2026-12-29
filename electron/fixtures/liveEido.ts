@@ -208,7 +208,7 @@ async function startEido() {
     captureCurrentProfileRendererCommitState,
     { waitForRendererTransition: waitForActiveProfileTransition },
   )
-  useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
+  useGraph.setState({ hydrated: false, profileStartupState: 'idle', waitingText: {} })
   await store().hydrate()
   expect(store().profileStartupState).toBe('ready')
 }
