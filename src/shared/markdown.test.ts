@@ -161,6 +161,25 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown('\\ordinary text')).toBe('<p>\\ordinary text</p>')
   })
 
+  it.each([
+    '2 * 3 * 4 = 24',
+    '3 *4 * 5',
+    '3 * 4* 5',
+    'a _ b _ c',
+    'a _b _ c',
+    'a _ b_ c',
+    '2 ** 3 ** 4',
+    'a __ b __ c',
+  ])('shows signs with a space beside them as they are: %s', (text) => {
+    expect(renderMarkdown(text)).toBe(`<p>${text}</p>`)
+  })
+
+  it('formats words behind a loose sign and keeps bold that ends in a space', () => {
+    expect(renderMarkdown('2 * 3 *four* and __five__ and **Note: **six')).toBe(
+      '<p>2 * 3 <em>four</em> and <strong>five</strong> and <strong>Note: </strong>six</p>',
+    )
+  })
+
   it('renders rich block forms as one byte-stable document', () => {
     const markdown = [
       '# Heading',
@@ -229,6 +248,12 @@ describe('renderMarkdown', () => {
         '</table>',
       ].join('\n'),
     )
+  })
+
+  it('renders a table whose separator has one dash for each column', () => {
+    const table = renderMarkdown('| A | B |\n| - | :-: |\n| 1 | 2 |')
+    expect(table).toContain('<td>1</td><td data-align="center">2</td>')
+    expect(renderMarkdown('A | B\n- | -')).not.toContain('<table>')
   })
 
   it('keeps table cell markdown escaped and formatted', () => {

@@ -38,10 +38,10 @@ function formats(s: string): string {
   return s
     .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
+    .replace(/\*\*(?!\s)([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__(?!\s)([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*(?!\s)([^*\n]+)(?<!\s)\*/g, '$1<em>$2</em>')
+    .replace(/(^|[^_])_(?!\s)([^_\n]+)(?<!\s)_/g, '$1<em>$2</em>')
 }
 
 const escapableMarkdownPunctuation = new Set(`!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~`)
@@ -305,7 +305,13 @@ function parseTableRow(line: string): string[] | null {
 function parseTableSeparator(line: string): string[] | null {
   const cells = parseTableRow(line)
   if (!cells) return null
-  return cells.every((cell) => /^:?-{3,}:?$/.test(cell)) ? cells : null
+  const columnRule = line.trimStart().startsWith('|') ? /^:?-+:?$/ : /^:?-{3,}:?$/
+  return cells.every((cell) => columnRule.test(cell)) ? cells : null
+}
+
+export function startsMarkdownTable(line: string, next = ''): boolean {
+  const separator = parseTableSeparator(next.trimEnd())
+  return separator !== null && parseTableRow(line)?.length === separator.length
 }
 
 const MAX_FILLED_CELLS = 20_000

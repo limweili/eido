@@ -26,7 +26,8 @@ import {
   type ElementNode,
   type LexicalNode,
 } from 'lexical'
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { NoteFontSize } from '../../graph/noteFontSize'
 import { markdownTextFromClipboard } from '../../shared/clipboardText'
 import {
@@ -36,14 +37,18 @@ import {
   neutralizeMarkdownAngles,
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
+  renderMarkdown,
   restoreMarkdownAngles,
+  startsMarkdownTable,
 } from '../../shared/markdown'
 import {
   createBoundedEditorReadinessCoordinator,
   findMarkdownEditor,
   focusEditorForFirstIntent,
 } from './markdownEditorReadiness'
-import { keepCursorWhile } from './editorCursor'
+import { keepCursorWhile, markdownWithCursor, placeInNewText } from './editorCursor'
+import { MarkdownSourceEditor, type MarkdownSource } from './MarkdownSourceEditor'
+import { createMarkdownReader } from './markdownReader'
 import { markdownLinkDialogPlugin } from './MarkdownLinkDialog'
 import { proseRoleClass } from './proseRoles'
 
@@ -60,7 +65,7 @@ export type RichMarkdownEditorProps = {
   onContentReady?: () => void
 }
 
-type MountedRichMarkdownEditorProps = Omit<RichMarkdownEditorProps, 'onContentReady'> & {
+export type MountedRichMarkdownEditorProps = Omit<RichMarkdownEditorProps, 'onContentReady'> & {
   onContentReady?: (editor: HTMLElement) => void
   sourceRevision?: number
   restoreScroll?: () => void
@@ -164,8 +169,33 @@ function plugins(restoreScroll: () => void) {
   ]
 }
 
+const userActions = ['beforeinput', 'compositionstart', 'cut', 'drop', 'keydown', 'paste', 'pointerdown'] as const
+
+let markdownReader: ((markdown: string) => boolean) | undefined
+
+function editorReads(markdown: string): boolean {
+  markdownReader ??= createMarkdownReader(plugins(() => undefined))
+  return markdownReader(markdown)
+}
+
+function isRuleLine(line: string): boolean {
+  return /^(?:---|\*\*\*|___)$/.test(line.trim())
+}
+
 function isBlockLine(line: string): boolean {
-  return /^(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s?|```|\|)/.test(line.trim())
+  return isRuleLine(line) || /^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?|```|~~~|\|)/.test(line.trim())
+}
+
+function createCodeFenceReader() {
+  let openFence = ''
+  return (line: string) => {
+    const [, run = '', rest = ''] = /^(`{3,}|~{3,})(.*)$/.exec(line.trim()) ?? []
+    const isFence = openFence
+      ? run.startsWith(openFence) && rest.trim() === ''
+      : run !== ''
+    if (isFence) openFence = openFence ? '' : run
+    return { isFence, inCode: openFence !== '' }
+  }
 }
 
 type MarkdownLineEdit = {
@@ -184,12 +214,12 @@ function transformMarkdownLines(
 ): string {
   const sourceLines = markdown.split('\n')
   const lines: string[] = []
-  let inCode = false
+  const readFence = createCodeFenceReader()
 
   for (let index = 0; index < sourceLines.length; index += 1) {
     const line = sourceLines[index]
-    if (/^```/.test(line.trim())) {
-      inCode = !inCode
+    const { isFence, inCode } = readFence(line)
+    if (isFence) {
       lines.push(line)
       continue
     }
@@ -210,12 +240,11 @@ function transformMarkdownLines(
 function editorBlankParagraphs(markdown: string): string {
   const lines = markdown.split('\n')
   const out: string[] = []
-  let inCode = false
+  const readFence = createCodeFenceReader()
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
-    if (/^```/.test(line.trim())) inCode = !inCode
-    if (inCode || line.trim() !== '') {
+    if (readFence(line).inCode || line.trim() !== '') {
       out.push(line)
       continue
     }
@@ -233,8 +262,16 @@ function editorBlankParagraphs(markdown: string): string {
   return out.join('\n')
 }
 
+function withTableEdges(markdown: string): string {
+  let inTable = false
+  return transformMarkdownLines(markdown, ({ line, next, inCode }) => {
+    inTable = !inCode && (startsMarkdownTable(line, next) || (inTable && line.includes('|')))
+    return { line: inTable && !line.trimStart().startsWith('|') ? `| ${line.trimStart()}` : line }
+  })
+}
+
 function editorMarkdown(markdown: string): string {
-  return editorBlankParagraphs(transformMarkdownLines(markdown, ({ line, previous, inCode }) => {
+  return editorBlankParagraphs(transformMarkdownLines(withTableEdges(markdown), ({ line, previous, inCode }) => {
     const joinsPrevious =
       !inCode &&
       previous !== undefined &&
@@ -244,6 +281,7 @@ function editorMarkdown(markdown: string): string {
       !isBlockLine(previous) &&
       !isBlockLine(line)
 
+    if (!inCode && isRuleLine(line) && previous?.trim()) return { line: `\n${line}` }
     return joinsPrevious
       ? { line: `${previous} ${line.trimStart()}`, replacePrevious: true }
       : { line }
@@ -267,6 +305,40 @@ function persistedEditorMarkdown(markdown: string): string {
     return { line: needsHardBreak ? `${line}  ` : line }
   })
   return restoreMarkdownAngles(withHardBreaks)
+}
+
+const withLineFeeds = (text: string) => text.replace(/\r\n?/g, '\n')
+
+const formatTags = new Set(['del', 'em', 'strong'])
+
+function shownLetters(markdown: string): string {
+  const page = renderMarkdown(
+    markdown
+      .replace(/^([ \t>*+-]*)\d+[.)](?=\s)/gm, '$1')
+      .replace(/^([ \t>]*)~{3,}/gm, '$1```'),
+  ).replace(/<a [^>]*>https?:.*?<\/a>/g, (link) => link.replace(/<[^>]+>/g, ''))
+  const formats = new Set<string>()
+  let shown = ''
+  let lastFormat = ''
+  for (const [text, isEnd, tag] of page.matchAll(/<(\/?)(\w+)[^>]*>|[^<]+/g)) {
+    if (tag === 'hr' || tag === 'input') shown += `<${tag}>`
+    if (formatTags.has(tag)) {
+      if (isEnd) formats.delete(tag)
+      else formats.add(tag)
+    }
+    const letters = tag ? '' : text.replace(/[^\p{L}\p{N}\p{So}]/gu, '')
+    if (!letters) continue
+    const format = [...formats].sort().join()
+    shown += format === lastFormat ? letters : `<${format}>${letters}`
+    lastFormat = format
+  }
+  return shown
+}
+
+function markdownForEditor(markdown: string): string {
+  return editorMarkdown(
+    neutralizeMarkdownAngles(neutralizeUnsafeMarkdownLinks(normalizeMarkdownTransport(markdown))),
+  )
 }
 
 function caretBlock(node: Node, editor: HTMLElement): HTMLElement | null {
@@ -366,7 +438,50 @@ function CardCodeBlockEditor({ code, focusEmitter }: CodeBlockEditorProps) {
   )
 }
 
+class EditorFailureBoundary extends Component<{ onFailure: () => void; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  override componentDidCatch() {
+    this.props.onFailure()
+  }
+
+  override render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
 export function RichMarkdownEditor({
+  onSourceReady,
+  ...props
+}: MountedRichMarkdownEditorProps & { onSourceReady?: () => void }) {
+  const { markdown, onChange, sourceRevision } = props
+  const normalizedMarkdown = useMemo(() => markdownForEditor(markdown), [markdown])
+  const latestTextRef = useRef(markdown)
+  useLayoutEffect(() => { latestTextRef.current = markdown }, [markdown, sourceRevision])
+  const [source, setSource] = useState<MarkdownSource | undefined>(
+    () => (editorReads(normalizedMarkdown) ? undefined : { text: markdown }),
+  )
+  if (source) return <MarkdownSourceEditor {...props} source={source} onReady={onSourceReady} />
+  return (
+    <EditorFailureBoundary onFailure={() => setSource({ text: latestTextRef.current })}>
+      <FormattedMarkdownEditor
+        {...props}
+        normalizedMarkdown={normalizedMarkdown}
+        onChange={(nextMarkdown) => {
+          latestTextRef.current = nextMarkdown
+          onChange(nextMarkdown)
+        }}
+        onUnreadable={setSource}
+      />
+    </EditorFailureBoundary>
+  )
+}
+
+function FormattedMarkdownEditor({
   markdown,
   placeholder,
   ariaLabel,
@@ -377,14 +492,46 @@ export function RichMarkdownEditor({
   onContentReady,
   sourceRevision = 0,
   restoreScroll,
-}: MountedRichMarkdownEditorProps) {
+  normalizedMarkdown,
+  onUnreadable,
+}: MountedRichMarkdownEditorProps & {
+  normalizedMarkdown: string
+  onUnreadable: (source: MarkdownSource) => void
+}) {
   const editorRef = useRef<MDXEditorMethods>(null)
   const boundaryRef = useRef<HTMLDivElement>(null)
-  const normalizedMarkdown = useMemo(
-    () => editorMarkdown(
-      neutralizeMarkdownAngles(neutralizeUnsafeMarkdownLinks(normalizeMarkdownTransport(markdown))),
-    ),
-    [markdown],
+  const userActedRef = useRef(false)
+  useLayoutEffect(() => {
+    const boundary = boundaryRef.current!
+    const noteAction = () => { userActedRef.current = true }
+    for (const action of userActions) boundary.addEventListener(action, noteAction, { capture: true })
+    return () => {
+      for (const action of userActions) boundary.removeEventListener(action, noteAction, { capture: true })
+    }
+  }, [])
+  const leftRef = useRef(false)
+  const leave = (source: MarkdownSource) => {
+    leftRef.current = true
+    onUnreadable(source)
+  }
+  const textWithCursor = () => {
+    leftRef.current = true
+    return markdownWithCursor(
+      findMarkdownEditor(boundaryRef.current),
+      () => persistedEditorMarkdown(editorRef.current!.getMarkdown()),
+    )
+  }
+  const leaveAtCursor = () => {
+    const shown = textWithCursor()
+    const place = shown && placeInNewText(
+      `${shown.text}\n`,
+      `${withLineFeeds(markdown)}\n`,
+      { anchor: shown.cursor, focus: shown.cursor },
+    )
+    leave({ text: markdown, cursor: place?.focus ?? withLineFeeds(markdown).length })
+  }
+  const showsTheSame = (editedMarkdown: string) => (
+    shownLetters(persistedEditorMarkdown(editedMarkdown)) === shownLetters(markdown)
   )
   const importedSourceRef = useRef({
     markdown: normalizedMarkdown,
@@ -404,7 +551,12 @@ export function RichMarkdownEditor({
       markdown: normalizedMarkdown,
       revision: sourceRevision,
     }
-    keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
+    const reads = editorReads(normalizedMarkdown)
+    if (reads) keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
+    queueMicrotask(() => {
+      if (editorRef.current !== editor || (reads && showsTheSame(editor.getMarkdown()))) return
+      flushSync(leaveAtCursor)
+    })
   }, [normalizedMarkdown, sourceRevision])
 
   useLayoutEffect(() => {
@@ -470,14 +622,28 @@ export function RichMarkdownEditor({
           boundaryRef.current?.contains(selection.getRangeAt(0).commonAncestorContainer)
         const directHref = event.clipboardData.getData('text/plain').trim()
         if (selectedTextIsInsideEditor && isDirectMarkdownHref(directHref)) return
-        const pastedMarkdown = markdownTextFromClipboard(event.clipboardData)
+        const pastedMarkdown = withLineFeeds(markdownTextFromClipboard(event.clipboardData) ?? '')
         const editor = editorRef.current
         if (!pastedMarkdown || !editor) return
         event.preventDefault()
         event.stopPropagation()
-        editor.insertMarkdown(
-          editorMarkdown(neutralizeMarkdownAngles(normalizeMarkdownTransport(pastedMarkdown))),
-        )
+        const insertedMarkdown = editorMarkdown(neutralizeMarkdownAngles(normalizeMarkdownTransport(pastedMarkdown)))
+        if (editorReads(insertedMarkdown)) {
+          editor.insertMarkdown(insertedMarkdown)
+          return
+        }
+        const field = findMarkdownEditor(boundaryRef.current)
+        if (field !== document.activeElement) {
+          document.execCommand('insertText', false, pastedMarkdown)
+          return
+        }
+        const textBeforePaste = persistedEditorMarkdown(editor.getMarkdown())
+        const shown = textWithCursor()
+        const text = shown?.text ?? textBeforePaste
+        const cursor = shown?.cursor ?? text.length
+        const nextText = text.slice(0, cursor) + pastedMarkdown + text.slice(cursor)
+        onChange(nextText)
+        leave({ text: nextText, cursor: cursor + pastedMarkdown.length, textBeforePaste })
       }}
     >
       <MDXEditor
@@ -493,15 +659,24 @@ export function RichMarkdownEditor({
         }
         plugins={editorPlugins}
         onChange={(nextMarkdown, initialMarkdownNormalize) => {
-          if (!initialMarkdownNormalize) onChange(persistedEditorMarkdown(nextMarkdown))
+          if (leftRef.current) return
+          if (initialMarkdownNormalize) {
+            if (!showsTheSame(nextMarkdown)) leave({ text: markdown })
+            return
+          }
+          userActedRef.current ||= !showsTheSame(nextMarkdown)
+          if (userActedRef.current) onChange(persistedEditorMarkdown(nextMarkdown))
         }}
+        onError={() => leave({ text: markdown })}
         onBlur={(event) => {
           const nextFocus = event.relatedTarget
           if (
             nextFocus instanceof Element &&
             nextFocus.closest('[data-markdown-link-dialog]')
           ) return
-          onBlur(persistedEditorMarkdown(editorRef.current?.getMarkdown() ?? markdown))
+          onBlur(userActedRef.current
+            ? persistedEditorMarkdown(editorRef.current?.getMarkdown() ?? markdown)
+            : normalizeMarkdownTransport(markdown))
         }}
         translation={(key, defaultValue) => (
           key === 'contentArea.editableMarkdown' ? ariaLabel : defaultValue
