@@ -10,6 +10,7 @@ import {
 import { conversationStart, startConversation } from '../src/brain/conversationStarts'
 import { runCard, runGroupCompression, type CompletionStream } from '../src/brain/runEngine'
 import { closedBoard, useGraph } from '../src/graph/store'
+import { withPendingBoardReplacement } from '../src/graph/store/profileTransitions'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { Connection } from '../src/graph/types'
 import { words } from '../src/shared/words'
@@ -319,6 +320,18 @@ it.each([
   expect(await runConversation(conversation, { rounds: 1, stream: answer.stream, compactionStream: summary.compactionStream }))
     .toMatchObject({ ok: true, status: 'done' })
   expect(summary.instructions).toHaveLength(1)
+})
+
+it('compacts its Groups when another Board began to open just before', async () => {
+  const conversation = await boardThatOnlyAnAgentChanged()
+  whenAccessIsAsked(1, () => {
+    void withPendingBoardReplacement(() => new Promise((opened) => { setTimeout(opened, 50) }))
+  })
+  const summary = summaries()
+  const answer = answers()
+  expect(await runConversation(conversation, { rounds: 2, stream: answer.stream, compactionStream: summary.compactionStream }))
+    .toMatchObject({ ok: true, status: 'done' })
+  expect([summary.instructions.length, answer.models.length]).toEqual([2, 2])
 })
 
 it('pays once for a shortened Card when the person leaves meanwhile', async () => {
