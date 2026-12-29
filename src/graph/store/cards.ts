@@ -48,6 +48,7 @@ import { copiedCardsRoomUsed, filesRoomUsed } from '../../persistence/profileRoo
 import { captureDirectProfileModOrigin } from '../profileModOrigins'
 import type { DuplicateCardsOptions, SetGraph, GetGraph, GraphCore } from './types'
 import { shared } from './sharedState'
+import { stopConversationsWriting } from './restoredRuns'
 import { flushLiveText } from './profileTransitions'
 import { pinInheritedAiSelection } from './aiSettings'
 import type { BoardCommits } from './boardCommits'
@@ -298,7 +299,10 @@ export function createCardActions(
       const versionIds = [...deletedIds].flatMap((id) => (
         graph.outputForResultCard(id)?.versions.map((version) => version.id) ?? []
       ))
-      if (versionIds.length) shared.stopLiveFollowUpStreams(versionIds)
+      if (versionIds.length) {
+        shared.stopLiveFollowUpStreams(versionIds)
+        stopConversationsWriting(versionIds)
+      }
       adoptAgentCards([...cardIdsAdoptedByDeletion(get().cards, new Set([firstDeletedId]))])
       const plan = planCardDeletion(
         currentHistoryBoard(),

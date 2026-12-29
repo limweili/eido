@@ -1,10 +1,14 @@
 import type { RunRecord, SavedBoard } from '../types'
 
 const runsCutByRestore = new Set<string>()
-let stopConversations = () => {}
+let stopConversations: (versionIds?: readonly string[]) => void = () => {}
 
-export function registerConversationStopper(stopper: () => void): void {
+export function registerConversationStopper(stopper: (versionIds?: readonly string[]) => void): void {
   stopConversations = stopper
+}
+
+export function stopConversationsWriting(versionIds: readonly string[]): void {
+  stopConversations(versionIds)
 }
 
 export function cutRunsAtRestore(boards: Iterable<SavedBoard>): void {
