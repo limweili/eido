@@ -30,7 +30,6 @@ import {
 import {
   packagedProfilePersistence,
   installPackagedIntentActorId,
-  requirePackagedProfilePersistence,
   requirePackagedIntentActorId,
 } from './profileSession'
 import { isActiveBoardReplacing } from './profileTransitions'
@@ -204,12 +203,8 @@ export function createProfileAuthority(
 
   const restorePackagedSaveStateAfterPicker = () => {
     if (isTextHeldForSave()) return
-    set({ saveState: shared.packagedCatalogReconcileRequired ? 'failed' : 'saved' })
-    try {
-      flushDeferredPackagedProfileState(requirePackagedProfilePersistence())
-    } catch {
-      set({ saveState: 'failed' })
-    }
+    if (shared.packagedCatalogReconcileRequired) set({ saveState: 'failed' })
+    else set({ saveState: shared.deferredPackagedProfileCapturePending ? 'saving' : 'saved' })
   }
 
   const reconcilePackagedProfileAuthority = (

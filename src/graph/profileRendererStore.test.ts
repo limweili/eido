@@ -16865,8 +16865,9 @@ describe('a full backup restore that the user cancels in the file picker', () =>
     })
 
     expect(await useGraph.getState().exportFullBackup()).toBe(true)
+    expect(useGraph.getState().saveState).toBe('saving')
+    await vi.waitFor(() => expect(useGraph.getState().saveState).toBe('failed'), 2_000)
     expect(schedule).toHaveBeenCalled()
-    expect(useGraph.getState().saveState).toBe('failed')
   })
 
   it('starts no restore during a backup, also not later', async () => {
