@@ -1,6 +1,6 @@
 import type { AiProvider } from '../../brain/aiProviderTypes'
 import { newId } from '../../shared/ids'
-import type { RunRecord, RunToolStep, SourceContextSnapshot } from '../types'
+import type { RunRecord, RunToolStep, SavedBoard, SourceContextSnapshot } from '../types'
 import { findDraftItem, type CommitResult } from '../commitFunnel'
 import { placeCreatedCard } from '../cardPlacement'
 import { versionToGoBackTo } from '../graphHelpers'
@@ -79,7 +79,7 @@ export type RunActions = {
     opts?: SettleRunOptions,
   ) => Promise<void>
   cancelRun: (runId: string, targetIdeaId?: string | null, opts?: SettleRunOptions) => Promise<void>
-  takeRunBack: (runId: string) => boolean
+  takeRunBack: (runId: string, ideaId: string | null) => Promise<void>
   chooseVersion: (outputId: string, versionId: string) => CommitResult
   setVersionAccepted: (outputId: string, versionId: string, accepted?: boolean) => CommitResult
   createVersionNote: (
@@ -89,6 +89,20 @@ export type RunActions = {
     source: 'version' | 'followup' | 'conversation',
     sourceMessageId?: string,
   ) => string | null
+}
+
+function dropRun(board: Pick<SavedBoard, 'runs' | 'outputs'>, { id: runId, producedVersionId }: RunRecord): void {
+  board.runs = board.runs.filter(({ id }) => id !== runId)
+  board.outputs = board.outputs.flatMap((output) => {
+    if (!output.versions.some(({ id }) => id === producedVersionId)) return output
+    const { chosenVersionId, ...rest } = output
+    const left = { ...rest, versions: output.versions.filter(({ id }) => id !== producedVersionId) }
+    if (!left.versions.length) return []
+    const chosenId = chosenVersionId === producedVersionId
+      ? versionToGoBackTo(left, versionChosenBeforeRun.get(runId))?.id
+      : chosenVersionId
+    return chosenId === undefined ? left : { ...left, chosenVersionId: chosenId }
+  })
 }
 
 export function createRunActions(
@@ -260,26 +274,23 @@ export function createRunActions(
 
     cancelRun: (runId, targetIdeaId, opts) => settleRun(runId, 'canceled', undefined, targetIdeaId, opts),
 
-    takeRunBack: (runId) => {
-      const run = get().graph().runById(runId)
-      if (!run) return true
-      const isTakenBack = writeBoardState((draft) => {
-        draft.runs = draft.runs.filter(({ id }) => id !== runId)
-        draft.outputs = draft.outputs.flatMap((output) => {
-          if (!output.versions.some(({ id }) => id === run.producedVersionId)) return output
-          const { chosenVersionId, ...rest } = output
-          const left = { ...rest, versions: output.versions.filter(({ id }) => id !== run.producedVersionId) }
-          if (!left.versions.length) return []
-          const chosenId = chosenVersionId === run.producedVersionId
-            ? versionToGoBackTo(left, versionChosenBeforeRun.get(runId))?.id
-            : chosenVersionId
-          return chosenId === undefined ? left : { ...left, chosenVersionId: chosenId }
-        })
-      })
-      if (!isTakenBack) return false
+    takeRunBack: async (runId, ideaId) => {
+      await mutateTargetIdeaBoard(
+        ideaId,
+        () => {
+          const run = get().graph().runById(runId)
+          if (run && !writeBoardState((draft) => { dropRun(draft, run) })) throw new Error('The Board takes no change now')
+        },
+        (board) => {
+          const run = board.runs.find(({ id }) => id === runId)
+          if (!run) return null
+          dropRun(board, run)
+          return board
+        },
+        true,
+      )
       versionChosenBeforeRun.delete(runId)
       runsOfSends.delete(runId)
-      return true
     },
 
     chooseVersion: (outputId, versionId) => {

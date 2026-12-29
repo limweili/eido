@@ -136,7 +136,7 @@ export function createRunSettlement(
     if (isRunCutByRestore(run.id) && (status !== 'canceled' || opts !== undefined)) {
       throw RUN_CUT_BY_RESTORE_ERROR
     }
-    if (strictTarget && !hasDestinationVersion(outputs, run.producedVersionId)) {
+    if (strictTarget && status !== 'canceled' && !hasDestinationVersion(outputs, run.producedVersionId)) {
       throw new Error('Destination Result version was removed before delivery')
     }
     if (status === 'done') {

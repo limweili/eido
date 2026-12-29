@@ -713,6 +713,10 @@ async function executeRoom(
       return handled
     })
     const unregisterAnswer = registerLiveTextFlusher(answer.flush)
+    const endWhenBoardStays = async () => {
+      while (isActiveBoardReplacing()) await useGraph.getState().waitForConversationBoard(origin)
+      patch({ streaming: false, provisional: true })
+    }
     try {
       valid()
       const placeholder: RoomMessage = {
@@ -1001,6 +1005,7 @@ async function executeRoom(
       patch({ streaming: false, ...(text ? { text, error: `${words.incompleteText} ${message}` } : { error: message }) })
       return 'failed'
     } finally {
+      if (isActiveBoardReplacing()) void endWhenBoardStays()
       unregisterAnswer()
       answer.close()
       unwatch()

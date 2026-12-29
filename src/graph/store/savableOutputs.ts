@@ -8,10 +8,6 @@ export function markRunTakenBack(runId: string, versionChosenBefore?: string): v
   runsTakenBack.set(runId, versionChosenBefore)
 }
 
-export function keepRun(runId: string): void {
-  runsTakenBack.delete(runId)
-}
-
 const isRunTakenBack = (runId: string) => runsTakenBack.has(runId)
 
 function runsStillAsked(runs: RunRecord[]): RunRecord[] {

@@ -6,8 +6,9 @@ import {
   type PatchUndoEntry,
   type UndoEntry,
 } from '../commitFunnel'
+import { settleInterruptedAsk } from '../../brain/askMode'
 import { versionOfEndedRun } from '../endRuns'
-import type { Output, OutputVersion, RunRecord } from '../types'
+import type { Card, Output, OutputVersion, RunRecord } from '../types'
 import { replayStepOnLiveBoard } from './stepReplay'
 
 type UndoStacks = { undoStack: UndoEntry[]; redoStack: UndoEntry[] }
@@ -98,7 +99,16 @@ function changedOutputs(base: BoardCommitState, next: BoardCommitState): Output[
   return next.outputs.filter((output) => !unchanged.has(output))
 }
 
-export function withoutRevivedAnswers(base: BoardCommitState, next: BoardCommitState): BoardCommitState {
+function cardsWithoutRevivedAnswers(base: BoardCommitState, next: BoardCommitState): Card[] {
+  if (base.cards === next.cards) return next.cards
+  const live = new Map(base.cards.map((card) => [card.id, card]))
+  const cards = next.cards.map((card) => live.get(card.id) === card ? card : settleInterruptedAsk(card, live.get(card.id)))
+  return cards.some((card, index) => card !== next.cards[index]) ? cards : next.cards
+}
+
+export function withoutRevivedAnswers(base: BoardCommitState, replayed: BoardCommitState): BoardCommitState {
+  const cards = cardsWithoutRevivedAnswers(base, replayed)
+  const next = cards === replayed.cards ? replayed : { ...replayed, cards }
   const revivedRuns = base.runs === next.runs
     ? new Set<string>()
     : revivedIds(() => running(base.runs), running(next.runs))
