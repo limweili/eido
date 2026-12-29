@@ -188,7 +188,8 @@ it.each([
   ['restore a backup', () => store().restoreFullBackupFromNative(), 'first'],
   ['delete the open Board', () => store().deleteIdea('first'), 'second'],
 ] as const)('puts nothing that the user types while the request to %s waits into the Board that opens', async (_name, request, opens) => {
-  await typeWhile(request)
+  const { typed } = await typeWhile(request)
+  if (opens === 'first') expect(typed.length).toBeGreaterThan(20)
 
   const texts = () => store().cards.map(({ blocks }) => blocks[0]?.text)
   expect(store().currentIdeaId).toBe(opens)
