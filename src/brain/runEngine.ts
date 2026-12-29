@@ -27,8 +27,9 @@ import {
   groupDigestCacheKey,
   groupDigestCompatibleCacheKeys,
   groupDigestFreshness,
-  groupDigestInput,
+  groupSummaryInput,
   groupRelationshipConnectionIds,
+  hasOnlyImagesTheSummaryCannotRead,
   isDigestCurrent,
   withoutUnsettledGroupDigests,
 } from './groupDigestFreshness'
@@ -1146,7 +1147,7 @@ async function ensureCompressedGroups(
     )
     if (!current && !seen.has(group.id)) {
       seen.add(group.id)
-      const input = groupDigestInput(board, group, members)
+      const input = groupSummaryInput(board, group, members)
       if (!input) continue
       let digest: Awaited<ReturnType<typeof createGroupDigestVersion>>
       try {
@@ -1261,12 +1262,13 @@ async function compressGroup(
   }
 
   const members = membersOf(board, group.id)
-  const input = groupDigestInput(board, group, members)
-  if (!input) {
+  const input = groupSummaryInput(board, group, members)
+  const onlyImages = hasOnlyImagesTheSummaryCannotRead(board, group, members)
+  if (!input || onlyImages) {
     return {
       ok: false,
       reason: 'no-connections',
-      message: 'groupNoMembers',
+      message: onlyImages ? 'groupOnlyImages' : 'groupNoMembers',
       artifacts: Object.freeze([]),
     }
   }

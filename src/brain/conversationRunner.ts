@@ -11,6 +11,7 @@ import {
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
   buildTurnPrompt,
+  conversationAssets,
   conversationCompactedGroups,
   conversationGroupsToCompact,
   planConversationTurns,
@@ -52,7 +53,7 @@ import { localProviderCompletions } from './aiProvider'
 import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
 import { conversationProviders } from './conversationProviderIdentity'
 import { resolveCardAiSettings } from './cardAiSettings'
-import { groupDigestCacheKey, groupDigestInput } from './groupDigestFreshness'
+import { groupDigestCacheKey, groupSummaryInput } from './groupDigestFreshness'
 import { withoutImagesNotSent } from './imageInput'
 import { words } from '../shared/words'
 
@@ -391,7 +392,7 @@ function compactedGroupKeys(conversationCardId: string, settings: BoardAiSetting
     if (!group) return []
     const members = membersOf(board, groupId)
     const { model } = resolveCardAiSettings(group, settings)
-    return [[groupId, groupDigestInput(board, group, members) && groupDigestCacheKey(board, group, members, model)] as const]
+    return [[groupId, groupSummaryInput(board, group, members) && groupDigestCacheKey(board, group, members, model)] as const]
   }))
 }
 
@@ -931,7 +932,7 @@ async function runConversationVariation(
         participant.model || defaultModel,
       )
       const sent = withoutImagesNotSent({
-        instruction, assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
+        instruction, assets: conversationAssets(resolved, participant),
       }, participant.provider ?? currentProvider, providerModelId)
       useGraph.getState().recordConversationTurn(runId, {
         speakerName,

@@ -4,14 +4,17 @@ import { useGraph } from '../../graph/store'
 import type { FollowUpInput } from '../../graph/types'
 import { isUnavailableAsset } from '../../graph/unreadable'
 import type { AiProvider } from '../../brain/aiProviderTypes'
+import { imagesNotSent } from '../../brain/imageInput'
 import { modelLabel } from '../../brain/models'
+import { useOpenRouterCatalog } from '../../brain/openRouterCatalog'
 import type { ReplayPreview } from '../../brain/followUpDelivery'
 import { listFollowUpInputCandidates, materializeFollowUpInput, suggestFollowUpInputs, type FollowUpInputCandidate } from '../../brain/followUpInputs'
 import { ModalShell } from '../../ui/overlays'
 import { Button, IconButton } from '../../ui/primitives'
 import { unsentInVersion } from '../../shared/updateWords'
 import { useUnsentText } from '../../shared/useUnsentText'
-import { words } from '../../shared/words'
+import { contextImagesNotSentLine, words } from '../../shared/words'
+import { roomModelLabel } from './RoomModelPicker'
 import './replyInputs.css'
 
 const providerName = {
@@ -106,7 +109,7 @@ export function ReplayReview({ review }: { review: Review }) {
 
 type SourcePreview = { input: FollowUpInput; action?: string; apply?: () => void }
 
-function PreviewInput({ preview, close }: { preview: SourcePreview; close: () => void }) {
+function PreviewInput({ preview, receiver, close }: { preview: SourcePreview; receiver?: Receiver; close: () => void }) {
   const { input, action, apply } = preview
   return <ModalShell open title={input.title} subtitle={input.replaces ? 'Updated Card' : 'Card snapshot'}
     dismissOnBackdrop onDismiss={close} footer={<>
@@ -119,21 +122,33 @@ function PreviewInput({ preview, close }: { preview: SourcePreview; close: () =>
         {asset.kind === 'image' && /^data:image\/(png|jpeg|webp|gif);base64,/i.test(asset.dataUrl)
           && <img alt={asset.name} src={asset.dataUrl} />}
       </div>)}
+      {receiver && <ImagesNotSent inputs={[input]} {...receiver} />}
       <p className="t-micro">This copy is saved with the question. Editing or disconnecting its source later leaves this copy unchanged.</p>
     </div>
   </ModalShell>
 }
 
-export function InputReceipts({ inputs, onResend }: {
-  inputs: FollowUpInput[]; onResend?: (input: FollowUpInput) => void
+type Receiver = Readonly<{ provider: AiProvider; model: string; at?: number }>
+
+function ImagesNotSent({ inputs, provider, model, at }: Receiver & { inputs: readonly FollowUpInput[] }) {
+  useOpenRouterCatalog()
+  const images = imagesNotSent(inputs.flatMap(input => input.assets ?? []), provider, model, at)
+  return images.length > 0 && <p className="t-micro">
+    {contextImagesNotSentLine(roomModelLabel(provider, model), [...new Set(images.map(image => image.name))])}
+  </p>
+}
+
+export function InputReceipts({ inputs, onResend, receiver }: {
+  inputs: FollowUpInput[]; onResend?: (input: FollowUpInput) => void; receiver?: Receiver
 }) {
   const [active, setActive] = useState<FollowUpInput>()
   return <div className="reply-receipts t-micro">
     <span>Included</span>
     {inputs.map((input, index) => <Button key={index} size="inline" variant="quiet"
       title={input.title} onClick={() => setActive(input)}>{input.title}</Button>)}
+    {receiver && <ImagesNotSent inputs={inputs} {...receiver} />}
     {active && <PreviewInput preview={{ input: active, action: 'Send again', apply: onResend && (() => onResend(active)) }}
-      close={() => setActive(undefined)} />}
+      receiver={receiver} close={() => setActive(undefined)} />}
   </div>
 }
 
@@ -175,8 +190,8 @@ function SourcePicker({ versionId, inputs, inspect, close }: {
   </ModalShell>
 }
 
-export function ReplyInputs({ versionId, provider, inputs, change, selected, error }: {
-  versionId: string; provider: AiProvider; inputs: FollowUpInput[]
+export function ReplyInputs({ versionId, provider, model, inputs, change, selected, error }: {
+  versionId: string; provider: AiProvider; model: string; inputs: FollowUpInput[]
   change: (next: FollowUpInput[]) => void; selected: boolean; error?: string
 }) {
   const [picker, setPicker] = useState(false)
@@ -232,9 +247,10 @@ export function ReplyInputs({ versionId, provider, inputs, change, selected, err
         </div>
       })}
     </div>}
+    <ImagesNotSent inputs={inputs} provider={provider} model={model} />
     {(notice || error) && <div className="t-micro" role="status">{notice || error}</div>}
     {picker && <SourcePicker versionId={versionId} inputs={inputs} inspect={inspect} close={() => setPicker(false)} />}
-    {preview && <PreviewInput preview={preview} close={() => setPreview(undefined)} />}
+    {preview && <PreviewInput preview={preview} receiver={{ provider, model }} close={() => setPreview(undefined)} />}
   </>
 }
 

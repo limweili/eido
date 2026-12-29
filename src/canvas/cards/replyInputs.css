@@ -9,6 +9,7 @@
 .reply-suggestion { max-width: 45%; }
 .reply-chips, .reply-receipts { flex-wrap: wrap; max-height: 88px; overflow: auto; }
 .reply-chips { margin-bottom: var(--e-sp-1); }
+.reply-receipts p { flex-basis: 100%; margin: 0; }
 .reply-chip { max-width: 100%; border: 1px solid var(--e-line); }
 .reply-suggestion .e-button:first-child, .reply-chip .e-button:first-child, .reply-receipts .e-button {
   min-width: 0;

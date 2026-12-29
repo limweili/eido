@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { useShallow } from 'zustand/react/shallow'
 import { useGraph } from '../../graph/store'
 import { agenticReachFor, effectiveCardReach } from '../../brain/agenticRun'
-import { cardAiProvider } from '../../brain/cardAiSettings'
+import { cardAiProvider, followUpModel } from '../../brain/cardAiSettings'
 import { reachModeOf } from '../../brain/reachMode'
 import { researchDepthOf, researchDepthPrice } from '../../brain/researchDepth'
 import type { ResearchReasoningDepth } from '../../brain/linkup'
@@ -165,6 +165,9 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
   const sourceEffectiveReach = effectiveCardReach(sourceAsk, { provider, linkupKeyPresent })
   const sourceUsesPaidResearch = sourceEffectiveReach === 'linkup-research'
   const sourceResearchDepth = researchDepthOf(sourceAsk)
+  const replyModel = useGraph((s) => (
+    renderedRun ? followUpModel(renderedRun, s.graph().cardById(renderedRun.askAiCardId), s.settings) : ''
+  ))
   const followUpDeclared = renderedRun?.agentic === true && agenticReachFor(provider) === 'declared'
   const followUpResearchUnavailable =
     followUpDeclared && !linkupKeyPresent && reachModeOf(sourceAsk) === 'research'
@@ -599,7 +602,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
       {renderedVersion && canFollowUp && (selected || Boolean(followUpThread) || draft.inputs.length > 0 || drop.error) && (
         <div className={`followup-ask ${dragBlock}`}>
           <ReplyInputs key={renderedVersion.id} versionId={renderedVersion.id} inputs={draft.inputs}
-            provider={provider} selected={!!selected} change={setInputs} error={drop.error} />
+            provider={provider} model={replyModel} selected={!!selected} change={setInputs} error={drop.error} />
           <CliSkillComposer provider={provider} workspaceId={workspaceId} active={!!selected}
             text={followUpDraft} onChange={reply.setText}>
           <div className="followup-compose">

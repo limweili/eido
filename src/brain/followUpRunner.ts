@@ -8,7 +8,6 @@ import type { FollowUpInput, FollowUpMessage, OutputVersion, ReasoningEffort, Ru
 import { newId } from '../shared/ids'
 import { isValidFollowUpInputs } from '../persistence/profileLogicalProjection'
 import { filesRoomUsed } from '../persistence/profileRoom'
-import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
   aiAccessFailure,
   resolveEngineAiAccess,
@@ -26,7 +25,7 @@ import { reachModeOf } from './reachMode'
 import { AiError, bindCompletionAccess, type CompletionStream, type StreamOptions } from './openRouter'
 import { localProviderCompletions } from './aiProvider'
 import { resolveBoardWorkspaceId } from './boardFolders'
-import { resolveCardAiSettings } from './cardAiSettings'
+import { followUpModel, resolveCardAiSettings } from './cardAiSettings'
 import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
 import {
   buildThreadNoteInstruction,
@@ -419,8 +418,7 @@ export async function runFollowUp(
     return { ok: false, reason: 'failed', message: 'chainPlanChanged' }
   }
   const runProvider = providerOf(run)
-  const followUpModel = runProvider === currentProvider && !sourceCard?.model ? run.model : settings.model
-  const model = resolveProfileReviewModel(followUpModel || settings.model)
+  const model = followUpModel(run, sourceCard, state.settings)
   const executionPlan = planAiExecution(state.snapshot(), {
     kind: 'followUp',
     providerModelId: model,

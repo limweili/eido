@@ -467,14 +467,26 @@ function AssetList({ assets }: { assets: readonly CardAsset[] }) {
   )
 }
 
-function EntryBody({ item, compiledOnly = false }: { item: ContextPreviewContextEntry; compiledOnly?: boolean }) {
+function sentInFullInstead(
+  entry: ContextPreviewContextEntry, wires: ReadonlyMap<string, Connection>, compiledOnlyIds: ReadonlySet<string>,
+): boolean {
+  return entry.groupMode === 'full' && !compiledOnlyIds.has(entry.cardId)
+    && wires.get(entry.connectionId ?? '')?.meta?.groupMode === 'compress'
+}
+
+function EntryBody({ item, compiledOnly = false, inFull = false }: {
+  item: ContextPreviewContextEntry; compiledOnly?: boolean; inFull?: boolean
+}) {
   const showStructuredGroup = !compiledOnly && item.groupMode === 'full' && item.budgetStatus !== 'compacted'
   return (
     <>
       {showStructuredGroup ? (
         <GroupContentsReading groupId={item.cardId} fallbackText={item.text} fallbackAssets={item.assets} />
       ) : compactedGroupState(item) === 'pending' ? (
-        <p className="context-surface__pending t-hint">{words.peekNoSummaryYet}</p>
+        <>
+          <p className="context-surface__pending t-hint">{words.peekNoSummaryYet}</p>
+          {notSentLine(item.leftOut)}
+        </>
       ) : (
         <MarkdownPreview
           className="context-surface__card-markdown"
@@ -484,6 +496,7 @@ function EntryBody({ item, compiledOnly = false }: { item: ContextPreviewContext
       )}
       {item.reason && <div className="context-surface__reason">{item.reason}</div>}
       {!showStructuredGroup && <AssetList assets={item.assets} />}
+      {inFull && notSentLine(words.groupOnlyImages)}
     </>
   )
 }
@@ -561,7 +574,8 @@ function groupFieldsForEntry(
     && wire
     && wire.from.cardId === entry.cardId
     && wire.role === 'feeds'
-    && !compiledOnlyIds.has(entry.cardId),
+    && !compiledOnlyIds.has(entry.cardId)
+    && !sentInFullInstead(entry, wires, compiledOnlyIds),
   )
   return {
     ...(entry.memberLabels !== undefined ? { countBadge: entry.memberLabels.length } : {}),
@@ -597,7 +611,8 @@ function childrenFromDrafts(
       ...groupFields,
       chips: entryChips(entry),
       budgetStatus: entry.budgetStatus,
-      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)} />,
+      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)}
+        inFull={sentInFullInstead(entry, wires, compiledOnlyIds)} />,
     }
   }
 
@@ -792,7 +807,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
         ...groupFields,
         chips: entryChips(entry),
         budgetStatus: entry.budgetStatus,
-        renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)} />,
+        renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)}
+        inFull={sentInFullInstead(entry, wires, compiledOnlyIds)} />,
       },
     }
   })
@@ -994,7 +1010,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
       secondary: entry.reason,
       chips: entryChips(entry),
       budgetStatus: entry.budgetStatus,
-      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)} />,
+      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)}
+        inFull={sentInFullInstead(entry, wires, compiledOnlyIds)} />,
     }
   })
 

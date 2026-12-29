@@ -86,6 +86,16 @@ describe('images for a model', () => {
     expect(saysImagesNotSent('Look at "two.png".)', [asset('two.png')])).toBe(false)
   })
 
+  it('sends images again when the list of models is more than 30 days old', () => {
+    const day = 24 * 60 * 60 * 1000
+    const heldBack = (age: number, at?: number) => {
+      seedOpenRouterCatalogForTests([model('maker/reads-text', ['text'])], Date.now() - age * day)
+      return imagesNotSent(prompt.assets, 'openrouter', 'maker/reads-text', at).length
+    }
+    expect([heldBack(29), heldBack(31), heldBack(400)]).toEqual([2, 0, 0])
+    expect(heldBack(31, Date.now() - 2 * day)).toBe(2)
+  })
+
   it('still knows after a restart which models read images', () => {
     const stored = { ...localStorage }
     resetOpenRouterCatalogForTests()

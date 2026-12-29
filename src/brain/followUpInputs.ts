@@ -9,7 +9,7 @@ import { stableContentHash } from '../shared/stableHash'
 import { snapshotModValues } from '../mods/snapshot'
 import { renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
-import { groupContentMembers, groupMemberCompressionText, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
+import { groupContentMembers, groupMemberCompressionText, groupModeToSend, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
 import { cardLabel, membersOf } from '../graph/graphHelpers'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { saysImagesNotSent } from './imageInput'
@@ -183,7 +183,9 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const role = card.kind === 'mod' ? 'mod' : isAvoid(connection) ? 'avoid'
     : connection?.strength === 'weak' ? 'light' : 'direct'
   const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
-  const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
+  const groupMode = card.kind === 'group'
+    ? groupModeToSend(context.board, card, context.graph.membersOf(card.id), connection?.meta?.groupMode ?? original?.groupMode ?? 'full')
+    : undefined
   const { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge } =
     projectCard(context, card, connection, groupMode, role)
   const prior = context.previous.get(card.id)

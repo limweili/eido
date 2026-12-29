@@ -2,10 +2,19 @@ import type { AiProvider } from './aiProviderTypes'
 import { quotedNames } from './modScope'
 import { getOpenRouterCatalogSnapshot } from './openRouterCatalog'
 
-export function imagesNotSent<T extends { kind: string }>(assets: readonly T[], provider: AiProvider, model: string): T[] {
+const MODEL_LIST_TRUSTED_MS = 30 * 24 * 60 * 60 * 1000
+
+export function readsNoImages(provider: AiProvider, model: string, at = Date.now()): boolean {
+  if (provider !== 'openrouter') return false
+  const { byId, fetchedAt } = getOpenRouterCatalogSnapshot()
+  return byId.get(model)?.supportsVision === false && at - fetchedAt < MODEL_LIST_TRUSTED_MS
+}
+
+export function imagesNotSent<T extends { kind: string }>(
+  assets: readonly T[], provider: AiProvider, model: string, at?: number,
+): T[] {
   const images = assets.filter((asset) => asset.kind === 'image')
-  if (!images.length || provider !== 'openrouter') return []
-  return getOpenRouterCatalogSnapshot().byId.get(model)?.supportsVision === false ? images : []
+  return images.length && readsNoImages(provider, model, at) ? images : []
 }
 
 const NOT_SENT = '\n\n(Not sent because this model cannot read pictures: '

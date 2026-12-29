@@ -1,10 +1,11 @@
-import { cardAiSettingsForBoard } from './cardAiSettings'
+import { cardAiSettingsForBoard, resolveCardAiSettings } from './cardAiSettings'
 import type { AiProvider } from './aiProviderTypes'
 import { contractFor } from '../graph/contextContracts'
 import { deepThoughtPolicy, gatherContext, PARTICIPANT_PRIVATE_CONTEXT_POLICY } from '../graph/contextQuery'
 import { cardById, cardText } from '../graph/graphHelpers'
 import type {
   AppliedMod,
+  BoardAiSettings,
   Card,
   CompactionMode,
   ConversationSettings,
@@ -25,6 +26,7 @@ import {
 import type { ModContext } from '../mods/prompt'
 import { renderCard, renderCardsBlock } from './cardBlock'
 import { groupDigestFreshness, withoutUnsettledGroupDigests } from './groupDigestFreshness'
+import { imagesNotSent, readsNoImages } from './imageInput'
 import { renderModsBlock } from './modBlock'
 import { singleLineName } from './modScope'
 import { transcriptForPrompt } from './transcript'
@@ -62,6 +64,7 @@ export type SharedContextEntry = {
   cardId: string
   label: string
   text: string
+  assets?: ContextEntry['assets']
   strength?: 'strong' | 'light'
   groupMode?: ContextEntry['groupMode']
 }
@@ -223,6 +226,7 @@ export function resolveConversation(
         cardId: entry.cardId,
         label: entry.label,
         text: entry.text,
+        ...(entry.assets.length ? { assets: entry.assets } : {}),
         strength: entry.relation === 'direct' ? 'strong' : 'light',
         ...(entry.groupMode ? { groupMode: entry.groupMode } : {}),
       })
@@ -313,11 +317,50 @@ export type TurnPromptInput = {
   turn: { currentTurn: number; totalTurns: number; isFinalTurn: boolean }
 }
 
+function inTextOrder(entries: readonly SharedContextEntry[]): SharedContextEntry[] {
+  return [...entries.filter((entry) => entry.strength !== 'strong'), ...entries.filter((entry) => entry.strength === 'strong')]
+}
+
+export function conversationAssets(
+  { sharedContext, sharedAssets, alreadyExploredAssets }: Pick<ResolvedConversation, 'sharedContext' | 'sharedAssets' | 'alreadyExploredAssets'>,
+  participant: Pick<ResolvedParticipant, 'assets'>,
+): CompiledAsset[] {
+  const place = new Map(inTextOrder(sharedContext).map((entry, index) => [entry.cardId, index]))
+  const shared = [...sharedAssets].sort((left, right) => (place.get(left.cardId) ?? 0) - (place.get(right.cardId) ?? 0))
+  return [...shared, ...alreadyExploredAssets, ...participant.assets]
+}
+
+export type ConversationImagesNotSent = Readonly<{ provider: AiProvider; model: string; names: string[] }>
+
+export function conversationReadsNoImages(
+  { cards, connections, settings }: Pick<SavedBoard, 'cards' | 'connections'> & { settings: BoardAiSettings },
+  conversationCardId: string,
+): boolean {
+  return connections.some((wire) => {
+    const source = wire.to.cardId === conversationCardId ? cards.find((card) => card.id === wire.from.cardId) : undefined
+    if (!source || contractFor(source.kind).conversationInput !== 'participant') return false
+    const { provider, model } = resolveCardAiSettings(source, settings)
+    return readsNoImages(provider, model)
+  })
+}
+
+export function conversationImagesNotSent(board: SavedBoard, conversationCardId: string): ConversationImagesNotSent[] {
+  const resolved = resolveConversation(board, conversationCardId)
+  const byModel = new Map<string, ConversationImagesNotSent>()
+  for (const participant of resolved.participants) {
+    const { provider = 'openrouter', model = '' } = participant
+    const names = imagesNotSent(conversationAssets(resolved, participant), provider, model).map((image) => image.name)
+    if (!names.length) continue
+    const known = byModel.get(model)?.names ?? []
+    byModel.set(model, { provider, model, names: [...new Set([...known, ...names])] })
+  }
+  return [...byModel.values()]
+}
+
 function sharedCards(sharedContext: readonly SharedContextEntry[], alreadyExplored: readonly ContextEntry[]): string {
-  const said = sharedContext.filter((entry) => entry.text.trim())
   const cards = [
-    ...said.filter((entry) => entry.strength !== 'strong').map((entry) => renderCard(entry, entry.strength)),
-    ...said.filter((entry) => entry.strength === 'strong').map((entry) => renderCard(entry, 'strong')),
+    ...inTextOrder(sharedContext.filter((entry) => entry.text.trim() || entry.assets?.length))
+      .map((entry) => renderCard(entry, entry.strength)),
     ...alreadyExplored.map((entry) => renderCard(entry, 'avoid')),
   ]
   return cards.length ? `## CARDS (everyone can see these)\n${cards.join('\n\n')}` : ''

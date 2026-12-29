@@ -41,7 +41,9 @@ export const FollowUpBubble = memo(function FollowUpBubble({
       ) : null}
       {message.role === 'assistant' && <CliWork workKey={message.id} text={message.text} />}
       {message.role === 'user' && !!message.inputs?.length && (
-        <InputReceipts inputs={message.inputs} onResend={onResend} />
+        <InputReceipts inputs={message.inputs} onResend={onResend}
+          receiver={message.provider && message.model
+            ? { provider: message.provider, model: message.model, at: Date.parse(message.createdAt) } : undefined} />
       )}
       {html ? (
         <div

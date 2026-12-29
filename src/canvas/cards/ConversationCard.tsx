@@ -4,12 +4,16 @@ import { useShallow } from 'zustand/react/shallow'
 import { useGraph } from '../../graph/store'
 import { cardTextFromBlocks } from '../../graph/graphHelpers'
 import { cancelConversation } from '../../brain/conversationRunner'
+import { conversationImagesNotSent, conversationReadsNoImages } from '../../brain/conversationCompiler'
 import { startConversation } from '../../brain/conversationStarts'
+import { useOpenRouterCatalog } from '../../brain/openRouterCatalog'
 import { CONVERSATION_STYLES, type ConversationStyle } from '../../graph/types'
-import { words } from '../../shared/words'
+import { contextImagesNotSentLine, words } from '../../shared/words'
 import { Button, Callout, Picker, StateWord, Stepper } from '../../ui/primitives'
 import { canEditSelectedCard, dragBlockingClass, useRelativeScrollPosition, useWheelGate } from '../cardInteraction'
+import { boardSnapshotNow } from '../graphSelectors'
 import { CardShell } from './CardShell'
+import { roomModelLabel } from './RoomModelPicker'
 import { useConversationStart } from './useConversationStart'
 import {
   armCardPointerEditIntent,
@@ -24,6 +28,14 @@ const STYLE_LABEL: Record<ConversationStyle, string> = {
   critique: words.conversationStyleCritique,
   interview: words.conversationStyleInterview,
   collaborate: words.conversationStyleCollaborate,
+}
+
+function useConversationImagesNotSent(id: string): readonly string[] {
+  useOpenRouterCatalog()
+  return useGraph(useShallow((s) => conversationReadsNoImages(s, id) && s.cards.some((card) => card.assets?.some(({ kind }) => kind === 'image'))
+    ? conversationImagesNotSent(boardSnapshotNow(), id)
+      .map(({ provider, model, names }) => contextImagesNotSentLine(roomModelLabel(provider, model), names))
+    : []))
 }
 
 export function ConversationCard({ id, selected, data }: NodeProps) {
@@ -45,6 +57,8 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
     s.graph().runsForCard(id).some((r) => r.kind === 'conversation' && r.status === 'running'),
   ) || Boolean(start?.active)
   const error = start?.startedFrom === id ? start.error : undefined
+
+  const imagesNotSent = useConversationImagesNotSent(id)
 
   const [editing, setEditing] = useState(false)
   const [editIntentVersion, setEditIntentVersion] = useState(0)
@@ -230,6 +244,7 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
             />
           </div>
         </div>
+        {imagesNotSent.map((line) => <p key={line} className="t-hint">{line}</p>)}
         {error && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
       </div>
       <div className="card-foot">
