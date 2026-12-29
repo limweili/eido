@@ -24,7 +24,7 @@ import { canReply, replyText, withReplyContext, type RoomReply } from './roomRep
 import { beginRoomTurn, groupInputKey, openRoomInput, stopRoomTurn } from './roomInput'
 import { currentNames, hasLeft, keepRoomNames, knownNames, roomAddresses, roomGuidance, roomMentions, runMentioned, type ListenForMentions } from './roomMentions'
 import { prepareRoomDelivery, publicTurnHistory, roomTurnPrompt, type RoomTurnInput } from './roomDelivery'
-import { interruptedText, plainError } from './runLifecycle'
+import { interruptedText, mayStartRun, plainError } from './runLifecycle'
 import { resolveEngineAiAccess } from './aiAccess'
 import {
   streamCompletionWithAccess,
@@ -546,6 +546,7 @@ async function executeRoom(
   let captured = inheritedScope ?? ((tagged ? initial : plan).some(isNative) ? await captureBoardScope(origin) : undefined)
   if (signal.aborted) return 'canceled'
   if (!isOriginIdeaActive(origin) || useGraph.getState().graph().cardById(id) !== card) return 'plan-changed'
+  if (!mayStartRun() && options.newVersion) return 'canceled'
   if (captured === 'workspace-unavailable' && plan.some(isNative)) return captured
   const update = (edit: (v: RoomVersion) => RoomVersion, options?: AskWriteOptions) => updateCardAskState(id, (state) => ({
     ...state,
@@ -647,7 +648,7 @@ async function executeRoom(
     const group = seats.length > 1
     const roster = () => rosterFor(seats)
     const valid = () => validFor(seats)
-    if (parentSignal.aborted) return 'canceled'
+    if (parentSignal.aborted || !mayStartRun()) return 'canceled'
     if (!isOriginIdeaActive(origin)) return 'plan-changed'
     const participant = everyone().find((p) => p.id === planned.id)
     if (!participant) {

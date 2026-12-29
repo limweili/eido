@@ -109,7 +109,7 @@ import {
 } from './profileMcpLiveBridge'
 import { runProfileMcpStdio } from './profileMcpStdio'
 import { waitForProfileProofDriver } from './profileProofDriver'
-import { requestConversationStop } from './conversationStop'
+import { holdWindowForUpdate, requestConversationStop } from './conversationStop'
 import { RendererFailureShownError, requestRendererProfileCheckpoint } from './profileRendererCheckpoint'
 import { requestRendererProfileAgentBarrier } from './profileRendererAgentBarrier'
 import {
@@ -622,14 +622,15 @@ function startUpdater(window: BrowserWindow): void {
         if (!installedHost) throw new Error('Installed Profile is unavailable for the update')
         return installedHost
       },
-      async holdRendererChanges() {
-        await stopConversations()
-        return requestRendererProfileAgentBarrier({
+      holdRendererChanges: () => holdWindowForUpdate({
+        target: window.webContents,
+        stop: stopConversations,
+        hold: () => requestRendererProfileAgentBarrier({
           ipc: ipcMain,
           target: window.webContents,
           createToken: randomUUID,
-        })
-      },
+        }),
+      }),
       stopAgentWork,
     },
     nativeUpdater: autoUpdater,

@@ -39,7 +39,7 @@ import {
 } from './openRouter'
 import { runGroupCompression, type CompletionStream } from './runEngine'
 import { editedCard } from './editedCard'
-import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
+import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, mayStartRun, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
 import { INCOMPLETE_TURN_NOTE, participantTurnCount, startParticipantMessage, userMessage, withRoundMessages } from './transcript'
 import {
@@ -570,13 +570,29 @@ async function compactLinkedGroups(
   }
 }
 
+function keepUnansweredMessage(
+  ideaId: string | null,
+  { continueInVersionId: versionId, leadingUserMessage, onMessageSaved }: ConversationRunOptions,
+): void {
+  if (!versionId || !leadingUserMessage?.trim()) return
+  if (useGraph.getState().currentIdeaId !== ideaId || !isProfileMutationAdmitted()) return
+  const message = userMessage(leadingUserMessage)
+  useGraph.getState().appendTranscriptMessage(versionId, message)
+  useGraph.getState().finishTranscriptMessage(versionId, message.id)
+  onMessageSaved?.()
+}
+
 async function runConversationBatch(
   conversationCardId: string,
   opts: ConversationRunOptions,
   variations: readonly ConversationVariation[],
 ): Promise<ConversationOutcome> {
-  const controller = new AbortController()
   const { ideaId = useGraph.getState().currentIdeaId } = opts
+  if (!mayStartRun()) {
+    keepUnansweredMessage(ideaId, opts)
+    return CANCELED
+  }
+  const controller = new AbortController()
   const runKey = runKeyOf(ideaId, conversationCardId)
   activeRuns.add(runKey, controller)
   try {

@@ -60,7 +60,7 @@ import {
   type RunToolStep,
 } from './agenticRun'
 import { editedCard } from './editedCard'
-import { abortWhenRunIsTakenBack, compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, interruptedText, isRunCanceled, plainError } from './runLifecycle'
+import { abortWhenRunIsTakenBack, compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, interruptedText, isRunCanceled, mayStartRun, plainError } from './runLifecycle'
 import { researchDepthOf } from './researchDepth'
 import type { ResearchReasoningDepth } from './linkup'
 import { resolveBoardWorkspaceId } from './boardFolders'
@@ -252,6 +252,9 @@ function durableArtifacts(
   }
   return Object.freeze(artifacts)
 }
+
+const NOT_STARTED: RunOutcome = Object.freeze({ ok: true, status: 'canceled', artifacts: Object.freeze([]) })
+
 export async function runCard(
   askAiCardId: string,
   opts: RunOptions = {},
@@ -263,6 +266,10 @@ async function runCardWithAccess(
   askAiCardId: string,
   opts: RunOptions | AdmittedRunOptions,
 ): Promise<RunOutcome> {
+  if (!mayStartRun()) {
+    if (hasExecutionBatch(opts)) await opts.executionBatch.release('cancelled')
+    return NOT_STARTED
+  }
   const store = useGraph.getState()
   if (
     isActiveBoardReplacing()
@@ -885,6 +892,7 @@ export async function resumeResearchRun(
   askAiCardId: string,
   opts: { resultPlacementContext?: ResultPlacementContext } = {},
 ): Promise<RunOutcome> {
+  if (!mayStartRun()) return NOT_STARTED
   if (isActiveBoardReplacing()) {
     return { ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]) }
   }
@@ -1211,6 +1219,7 @@ export function runGroupCompression(
   groupCardId: string,
   opts: GroupCompressionOptions = {},
 ): Promise<RunOutcome> {
+  if (!mayStartRun()) return Promise.resolve(NOT_STARTED)
   const { ideaId = useGraph.getState().currentIdeaId } = opts
   const key = groupCompressionKey(groupCardId, ideaId)
   if (!key || opts.signal?.aborted) return compressGroup(groupCardId, ideaId, opts)
