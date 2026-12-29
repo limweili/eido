@@ -1,4 +1,5 @@
-import { CONVERSATION_STOP_CHANNEL } from './conversationStopBridgeContract'
+import { CONVERSATION_STOP_CHANNEL, CONVERSATIONS_MAY_START } from './conversationStopBridgeContract'
+import { RendererProfileBarrierRollbackUncertainError } from './profileRendererAgentBarrier'
 import { isTrustedRendererBridgeRequest, type RendererBridgeEvent, type RendererBridgeWebContents } from './security'
 
 const CONVERSATION_STOP_PATIENCE_MS = 3_000
@@ -32,4 +33,20 @@ export function requestConversationStop({ ipc, target, createToken, patienceMs =
       finish()
     }
   })
+}
+
+export async function holdWindowForUpdate<Held>({ target, stop, hold }: Readonly<{
+  target: Readonly<{ send(channel: string, message: string): void }>
+  stop: () => Promise<void>
+  hold: () => Promise<Held>
+}>): Promise<Held> {
+  await stop()
+  try {
+    return await hold()
+  } catch (error) {
+    if (!(error instanceof RendererProfileBarrierRollbackUncertainError)) {
+      target.send(CONVERSATION_STOP_CHANNEL, CONVERSATIONS_MAY_START)
+    }
+    throw error
+  }
 }

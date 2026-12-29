@@ -1,5 +1,11 @@
 import type { ConversationStopBridge } from '../../electron/conversationStopBridgeContract'
 import { stopAllConversations } from '../brain/conversationRunner'
+import { allowNewRuns, refuseNewRuns } from '../brain/runLifecycle'
+
+function stopRuns(): Promise<void> {
+  refuseNewRuns()
+  return stopAllConversations()
+}
 
 export function stopWorkAtClose({ bridge, drainAgentRuns, waitForBoardChanges, saveClosedBoards, freezeBoardChanges }: Readonly<{
   bridge: ConversationStopBridge | undefined
@@ -8,16 +14,16 @@ export function stopWorkAtClose({ bridge, drainAgentRuns, waitForBoardChanges, s
   saveClosedBoards: () => Promise<void>
   freezeBoardChanges: () => void
 }>): Readonly<{ prepareForCheckpoint: () => Promise<void>; freezeMutationAdmission: () => void }> {
-  bridge?.onStop(stopAllConversations)
+  bridge?.onStop(stopRuns, allowNewRuns)
   return Object.freeze({
     async prepareForCheckpoint() {
-      await stopAllConversations()
+      await stopRuns()
       await drainAgentRuns()
       await waitForBoardChanges()
       await saveClosedBoards()
     },
     freezeMutationAdmission() {
-      void stopAllConversations()
+      void stopRuns()
       freezeBoardChanges()
     },
   })

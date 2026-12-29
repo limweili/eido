@@ -47,7 +47,7 @@ import {
   compactionMaterialFloor,
   compactionStep,
 } from './conversationCompaction'
-import { abortWhenTakenBack, createAbortRegistry, plainError } from './runLifecycle'
+import { abortWhenTakenBack, createAbortRegistry, mayStartRun, plainError } from './runLifecycle'
 import { imagesNotSent, withoutImages } from './imageInput'
 import { eidoWebToolSetFor } from './webTools'
 
@@ -582,6 +582,7 @@ export async function runFollowUp(
         ? { ok: false, reason: 'plan-changed', message: 'chainPlanChanged' }
         : { ok: false, reason: 'failed', message: 'errGeneric' }
     }
+    if (!mayStartRun()) controller.abort()
     if (isActiveBoardReplacing() || !isProfileMutationAdmitted()) {
       try {
         await useGraph.getState().stopFollowUpMessageDurably(versionId, assistantMessage.id, sourceIdeaId)

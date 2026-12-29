@@ -4,6 +4,20 @@ import { AiError, ContextOverflowError, InterruptedAnswerError } from './openRou
 import type { CompletionStream } from './runEngine'
 import type { BoardAiSettings } from '../graph/types'
 
+let isEidoClosing = false
+
+export function refuseNewRuns(): void {
+  isEidoClosing = true
+}
+
+export function allowNewRuns(): void {
+  isEidoClosing = false
+}
+
+export function mayStartRun(): boolean {
+  return !isEidoClosing
+}
+
 export type AbortRegistry = {
   add(key: string, controller: AbortController): void
   remove(key: string, controller: AbortController): void
