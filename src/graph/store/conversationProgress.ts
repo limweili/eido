@@ -51,7 +51,7 @@ export function applyConversationProgressTo(
   progress: ConversationProgress,
   knownCards: readonly Card[] = board.cards,
 ): boolean {
-  if (!conversationGoesOn({ cards: knownCards, outputs: board.outputs, runs: board.runs }, runId)) return false
+  if (!conversationGoesOn({ cards: [...knownCards], outputs: board.outputs, runs: board.runs }, runId)) return false
   applyConversationProgress(board, board.runs.find(({ id }) => id === runId)!, progress, knownCards)
   return true
 }
