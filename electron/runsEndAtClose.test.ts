@@ -257,8 +257,22 @@ it('tells an agent to submit it again when the user changed a Card', async () =>
   expect(await ended).toMatchObject({ status: 'failed', error: AGENT_RUN_PLAN_CHANGED_MESSAGE })
 })
 
-it('does not say that the user removed the Result of an answer that failed without text', async () => {
-  const { ended } = agentRuns(addCards('askAi').at(-1)!, async () => { throw new Error('Synthetic failure') })
+it.each(['an answer', 'a Conversation', 'a Group summary'])('does not say that the user removed the Result when %s failed without text', async (what) => {
+  const target = what === 'a Conversation' ? addCards('askAi', 'conversation').at(-1)! : addCards('askAi').at(-1)!
+  if (what === 'a Group summary') {
+    const group = store().addCard('group', { x: 900, y: 500 })
+    store().setCardTitle(group, 'Facts')
+    const fact = store().addCard('note', { x: 900, y: 520 })
+    store().setCardText(fact, 'SYNTHETIC-FACT')
+    useGraph.setState(({ cards, connections }) => ({
+      cards: cards.map((card) => card.id === fact ? { ...card, groupId: group } : card),
+      connections: [...connections, {
+        id: 'facts', from: { cardId: group }, to: { cardId: target }, strength: 'strong', polarity: 'helps', role: 'feeds',
+        meta: { groupMode: 'compress' },
+      } satisfies Connection],
+    }))
+  }
+  const { ended } = agentRuns(target, async () => { throw new Error('Synthetic failure') })
   const { status, error } = await ended
   expect(status).toBe('failed')
   expect(error).not.toBe(AGENT_RUN_REMOVED_MESSAGE)

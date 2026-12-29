@@ -12,7 +12,7 @@ export function readBoard(ideaId: string | null): ReadBoard | undefined {
   if (state.currentIdeaId === ideaId) {
     return { board: state.snapshot(), graph: state.graph(), settings: state.settings }
   }
-  const board = state.ideas.some(({ id }) => id === ideaId) ? closedBoard(ideaId) : undefined
+  const board = closedBoard(ideaId)
   return board && {
     board,
     graph: graphIndexForBoard(board),

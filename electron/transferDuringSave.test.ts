@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, expect, it, onTestFinished } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import * as aiAccess from '../src/brain/aiAccess'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
 import { configureGraphPersistence, isProfileMutationAdmitted, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
 import {
@@ -560,6 +561,63 @@ it.each([
   expect(await talk(options)).toMatchObject({ status: 'done' })
   expect(summaries).toBe(1)
   await expectSavingGoesOn(eido)
+})
+
+it.each([1, 2])('compacts a Group and goes on when an import is cancelled at step %i of the preparation', async (step) => {
+  const eido = await openConversation()
+  const group = store().addCard('group', { x: -800, y: 0 })
+  store().setCardTitle(group, 'Facts')
+  const fact = store().addCard('note', { x: -800, y: 20 })
+  store().setCardText(fact, 'SYNTHETIC-FACT')
+  useGraph.setState(({ cards, connections }) => ({
+    cards: cards.map((card) => card.id === fact ? { ...card, groupId: group } : card),
+    connections: [...connections, {
+      id: 'facts', from: { cardId: group }, to: { cardId: 'talk' }, strength: 'strong', polarity: 'helps', role: 'feeds',
+      meta: { groupMode: 'compress' },
+    }],
+  }))
+  const { resolveEngineAiAccess } = aiAccess
+  let calls = 0
+  const access = vi.spyOn(aiAccess, 'resolveEngineAiAccess').mockImplementation(async (...asked) => {
+    const granted = await resolveEngineAiAccess(...asked)
+    calls += 1
+    if (calls === step) {
+      await new Promise<void>((resolve) => {
+        eido.pick(undefined, resolve)
+        void store().importIdeaFromNative()
+      })
+      expect(isProfileMutationAdmitted()).toBe(false)
+    }
+    return granted
+  })
+  onTestFinished(() => access.mockRestore())
+  let summaries = 0
+  let instruction = ''
+  expect(await talk({
+    compactionStream: async (_instruction, { onChunk }) => { summaries += 1; onChunk('SUMMARY'); return '' },
+    stream: async (sent, { onChunk }) => { instruction = sent; onChunk('Answer'); return '' },
+  })).toMatchObject({ status: 'done' })
+  expect(summaries).toBe(1)
+  expect(instruction).toContain('SUMMARY')
+  await expectSavingGoesOn(eido)
+})
+
+it('goes on with a conversation that a restore ended when the person leaves before the next answer', async () => {
+  const eido = await openConversation()
+  const old = heldAnswer()
+  const running = talk({ stream: old.stream })
+  await old.started
+  old.write('Half')
+  await expectSavingGoesOn(eido)
+  const restore = await restoreFrom['an earlier copy']!(eido)
+  expect(await restore()).toBe(true)
+  old.end()
+  await running
+  const versionId = store().outputs[0]!.versions[0]!.id
+  const continued = talk({ stream: answerWith('Next'), continueInVersionId: versionId })
+  await store().loadIdea('other')
+  expect(await continued).toMatchObject({ status: 'done' })
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half', 'Next'], status: 'done' })
 })
 
 it('sends nothing for a conversation that a closed Board prepares when a restore replaces that Board', async () => {

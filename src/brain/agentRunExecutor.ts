@@ -382,7 +382,7 @@ function whyChanged(
   })
   const isGone = (artifact: AgentRunArtifactReference) => (
     artifact.kind === 'output-version'
-      ? !failedRuns.length && !graph.versionById(artifact.versionId)
+      ? !graph.versionById(artifact.versionId)
       : !graph.runById(artifact.recordId)
   )
   return !graph.cardById(targetCardId)

@@ -8,19 +8,24 @@ import {
   type ConversationStream,
 } from '../src/brain/conversationRunner'
 import { conversationStart, startConversation } from '../src/brain/conversationStarts'
-import { runGroupCompression, type CompletionStream } from '../src/brain/runEngine'
+import { runCard, runGroupCompression, type CompletionStream } from '../src/brain/runEngine'
 import { closedBoard, useGraph } from '../src/graph/store'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { Connection } from '../src/graph/types'
 import { words } from '../src/shared/words'
-import { restart, save, startAgainAfterRefusedSave, store, useLiveEido } from './fixtures/liveEido'
+import { agentEdits, onEachProfileMessage, restart, save, startAgainAfterRefusedSave, store, useLiveEido } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
-const { beginConversationRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen } = store()
+const {
+  beginConversationRunOnBoard, beginGroupDigestRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen,
+} = store()
 
 afterEach(() => {
   vi.restoreAllMocks()
-  useGraph.setState({ beginConversationRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen })
+  onEachProfileMessage(() => undefined)
+  useGraph.setState({
+    beginConversationRunOnBoard, beginGroupDigestRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen,
+  })
 })
 
 const open = async (ideaId: string) => {
@@ -76,13 +81,15 @@ function answers(during: (answer: number) => void | Promise<void> = () => {}) {
 
 function summaries(during: (summary: number) => void | Promise<void> = () => {}) {
   const instructions: string[] = []
-  const compactionStream: CompletionStream = async (instruction, { onChunk }) => {
+  const models: string[] = []
+  const compactionStream: CompletionStream = async (instruction, { model, onChunk }) => {
     const summary = instructions.push(instruction)
+    models.push(model)
     await during(summary)
     onChunk(`SUMMARY ${summary}`)
     return ''
   }
-  return { instructions, compactionStream }
+  return { instructions, models, compactionStream }
 }
 
 function whenAccessIsAsked(call: number, during: () => void | Promise<void>) {
@@ -226,17 +233,22 @@ it('writes the same events on a closed Board as on the open one', async () => {
 })
 
 it.each([
+  ['before anything is asked for', 1, 0],
   ['before the summary is asked for', 2, 0],
   ['while the summary is made', 0, 1],
 ])('compacts a Group once and uses it when the person leaves %s', async (_when, accessCall, summaryCall) => {
   const { conversation } = addConversation({ group: true })
-  whenAccessIsAsked(accessCall, () => open('second'))
-  const summary = summaries((made) => made === summaryCall ? open('second') : undefined)
+  const leave = async () => {
+    await open('second')
+    useModel('other-model')
+  }
+  whenAccessIsAsked(accessCall, leave)
+  const summary = summaries((made) => made === summaryCall ? leave() : undefined)
   const answer = answers()
   expect(await runConversation(conversation, { rounds: 1, stream: answer.stream, compactionStream: summary.compactionStream }))
     .toMatchObject({ ok: true, status: 'done' })
   expect(store().currentIdeaId).toBe('second')
-  expect(summary.instructions).toHaveLength(1)
+  expect(summary.models).toEqual(['synthetic-model'])
   expect(answer.instructions[0]).toContain('SUMMARY 1')
   await openAfterRestart('first')
   expect(statuses('groupDigest')).toEqual(['done'])
@@ -386,22 +398,147 @@ it('saves a remark and goes on when the person leaves right after sending it', a
 it('leaves nothing running when Eido closes while a Conversation starts on a closed Board', async () => {
   const { conversation } = addConversation()
   let closing = Promise.resolve()
+  let savedAtClose: string[] = []
+  const onMessageSaved = vi.fn()
   useGraph.setState({
     beginConversationRunOnBoard: async (...asked) => {
       const started = beginConversationRunOnBoard(...asked)
       await vi.waitFor(() => expect(closedBoard('first')?.runs).toHaveLength(1))
-      closing = stopAllConversations()
+      closing = stopAllConversations().then(() => { savedAtClose = savedStatuses() })
       return started
     },
   })
   const answer = answers()
-  const ended = runConversation(conversation, { stream: answer.stream })
+  const ended = runConversation(conversation, {
+    stream: answer.stream, leadingUserMessage: 'A remark that is not saved', onMessageSaved,
+  })
   await open('second')
   expect(await ended).toMatchObject({ ok: true, status: 'canceled' })
   await closing
+  expect(savedAtClose).toEqual(['canceled'])
+  expect(onMessageSaved).not.toHaveBeenCalled()
   expect(answer.instructions).toEqual([])
   await openAfterRestart('first')
   expect(statuses('conversation')).toEqual(['canceled'])
+})
+
+it('starts once when the save of its start fails after the closed Board has it', async () => {
+  const { conversation } = addConversation()
+  let starts = 0
+  useGraph.setState({
+    beginConversationRunOnBoard: (...asked) => {
+      starts += 1
+      onEachProfileMessage(() => {
+        if (savedStatuses().length === 0) return
+        onEachProfileMessage(() => undefined)
+        throw new Error('Synthetic save failure')
+      })
+      return beginConversationRunOnBoard(...asked)
+    },
+  })
+  const answer = answers()
+  const ended = runConversation(conversation, { rounds: 1, stream: answer.stream })
+  await open('second')
+  await ended
+  expect(starts).toBe(1)
+  expect(answer.instructions).toHaveLength(1)
+  expect(savedStatuses()).toHaveLength(1)
+})
+
+it('goes back to the chosen Group summary when a new one fails on a closed Board', async () => {
+  addConversation({ group: true })
+  const group = store().cards.find(({ kind }) => kind === 'group')!.id
+  const fact = store().cards.find(({ groupId }) => groupId === group)!.id
+  const { compactionStream } = summaries()
+  for (const text of ['FACT ONE', 'FACT TWO', 'FACT THREE']) {
+    store().setCardText(fact, text)
+    if (text !== 'FACT THREE') expect(await runGroupCompression(group, { stream: compactionStream })).toMatchObject({ status: 'done' })
+  }
+  const output = store().outputs[0]!
+  expect(output.versions).toHaveLength(2)
+  store().chooseVersion(output.id, output.versions[0]!.id)
+  whenAccessIsAsked(1, () => open('second'))
+  expect(await runGroupCompression(group, { stream: async () => { throw new Error('Synthetic failure') } })).toMatchObject({ ok: false })
+  expect(savedStatuses()).toEqual(['done', 'done', 'failed'])
+  await openAfterRestart('first')
+  expect(store().outputs[0]!.chosenVersionId).toBe(output.versions[0]!.id)
+})
+
+it('stops during its first answer when an agent deletes the Conversation on the closed Board', async () => {
+  const { conversation } = addConversation()
+  let signal: AbortSignal | undefined
+  const ended = runConversation(conversation, {
+    rounds: 2,
+    stream: async (_instruction, options) => {
+      signal = options.signal
+      await agentEdits('card', 'delete', conversation, '--idea', 'first')
+      await expect.poll(() => signal?.aborted).toBe(true)
+      return ''
+    },
+  })
+  await open('second')
+  expect(await ended).toMatchObject({ ok: true, status: 'canceled' })
+  expect(signal?.aborted).toBe(true)
+})
+
+it('sends nothing when the AI model of its Board changed before the person left', async () => {
+  const { conversation } = addConversation()
+  await runConversation(conversation, { rounds: 1, stream: answers().stream })
+  const answer = answers()
+  whenAccessIsAsked(1, async () => {
+    useModel('changed-model')
+    store().setCardText('first-note', 'Typed after the change')
+    await open('second')
+  })
+  const ended = runConversation(conversation, {
+    rounds: 1, stream: answer.stream, continueInVersionId: store().outputs[0]!.versions[0]!.id,
+  })
+  expect(await ended).toMatchObject({ ok: false, reason: 'plan-changed' })
+  expect(answer.instructions).toEqual([])
+  await openAfterRestart('first')
+  expect(statuses('conversation')).toEqual(['done'])
+})
+
+it('makes no Group summary on a closed Board after the person stopped the Conversation', async () => {
+  const { conversation } = addConversation({ group: true })
+  useGraph.setState({
+    beginGroupDigestRunOnBoard: (...asked) => {
+      cancelConversation(conversation, 'first')
+      return beginGroupDigestRunOnBoard(...asked)
+    },
+  })
+  const summary = summaries()
+  whenAccessIsAsked(2, () => open('second'))
+  expect(await runConversation(conversation, {
+    rounds: 1, stream: answers().stream, compactionStream: summary.compactionStream,
+  })).toMatchObject({ ok: true, status: 'canceled' })
+  expect(summary.instructions).toEqual([])
+  expect(savedStatuses()).toEqual([])
+})
+
+it('compacts no further Group for a single AI answer when the person leaves', async () => {
+  const { speaker } = addConversation()
+  const groups = ['One fact', 'Another fact'].map((text, index) => {
+    const group = store().addCard('group', { x: 900, y: 500 + index * 900 })
+    store().setCardTitle(group, `Facts ${index}`)
+    const fact = store().addCard('note', { x: 900, y: 520 + index * 900 })
+    store().setCardText(fact, text)
+    useGraph.setState(({ cards }) => ({ cards: cards.map((card) => card.id === fact ? { ...card, groupId: group } : card) }))
+    return link(group, speaker, { meta: { groupMode: 'compress' } })
+  })
+  useGraph.setState(({ connections }) => ({ connections: [...connections, ...groups] }))
+  let requests = 0
+  const outcome = await runCard(speaker, {
+    stream: async (_instruction, { onChunk }) => {
+      requests += 1
+      onChunk('SUMMARY')
+      await open('second')
+      return ''
+    },
+  })
+  expect(outcome.ok && outcome.status === 'done').toBe(false)
+  expect(requests).toBe(1)
+  expect(savedStatuses()).toHaveLength(1)
 })
 
 it('starts nothing on a closed Board after Eido asked to stop', async () => {
