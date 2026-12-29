@@ -1514,6 +1514,58 @@ describe('runConversation with a changed Group', () => {
     expect(fake.instructions).toEqual([])
   })
 
+  it('leaves no empty Result when it is stopped while a Card is shortened', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
+    longCard('one', 'LONG-ONE')
+    const fake = fakeStream()
+    const compactionStream = shortening(() => cancelConversation('conv'))
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toEqual({ ok: true, status: 'canceled', artifacts: [] })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(fake.instructions).toEqual([])
+    expect(useGraph.getState().runs).toEqual([])
+  })
+
+  it('says that the Board changed when the Conversation Card is deleted and the summary then fails', async () => {
+    changedGroup()
+    const compactionStream = vi.fn<CompletionStream>(async () => {
+      useGraph.getState().deleteCard('conv')
+      throw new AiError('unreachable')
+    })
+    expect(await runConversation('conv', { stream: fakeStream().stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+  })
+
+  it('goes on with a compacted Group when another Board is opened while a speaker gets its name', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({
+      currentIdeaId: 'one', cards: state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item),
+    }))
+    const fake = fakeStream()
+    await runConversation('conv', {
+      stream: fake.stream, compactionStream: compaction('NEW SUMMARY'),
+      generateSpeakerName: async () => {
+        useGraph.setState({ currentIdeaId: 'two', cards: [], connections: [], outputs: [], runs: [] })
+        return 'Critic'
+      },
+    })
+    expect(fake.instructions).toHaveLength(1)
+  })
+
+  it('stops only the Conversation of the Board that is named, not the one of the open Board', () => {
+    changedGroup()
+    useGraph.setState({ currentIdeaId: 'two' })
+    const { runId } = useGraph.getState().beginConversationRun('conv', {
+      model: 'synthetic-model', usedCardIds: [], usedConnectionIds: [], conversation: {
+        settings: { topic: '', style: 'debate', turnsPerParticipant: 1 }, participants: [], sharedContext: [], topLevelMods: [], turns: [],
+      },
+    })
+    const status = () => useGraph.getState().runs.find(({ id }) => id === runId)?.status
+    cancelConversation('conv', 'one')
+    expect(status()).toBe('running')
+    cancelConversation('conv', 'two')
+    expect(status()).toBe('canceled')
+  })
+
   it('does not call another fault a changed Board', async () => {
     changedGroup()
     const compile = vi.spyOn(runLifecycle, 'compileUnderBudget').mockRejectedValueOnce(new ContextOverflowError('too long'))

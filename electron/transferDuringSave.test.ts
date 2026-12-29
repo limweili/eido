@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished } from 'vitest'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
 import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
 import {
@@ -537,6 +537,25 @@ it.each([
   expect(after.cards.map(({ id }) => id)).toEqual(before.cards.map(({ id }) => id))
   expect(after).toMatchObject({ outputs: [], runs: [] })
   await expectSavingGoesOn(eido)
+})
+
+it('shows all the text when an answer goes on after a dialog, and saves nothing while the dialog is open', async () => {
+  const eido = await openConversation()
+  const answer = heldAnswer()
+  const talking = talk({ stream: answer.stream })
+  await answer.started
+  answer.write('Seen')
+  const { saveConversationProgress } = store()
+  let saves = 0
+  useGraph.setState({ saveConversationProgress: (...asked) => { saves += 1; return saveConversationProgress(...asked) } })
+  onTestFinished(() => useGraph.setState({ saveConversationProgress }))
+  eido.pick(undefined, () => answer.write(' and hidden'))
+  expect(await store().importIdeaFromNative()).toBe(false)
+  answer.write(' and later')
+  await expect.poll(() => conversationOn(store()).lines).toEqual(['Seen and hidden and later'])
+  expect(saves).toBe(0)
+  answer.end()
+  expect(await talking).toMatchObject({ status: 'done' })
 })
 
 it('keeps text that arrived behind a dialog when the person then stops the conversation', async () => {

@@ -970,9 +970,7 @@ async function runConversationVariation(
     if (mayWrite()) await settle('failed', message).catch(() => {})
   }
   const waitForBoard = async () => {
-    if (isProfileMutationAdmitted()) return
-    await useGraph.getState().waitForConversationBoard(ideaId)
-    if (ideaId === null && mayWrite() && useGraph.getState().currentIdeaId !== null) void stopWriting(controller)
+    if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(ideaId)
   }
   stopWatching = watchBoard(controller, {
     runId,

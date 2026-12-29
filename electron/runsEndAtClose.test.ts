@@ -1,4 +1,5 @@
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import * as aiAccess from '../src/brain/aiAccess'
 import { createAgentRunExecutor } from '../src/brain/agentRunExecutor'
 import { planAgentRunAdmission } from '../src/brain/agentRunSession'
 import { resolveConversation } from '../src/brain/conversationCompiler'
@@ -193,6 +194,23 @@ it('tells an agent which variation is done when the person leaves during the fir
   await restart()
   await store().loadIdea('first')
   expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
+})
+
+it('tells an agent that nothing is done when the person leaves before the first answer', async () => {
+  const target = addCards('askAi', 'conversation').at(-1)!
+  const { resolveEngineAiAccess } = aiAccess
+  const access = vi.spyOn(aiAccess, 'resolveEngineAiAccess').mockImplementationOnce(async (...asked) => {
+    await store().loadIdea('second')
+    return resolveEngineAiAccess(...asked)
+  })
+  onTestFinished(() => access.mockRestore())
+  let requests = 0
+  const { ended } = agentRuns(target, async () => { requests += 1; return '' }, 3)
+
+  expect(await ended).toMatchObject({
+    status: 'failed', executedStepIds: [], artifacts: [], error: AGENT_RUN_BOARD_LEFT_MESSAGE,
+  })
+  expect(requests).toBe(0)
 })
 
 it('tells an agent that the Board of its Conversation was deleted', async () => {

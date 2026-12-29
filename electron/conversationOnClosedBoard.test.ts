@@ -15,10 +15,10 @@ import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './
 
 const { refusedSaves } = useLiveEido()
 
-const { failRun, saveConversationProgress } = store()
+const { closedConversationGoesOn, failRun, finishRun, saveConversationProgress } = store()
 afterEach(() => {
   vi.restoreAllMocks()
-  useGraph.setState({ failRun, saveConversationProgress })
+  useGraph.setState({ closedConversationGoesOn, failRun, finishRun, saveConversationProgress })
 })
 
 type Step = (options: Parameters<ConversationStream>[1]) => void | Promise<void>
@@ -353,6 +353,80 @@ it.each([
   expect(statuses()).toEqual([status])
   cancelConversation(conversation)
   expect(statuses()).toEqual([isRefused ? 'canceled' : 'failed'])
+})
+
+it('does not give a speaker its new name again after the person removed it', async () => {
+  const nameOf = (id: string) => store().cards.find((card) => card.id === id)?.title ?? ''
+  const { speaker, ended } = startConversation({
+    1: async () => {
+      await open('first')
+      expect(nameOf(speaker)).toBe('Critic')
+      store().setCardTitle(speaker, '')
+      await open('second')
+    },
+  }, {
+    title: '',
+    generateSpeakerName: async () => {
+      await open('second')
+      return 'Critic'
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  await openAfterRestart('first')
+  expect(nameOf(speaker)).toBe('')
+  expect(texts()).toEqual(ALL_ANSWERS)
+})
+
+it('shows the whole answer when the open Board is deleted and Eido goes back to the Conversation', async () => {
+  const { ended } = startConversation({
+    1: () => open('second'),
+    2: async (options) => {
+      options.onChunk(' unseen')
+      await store().deleteIdea('second')
+      expect(store().currentIdeaId).toBe('first')
+      await expect.poll(texts).toEqual(['Start 1 end 1', 'Start 2 unseen'])
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+})
+
+it('asks for no more answers when its run is gone from the closed Board', async () => {
+  const { ended, instructions, signals } = startConversation({
+    1: async () => {
+      useGraph.setState({ saveConversationProgress: async () => 'gone' })
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(instructions).toHaveLength(1)
+  expect(signals[0]?.aborted).toBe(true)
+})
+
+it('does not take its run for deleted before the closed Board has it', async () => {
+  const { ended } = startConversation({
+    1: async ({ signal }) => {
+      useGraph.setState({ saveConversationProgress: async () => 'waiting', closedConversationGoesOn: () => false })
+      await open('second')
+      useGraph.setState(({ ideas }) => ({ ideas: [...ideas] }))
+      await new Promise((resolve) => { setTimeout(resolve, 5) })
+      expect(signal?.aborted).toBe(false)
+      useGraph.setState({ saveConversationProgress, closedConversationGoesOn })
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+})
+
+it('ends as failed, with every answer, when its end cannot be saved', async () => {
+  const { ended } = startConversation({
+    1: async () => {
+      useGraph.setState({ finishRun: () => Promise.reject(new Error('Synthetic save failure')) })
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ ok: false, reason: 'failed' })
+  await openAfterRestart('first')
+  expect(texts()).toEqual(ALL_ANSWERS)
+  expect(statuses()).toEqual(['failed'])
 })
 
 it('goes on when one save of its closed Board fails', async () => {
