@@ -12,6 +12,7 @@ export type ConversationProgress = Readonly<{
 }>
 
 type ConversationBoard = Pick<BoardCommitState, 'cards' | 'outputs' | 'runs'>
+type Card = ConversationBoard['cards'][number]
 
 export function conversationGoesOn(board: ConversationBoard, runId: string): boolean {
   const run = board.runs.find(({ id }) => id === runId)
@@ -24,6 +25,7 @@ export function applyConversationProgress(
   board: ConversationBoard,
   run: RunRecord,
   { messages, turns, turnsBefore, titles, participants }: ConversationProgress,
+  knownCards: readonly Card[] = board.cards,
 ): void {
   for (const { versions } of board.outputs) {
     const version = versions.find(({ id }) => id === run.producedVersionId)
@@ -38,18 +40,18 @@ export function applyConversationProgress(
       turns: [...run.conversation.turns.slice(0, turnsBefore), ...turns],
     }
   }
-  for (const card of board.cards) {
-    const title = titles.get(card.id)
-    if (title && !card.title?.trim()) card.title = title
-  }
+  const needsTitle = (card: Card) => titles.has(card.id) && !card.title?.trim()
+  if (!knownCards.some(needsTitle)) return
+  for (const card of board.cards) if (needsTitle(card)) card.title = titles.get(card.id)
 }
 
 export function applyConversationProgressTo(
   board: ConversationBoard,
   runId: string,
   progress: ConversationProgress,
+  knownCards: readonly Card[] = board.cards,
 ): boolean {
-  if (!conversationGoesOn(board, runId)) return false
-  applyConversationProgress(board, board.runs.find(({ id }) => id === runId)!, progress)
+  if (!conversationGoesOn({ cards: knownCards, outputs: board.outputs, runs: board.runs }, runId)) return false
+  applyConversationProgress(board, board.runs.find(({ id }) => id === runId)!, progress, knownCards)
   return true
 }

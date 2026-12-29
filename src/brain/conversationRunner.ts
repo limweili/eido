@@ -133,6 +133,7 @@ class LinkedGroupChanged extends Error {
 }
 
 const CLOSED_BOARD_SAVE_INTERVAL_MS = 5_000
+const CLOSED_BOARD_SAVE_ATTEMPTS = 3
 
 const activeRuns = createAbortRegistry()
 const writingRuns = new Map<AbortController, Readonly<{
@@ -882,7 +883,9 @@ async function runConversationVariation(
   let seenTranscript: readonly TranscriptMessage[] = currentTranscript(versionId)
   let isBehind = false
   let isSavedOnClosedBoard = false
-  let closedBoardSaveStartedAt = 0
+  let closedBoardSaves = 0
+  let closedBoardSaveEndedAt = 0
+  let failedSaves = 0
   const progress = () => ({
     messages: round.map((message) => ({ ...message })),
     turns: turns.map((turn) => ({ ...turn })),
@@ -902,10 +905,13 @@ async function runConversationVariation(
   const saveOnClosedBoard = async () => {
     isBehind = true
     if (useGraph.getState().currentIdeaId === ideaId) return
-    closedBoardSaveStartedAt = Date.now()
-    const outcome = await useGraph.getState().saveConversationProgress(runId, progress, ideaId).catch(() => 'waiting' as const)
+    closedBoardSaves += 1
+    const outcome = await useGraph.getState().saveConversationProgress(runId, progress, ideaId).catch(() => 'failed' as const)
+    closedBoardSaves -= 1
+    closedBoardSaveEndedAt = Date.now()
+    failedSaves = outcome === 'failed' ? failedSaves + 1 : 0
     if (outcome === 'saved') isSavedOnClosedBoard = true
-    if (outcome === 'gone') controller.abort()
+    if (outcome === 'gone' || failedSaves === CLOSED_BOARD_SAVE_ATTEMPTS) controller.abort()
   }
   const write = async (toOpenBoard: () => void) => {
     if (!mayWrite()) return
@@ -1109,7 +1115,8 @@ async function runConversationVariation(
           unwrittenText = ''
           isBehind = true
           showAll()
-          if (isBehind && Date.now() - closedBoardSaveStartedAt >= CLOSED_BOARD_SAVE_INTERVAL_MS) void saveOnClosedBoard()
+          const isSaveDue = !closedBoardSaves && Date.now() - closedBoardSaveEndedAt >= CLOSED_BOARD_SAVE_INTERVAL_MS
+          if (isBehind && isSaveDue) void saveOnClosedBoard()
           return
         }
         if (restarted) useGraph.getState().resetTranscriptMessage(versionId, message.id)

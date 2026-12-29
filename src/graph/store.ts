@@ -171,6 +171,7 @@ export {
 export { deriveIdeaVisualPreview } from './store/ideaPreviews'
 export { linkupKeyOf, hasLinkupKey } from './store/aiSettings'
 export { configureGraphApiCredential } from './store/credentials'
+export { closedBoard } from './store/profileSession'
 export {
   isActiveBoardReplacing,
   isProfileMutationAdmitted,

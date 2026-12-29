@@ -447,6 +447,31 @@ it('sends only the text of a closed Board and keeps the parts that did not chang
   for (const part of ['cards', 'connections', 'intentLog'] as const) expect(after[part]).toBe(before[part])
 })
 
+it('sends only what a Conversation of a closed Board adds, once its Cards have their names', async () => {
+  const profile = await openProfile()
+  const titles = new Map([['away-ask', 'Critic']])
+  const saveText = (text: string) => store().saveConversationProgress('away-run-talk', () => ({
+    messages: [{ id: 'away-line', speakerKind: 'participant', speakerName: 'One', text, turnNumber: 1, streaming: true }],
+    turns: [], turnsBefore: 0, titles,
+  }), 'away')
+
+  expect(await saveText('Hello all')).toBe('saved')
+  expect(profile.persistence.getCachedBoards().away!.cards.find(({ id }) => id === 'away-ask')?.title).toBe('Critic')
+  const before = profile.persistence.getCachedBoards().away!
+  const sent = profile.sent.length
+  expect(await saveText('Hello all of you')).toBe('saved')
+
+  expect(profile.sent).toHaveLength(sent + 1)
+  expect(profile.sent.at(-1)!.boardReplacements).toEqual({})
+  const delta = profile.sent.at(-1)!.boardDeltas!.away!
+  expect(delta).toHaveProperty('outputs')
+  for (const part of ['cards', 'connections', 'intentLog'] as const) {
+    expect(delta).not.toHaveProperty(part)
+    expect(profile.persistence.getCachedBoards().away![part]).toBe(before[part])
+  }
+  expect(JSON.stringify((await profile.readBoard('away')).outputs)).toContain('Hello all of you')
+})
+
 it('keeps its own copy of a closed Board that the caller cannot change later', async () => {
   const profile = await openProfile()
   let kept!: SavedBoard

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { createAgentRunExecutor } from '../src/brain/agentRunExecutor'
 import { planAgentRunAdmission } from '../src/brain/agentRunSession'
+import { resolveConversation } from '../src/brain/conversationCompiler'
 import { stopAllConversations } from '../src/brain/conversationRunner'
 import { InterruptedAnswerError } from '../src/brain/openRouter'
 import { runCard } from '../src/brain/runEngine'
@@ -134,4 +135,32 @@ it('keeps the text so far of an answer whose AI tool ends when Eido closes', asy
   expect(answers.requests()).toBe(1)
   expect(answersOnBoard()).toEqual(['Answer 1'])
   expect(store().runs.map(({ status }) => status)).toEqual(['failed'])
+})
+
+it.each(['first', 'last'])('goes on with the Conversation of an agent when the person leaves during its %s answer, and tells the agent the true end', async (leaveDuring) => {
+  const target = addCards('askAi', 'conversation').at(-1)!
+  const planned = resolveConversation(store().snapshot(), target).settings.turnsPerParticipant
+  const leaveAt = leaveDuring === 'first' ? 1 : planned
+  let requests = 0
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    const answer = requests += 1
+    onChunk(`Start ${answer}`)
+    if (answer === leaveAt) {
+      await store().loadIdea('second')
+      expect(store().currentIdeaId).toBe('second')
+    }
+    onChunk(` end ${answer}`)
+    return ''
+  })
+
+  const outcome = await ended
+  expect(outcome).toMatchObject({ status: 'done' })
+  expect(outcome.error).toBeUndefined()
+  expect(outcome.artifacts.map(({ kind }) => kind)).toEqual(['run-record', 'output-version'])
+  expect(requests).toBe(planned)
+  await save()
+  await restart()
+  await store().loadIdea('first')
+  expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
+  expect(store().outputs[0]!.versions[0]!.transcript).toHaveLength(planned)
 })

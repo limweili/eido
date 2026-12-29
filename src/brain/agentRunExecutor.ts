@@ -21,7 +21,7 @@ import {
   type ConversationOutcome,
   type ConversationStream,
 } from './conversationRunner'
-import { useGraph } from '../graph/store'
+import { closedBoard, useGraph } from '../graph/store'
 import { chosenVersion, isCutOffVersion } from '../graph/graphHelpers'
 import type { SavedBoard } from '../graph/types'
 
@@ -83,6 +83,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     if (authorityFailure) return failed(authorityFailure)
 
     const baseline = options.readLiveBoard()
+    if (baseline.ideaId !== request.ideaId) return failed('idea-not-live')
     if (!sameAdmission(request.admission, baseline.board, request.ideaId, request.targetCardId)) {
       return failed('plan-changed')
     }
@@ -102,7 +103,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         guardFailure = authority
         return false
       }
-      const current = options.readLiveBoard().board
+      const current = boardOf(request)!
       if (!validateExactArtifacts(current, inFlightArtifacts, request.actor)) {
         guardFailure = 'plan-changed'
         return false
@@ -143,7 +144,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         guardFailure = authority
         return false
       }
-      const current = options.readLiveBoard().board
+      const current = boardOf(request)!
       if (!recordOwnedArtifactChanges(current, outcomeArtifacts, request.actor, ownedChanges)) {
         guardFailure = 'plan-changed'
         return false
@@ -297,7 +298,13 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       return 'live-required'
     }
     if (!live) return 'live-required'
-    return options.readLiveBoard().ideaId === request.ideaId ? undefined : 'idea-not-live'
+    return boardOf(request) ? undefined : 'idea-not-live'
+  }
+
+  function boardOf({ ideaId, admission }: AgentRunExecutionRequest): SavedBoard | undefined {
+    const live = options.readLiveBoard()
+    if (live.ideaId === ideaId) return live.board
+    return admission.schedule.targetKind === 'conversation' ? closedBoard(ideaId) : undefined
   }
 }
 

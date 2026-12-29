@@ -13,7 +13,11 @@ import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './
 
 const { refusedSaves } = useLiveEido()
 
-afterEach(() => { vi.restoreAllMocks() })
+const { saveConversationProgress } = store()
+afterEach(() => {
+  vi.restoreAllMocks()
+  useGraph.setState({ saveConversationProgress })
+})
 
 type Step = (options: Parameters<ConversationStream>[1]) => void | Promise<void>
 
@@ -282,6 +286,74 @@ it('puts the text so far of a long answer in a copy of the closed Board', async 
   expect(inCopy).toEqual(['Start 1 end 1', 'Start 2 so far'])
   await openAfterRestart('first')
   expect(texts()).toEqual(['Start 1 end 1', 'Start 2 so far end 2', ALL_ANSWERS[2], ALL_ANSWERS[3]])
+})
+
+it('starts no second regular save of a long answer while one is on its way, and waits after its end', async () => {
+  let saves = 0
+  const { ended } = startConversation({
+    1: () => open('second'),
+    2: async (options) => {
+      let now = Date.now() + 6_000
+      vi.spyOn(Date, 'now').mockImplementation(() => now)
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      const endings: Promise<unknown>[] = []
+      useGraph.setState({
+        saveConversationProgress: (...progress) => {
+          saves += 1
+          const ending = held.then(() => saveConversationProgress(...progress))
+          endings.push(ending)
+          return ending
+        },
+      })
+      for (let chunk = 0; chunk < 3; chunk += 1) {
+        options.onChunk('.')
+        now += 6_000
+      }
+      expect(saves).toBe(1)
+      release()
+      await Promise.all(endings)
+      await Promise.resolve()
+      options.onChunk('.')
+      expect(saves).toBe(1)
+      now += 6_000
+      options.onChunk('.')
+      expect(saves).toBe(2)
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(saves).toBeGreaterThan(2)
+  await openAfterRestart('first')
+  expect(texts()?.[1]).toBe('Start 2..... end 2')
+})
+
+it('asks for no more answers when its closed Board cannot be saved again and again', async () => {
+  const { ended, instructions } = startConversation({
+    1: async () => {
+      useGraph.setState({ saveConversationProgress: () => Promise.reject(new Error('Synthetic save failure')) })
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(instructions).toHaveLength(1)
+  await openAfterRestart('first')
+  expect(texts()?.[0]).toBe('Start 1 end 1')
+  expect(statuses()).toEqual(['canceled'])
+})
+
+it('goes on when one save of its closed Board fails', async () => {
+  let failures = 0
+  const { ended } = startConversation({
+    1: async () => {
+      useGraph.setState({
+        saveConversationProgress: (...progress) => failures++ ? saveConversationProgress(...progress) : Promise.reject(new Error('Synthetic save failure')),
+      })
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  await openAfterRestart('first')
+  expect(texts()).toEqual(ALL_ANSWERS)
 })
 
 it('keeps the earlier rounds when the person continues a Conversation and opens another Board', async () => {

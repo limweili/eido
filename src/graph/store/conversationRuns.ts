@@ -19,7 +19,7 @@ import type { BoardSaving } from './boardSaving'
 import { applyConversationProgressTo, conversationGoesOn, type ConversationProgress } from './conversationProgress'
 import { cloneForLog } from './cardHelpers'
 import type { ProfileAuthority } from './profileAuthority'
-import { packagedProfilePersistence } from './profileSession'
+import { closedBoard } from './profileSession'
 import { cloneAiAccessPhases } from './runs'
 import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
@@ -270,15 +270,18 @@ export function createConversationRunActions(
 
     saveConversationProgress: async (runId, progress, ideaId) => {
       let outcome: 'saved' | 'waiting' | 'gone' = 'waiting'
-      const apply = (board: Parameters<typeof applyConversationProgressTo>[0]) => {
-        outcome = applyConversationProgressTo(board, runId, progress()) ? 'saved' : 'gone'
+      const apply = (
+        board: Parameters<typeof applyConversationProgressTo>[0],
+        knownCards?: Parameters<typeof applyConversationProgressTo>[3],
+      ) => {
+        outcome = applyConversationProgressTo(board, runId, progress(), knownCards) ? 'saved' : 'gone'
         return outcome === 'saved'
       }
       await mutateTargetIdeaBoard(
         ideaId,
         () => { writeBoardState((draft) => { apply(draft) }) },
         (board) => {
-          if (!apply(board)) return null
+          if (!apply(board, closedBoard(ideaId)?.cards)) return null
           board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
           return board
         },
@@ -288,7 +291,7 @@ export function createConversationRunActions(
     },
 
     closedConversationGoesOn: (runId, ideaId) => {
-      const board = packagedProfilePersistence()?.getCachedBoards?.()[ideaId]
+      const board = closedBoard(ideaId)
       return !board || conversationGoesOn(board, runId)
     },
 
