@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { Board } from './canvas/Board'
 import { BoardsPopover } from './canvas/BoardsPopover'
 import { EarlierCopyRow } from './canvas/EarlierCopies'
+import { MakeRoom } from './canvas/MakeRoom'
 import { HighlightsPanel } from './canvas/HighlightsPanel'
 import { renderedCardSize } from './canvas/renderPlanning'
 import { SaveStatusPopover, platformShortcut } from './canvas/SaveStatusPopover'
@@ -247,18 +248,17 @@ export function ProfileStartupSurface({ state }: { state: ProfileStartupState })
   }
 
   const failed = state === 'failed'
-  const tooLarge = profileStartupErrorKind === 'too-large'
-  const failedTitle = tooLarge ? words.profileChangeTooLargeTitle : words.profileUnavailableTitle
-  const failedHint = tooLarge ? words.profileChangeTooLargeHint : words.profileUnavailableHint
+  if (failed && profileStartupErrorKind === 'too-large') return <MakeRoom />
+
   return (
     <main className="app">
       <div className="board-wrap">
         <section className="empty" role={failed ? 'alert' : 'status'} aria-live="polite">
           <h2 className="t-display">
-            {failed ? failedTitle : words.profileLoadingTitle}
+            {failed ? words.profileUnavailableTitle : words.profileLoadingTitle}
           </h2>
           <p className="t-hint">
-            {failed ? failedHint : words.profileLoadingHint}
+            {failed ? words.profileUnavailableHint : words.profileLoadingHint}
           </p>
         </section>
       </div>

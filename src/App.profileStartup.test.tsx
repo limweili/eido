@@ -9,7 +9,7 @@ import { ProfileStartupSurface } from './App'
 import { BoardsPopover } from './canvas/BoardsPopover'
 import { useGraph } from './graph/store'
 import { PROFILE_CONTRACT_VERSIONS } from './persistence/profileServiceContract'
-import { words } from './shared/words'
+import { filesMissingFromExportMessage, words } from './shared/words'
 import { OverlayProvider } from './ui/overlays'
 
 afterEach(cleanup)
@@ -30,13 +30,69 @@ describe('installed Profile startup surfaces', () => {
     expect(screen.getByText(words.profileUnavailableHint)).toBeInTheDocument()
   })
 
-  it('says that the last change had no room when Eido is full', () => {
-    useGraph.setState({ profileStartupErrorKind: 'too-large' })
-    render(<ProfileStartupSurface state="failed" />)
-    useGraph.setState({ profileStartupErrorKind: null })
+  it.each([
+    ['deleted', true, words.boardDeletedForRoomTitle, words.boardDeletedForRoomHint],
+    ['not deleted', false, words.boardNotDeletedForRoomTitle, words.boardNotDeletedForRoomHint],
+  ])('deletes a Board only after a yes when a change had no room: %s', async (_name, works, title, hint) => {
+    const user = userEvent.setup()
+    const at = '2026-07-19T02:30:00.000Z'
+    const boardsToDeleteForRoom = () => [['photos', 12, 40, false], ['plan', 1, 0, true]].map(([id, cardCount, size, lastOpen]) => ({
+      id: id as string, name: 'Untitled idea', updatedAt: at,
+      cardCount: cardCount as number, roomUsed: (size as number) * 1024 * 1024, lastOpen: lastOpen as boolean,
+    }))
+    let finish = (_deleted: boolean) => {}
+    const deleteBoardAfterRefusedSave = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve }))
+    let finishBackup = (_result: { missingFiles: number }) => {}
+    const backUpAfterRefusedSave = vi.fn<() => Promise<{ missingFiles: number } | 'cancelled' | 'failed'>>()
+      .mockResolvedValueOnce('failed')
+      .mockResolvedValueOnce('cancelled')
+      .mockResolvedValueOnce({ missingFiles: 0 })
+      .mockResolvedValueOnce({ missingFiles: 2 })
+      .mockReturnValueOnce(new Promise((resolve) => { finishBackup = resolve }))
+    const before = useGraph.getState()
+    useGraph.setState({ profileStartupErrorKind: 'too-large', boardsToDeleteForRoom, deleteBoardAfterRefusedSave, backUpAfterRefusedSave })
+    render(<OverlayProvider><ProfileStartupSurface state="failed" /></OverlayProvider>)
+    const answer = async (name: string) => {
+      await user.click(screen.getByRole('button', { name: /^Delete Untitled idea, .* 12 cards · about 40 MB$/ }))
+      const question = await screen.findByRole('dialog')
+      expect(question).toHaveTextContent('Delete "Untitled idea"?')
+      expect(question).toHaveTextContent('12 cards · about 40 MB.')
+      expect(question).toHaveTextContent(words.boardDeleteForRoomConsequence)
+      await user.click(within(question).getByRole('button', { name }))
+    }
 
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeTitle)
     expect(screen.getByRole('alert')).toHaveTextContent(words.profileChangeTooLargeHint)
+    for (const said of [
+      words.backupForRoomFailed, '', words.backupForRoomSaved,
+      `${words.backupForRoomSaved} ${filesMissingFromExportMessage(2)}`,
+    ]) {
+      await user.click(screen.getByRole('button', { name: words.backupAllBoards }))
+      expect(screen.getByRole('status').textContent).toBe(said)
+    }
+    await user.click(screen.getByRole('button', { name: words.backupAllBoards }))
+    expect(screen.getByText(words.backupForRoomRunning)).toBeInTheDocument()
+    for (const button of screen.getAllByRole('button', { name: /^Delete / })) expect(button).toBeDisabled()
+    await act(async () => finishBackup({ missingFiles: 0 }))
+    await answer(words.cancel)
+    await vi.waitFor(() => expect(document.querySelector('[role=dialog]')).toBeNull())
+    expect(deleteBoardAfterRefusedSave).not.toHaveBeenCalled()
+
+    await answer(words.deleteIdea)
+    expect(await screen.findByText(words.deletingBoardForRoom)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /1 card · less than 1 MB · last open$/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: words.backupAllBoards })).toBeDisabled()
+    await act(async () => finish(works))
+    expect(screen.getByRole('alert')).toHaveTextContent(title)
+    expect(screen.getByRole('alert')).toHaveTextContent(hint)
+    expect(screen.getByRole('alert')).toHaveTextContent('Your last change was not saved.')
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(deleteBoardAfterRefusedSave.mock.calls).toEqual([['photos']])
+    useGraph.setState({
+      profileStartupErrorKind: null, boardsToDeleteForRoom: before.boardsToDeleteForRoom,
+      deleteBoardAfterRefusedSave: before.deleteBoardAfterRefusedSave,
+      backUpAfterRefusedSave: before.backUpAfterRefusedSave,
+    })
   })
 
   it('offers only verified recovery candidates and invokes the constrained restore action', async () => {

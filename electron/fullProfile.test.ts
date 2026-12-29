@@ -12,7 +12,7 @@ import {
 import { flushDeferredPackagedProfileState, profileRendererCheckpointPersistence } from '../src/graph/store/profileCapture'
 import { ASK_V3_META_KEY } from '../src/brain/askMode'
 import type { Card, SavedBoard } from '../src/graph/types'
-import { PROFILE_OPENING_MARGIN_BYTES, PROFILE_ROOM_BYTES } from '../src/persistence/profileRoom'
+import { PROFILE_OPENING_MARGIN_BYTES, PROFILE_ROOM_BYTES, profileRoomUsed } from '../src/persistence/profileRoom'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
 import { noteLinkPreviews } from '../src/shared/linkPreview'
 import { createInstalledProfileRouter } from './installedProfileRouter'
@@ -38,6 +38,7 @@ const limits = PROFILE_ROOM_BYTES as Record<'newFiles' | 'largeSave' | 'anySave'
 const AT = '2026-07-19T00:00:00.000Z'
 const roots: string[] = []
 const owners: SqliteProfileOwnerCoordinator[] = []
+let backupPath: string | undefined
 const store = () => useGraph.getState()
 
 const note = (id: string, text: string, extra: Partial<Card> = {}): Card => (
@@ -118,6 +119,8 @@ async function start(root: string, boards: Record<string, SavedBoard>) {
       onTerminalLoss: () => () => {},
     } as unknown as ProfileUtilityClient,
     trustedActorId: 'actor-trusted-owner',
+    choosePortableExportPath: async () => backupPath,
+    choosePortableRestorePath: async () => backupPath,
     createHydrationEpoch: () => nextId('epoch'),
     createIdentity: () => ({ clientTxnId: nextId('txn'), idempotencyKey: nextId('key'), committedAt: new Date().toISOString() }),
   })
@@ -314,6 +317,143 @@ it('can delete the only Board after a change was refused', async () => {
   const eido = await start(root, boards)
   await store().deleteIdea('only')
   expect(await eido.save()).toBeNull()
+  const saved = await eido.saved()
+  expect(saved.ideas).toMatchObject([{ id: saved.activeIdeaId, name: 'Untitled idea' }])
+  expect(saved.boards[saved.activeIdeaId]!.cards).toEqual([])
+  expect(await eido.close()).toBeLessThan(used)
+}, 60_000)
+
+it.each([
+  ['delete the open Board', 'open', ['other', 'third']],
+  ['delete another Board', 'other', ['open', 'third']],
+])('has a way out when what Eido adds by itself is refused at each start: %s', async (_name, deleted, left) => {
+  const links = Array.from({ length: 30 }, (_, index) => note(`link-${index}`, `https://example.com/${index}`))
+  const boards = {
+    open: board(links), other: board([note('long', 'w'.repeat(100_000))]), third: board([note('small', 'x')]),
+  }
+  const markLinks = () => links.forEach(({ id }, index) => {
+    const url = `https://example.com/${index}`
+    store().ensureNoteLinkPreview(id, url)
+    store().setLinkPreview(id, { url, status: 'fallback' })
+  })
+  const { root, used } = await savedProfile(boards)
+  const opened = await openedBytes(root, boards)
+  limitTo(used - 1_000)
+  limits.opens = opened + PROFILE_OPENING_MARGIN_BYTES + 1_000
+
+  const refused = await start(root, boards)
+  markLinks()
+  await store().deleteIdea(deleted)
+  expect(store().profileStartupErrorKind).toBe('too-large')
+  await refused.close()
+
+  const stopped = await start(root, boards)
+  markLinks()
+  expect(await stopped.save()).toBe('too-large')
+  expect(store().boardsToDeleteForRoom()).toMatchObject([
+    { id: 'other', cardCount: 1, lastOpen: false },
+    { id: 'open', cardCount: 30, lastOpen: true },
+    { id: 'third', cardCount: 1, lastOpen: false },
+  ])
+  expect(store().boardsToDeleteForRoom()[0]!.roomUsed).toBeGreaterThan(250_000)
+  const pressedTwice = [store().deleteBoardAfterRefusedSave(deleted), store().deleteBoardAfterRefusedSave('third')]
+  expect(await Promise.all(pressedTwice)).toEqual([true, false])
+  expect(store()).toMatchObject({ profileStartupState: 'failed', hydrated: false })
+  await stopped.close()
+
+  const eido = await start(root, boards)
+  expect(store().ideas.map(({ id }) => id)).toEqual(left)
+  if (deleted !== 'open') markLinks()
+  expect(await eido.save()).toBeNull()
+  expect((await eido.saved()).activeIdeaId).toBe(left[0])
+}, 60_000)
+
+it('lists the Boards to delete as they are saved, without the refused change', async () => {
+  const boards = {
+    open: board([note('typed', 'x'), note('removed', 'y')]), other: board([note('long', 'w'.repeat(5_000))]),
+  }
+  const { root, used } = await savedProfile(boards)
+  limitTo(used + 5_000)
+  const full = await start(root, boards)
+  store().setCardTitle('typed', 'saved')
+  expect(await full.save()).toBeNull()
+  let shown: ReturnType<ReturnType<typeof store>['boardsToDeleteForRoom']> | undefined
+  const stopWatching = useGraph.subscribe((state) => {
+    if (state.profileStartupErrorKind === 'too-large') shown ??= state.boardsToDeleteForRoom()
+  })
+  store().deleteCard('removed')
+  store().setCardTitle('typed', 't'.repeat(60_000))
+  store().deleteCard('typed')
+  expect(await full.save()).toBe('too-large')
+  expect(store().cards).toEqual([])
+  const { boards: onDisk } = await full.saved()
+  expect(onDisk.open!.cards.length).toBeGreaterThan(0)
+  stopWatching()
+  expect(shown).toEqual(store().boardsToDeleteForRoom())
+  expect(shown).toMatchObject(['other', 'open'].map((id) => ({
+    id, name: id, updatedAt: onDisk[id]!.updatedAt, cardCount: onDisk[id]!.cards.length, lastOpen: id === 'open',
+  })))
+  for (const { id, roomUsed } of shown!) {
+    expect(Math.abs(roomUsed - profileRoomUsed(onDisk[id]!))).toBeLessThan(1_000)
+  }
+}, 60_000)
+
+it('saves a full backup of every Board after a refused change, then still deletes one', async () => {
+  const boards = {
+    first: board([note('typed', 'x')]),
+    other: board([note('long', 'w'.repeat(5_000), { assets: [picture()] })]),
+  }
+  const { root, used } = await savedProfile(boards)
+  limitTo(used + 5_000)
+  const full = await start(root, boards)
+  expect(await store().backUpAfterRefusedSave()).toBe('failed')
+  await typeUntilRefused(full, 'typed')
+  backupPath = undefined
+  expect(await store().backUpAfterRefusedSave()).toBe('cancelled')
+  backupPath = path.join(root, 'kept.eido')
+  expect(await store().backUpAfterRefusedSave()).toEqual({ missingFiles: 0 })
+  rmSync(path.join(root, 'profile.sqlite.blobs', 'sha256'), { recursive: true })
+  backupPath = path.join(root, 'without-picture.eido')
+  expect(await store().backUpAfterRefusedSave()).toEqual({ missingFiles: 1 })
+  backupPath = path.join(root, 'kept.eido')
+  expect(await store().deleteBoardAfterRefusedSave('other')).toBe(true)
+  await full.close()
+
+  const eido = await start(root, boards)
+  expect(store().ideas.map(({ id }) => id)).toEqual(['first'])
+  expect(await store().restoreFullBackupFromNative()).toBe(true)
+  const restored = await eido.saved()
+  expect(Object.keys(restored.boards).sort()).toEqual(['first', 'other'])
+  expect(restored.boards.other!.cards[0]!.blocks[0]!.text).toBe('w'.repeat(5_000))
+}, 60_000)
+
+it('can delete one Board after another, and the only Board, after a refused change', async () => {
+  const boards = { first: board([note('typed', 'x')]), other: board([note('long', 'w'.repeat(5_000))]) }
+  const { root, used } = await savedProfile(boards)
+  limitTo(used + 5_000)
+  const full = await start(root, boards)
+  expect(await store().deleteBoardAfterRefusedSave('other')).toBe(false)
+  expect(store()).toMatchObject({ profileStartupState: 'ready', saveState: 'saved' })
+  await typeUntilRefused(full, 'typed')
+  expect(await store().deleteBoardAfterRefusedSave('other')).toBe(true)
+  const forgetBoardFolders = vi.fn(async () => undefined)
+  vi.stubGlobal('window', { eidoWorkspaces: { forgetBoardFolders } })
+  const deletedFirst = await store().deleteBoardAfterRefusedSave('first').finally(() => vi.unstubAllGlobals())
+  expect(deletedFirst).toBe(true)
+  expect(forgetBoardFolders.mock.calls).toEqual([['first']])
+  await full.close()
+
+  const one = { only: board([note('typed', 'x'), note('long', 'w'.repeat(5_000))]) }
+  const single = await savedProfile(one)
+  limitTo(single.used - 5_000)
+  limits.opens = await openedBytes(single.root, one) + 100
+  const stopped = await start(single.root, one)
+  store().setCardTitle('typed', 'more')
+  expect(await stopped.save()).toBe('too-large')
+  expect(await store().deleteBoardAfterRefusedSave('only')).toBe(true)
+  await stopped.close()
+
+  const eido = await start(root, boards)
   const saved = await eido.saved()
   expect(saved.ideas).toMatchObject([{ id: saved.activeIdeaId, name: 'Untitled idea' }])
   expect(saved.boards[saved.activeIdeaId]!.cards).toEqual([])

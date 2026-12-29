@@ -170,6 +170,8 @@ export type ProfileRendererPersistence = Readonly<{
   renameIdea(id: string, name: string): Promise<ProfileRendererHydration>
   renameCurrentIdea(name: string, targetIdeaId?: string): Promise<ProfileRendererHydration>
   deleteIdea(id: string, options?: Readonly<{ inOneSave?: boolean }>): Promise<ProfileRendererHydration>
+  openSavedProfileAfterRefusedSave?(): Promise<ProfileRendererPersistence>
+  getBoardsBeforeRefusedSave?(): Readonly<Record<string, SavedBoard>>
   duplicateIdea(sourceIdeaId: string, name?: string): Promise<ProfileRendererLifecycleResult>
   duplicateCurrentIdea(name?: string): Promise<ProfileRendererLifecycleResult>
   exportPortable(request: ProfileRendererPortableExportRequest): Promise<ProfileBridgePortableExportResult>
@@ -728,6 +730,7 @@ export function createProfileRendererPersistence(
   let projection: RendererProfileProjection | undefined
   let boardsCache: Readonly<Record<string, SavedBoard>> | undefined
   let serverBoards: Readonly<Record<string, SavedBoard>> | undefined
+  let boardsBeforeActiveSave: Readonly<Record<string, SavedBoard>> | undefined
   let templateSources: Readonly<Record<string, Readonly<{
     mod: ProfileModDocument
     revision: ProfileModTemplateRevision
@@ -980,6 +983,7 @@ export function createProfileRendererPersistence(
     const wholeProjection = (addsBoard && withWholeClosedBoards(queuedProjection, submittedBoards))
       || queuedProjection
     const submittedProjection = withoutOutdatedOrigins(wholeProjection, submittedBoards, savedTemplates)
+    boardsBeforeActiveSave = serverBoards
     serverBoards = submittedBoards
     const originIds = Object.keys(submittedProjection.newModOrigins)
     for (const originId of originIds) {
@@ -989,6 +993,7 @@ export function createProfileRendererPersistence(
     const task = settleCommit(generation, submittedProjection, submittedBoards)
       .finally(() => {
         activeCommit = undefined
+        if (!terminalError) boardsBeforeActiveSave = undefined
         if (!terminalError && queuedCommit) {
           const next = queuedCommit
           queuedCommit = undefined
@@ -2555,6 +2560,26 @@ export function createProfileRendererPersistence(
           throw error
         }
       })
+    },
+    getBoardsBeforeRefusedSave() {
+      return boardsBeforeActiveSave ?? serverBoards ?? Object.freeze({})
+    },
+    async openSavedProfileAfterRefusedSave() {
+      if (terminalError?.failure?.code !== 'idea-remap-too-large') {
+        throw new ProfileRendererPersistenceError('Only a refused save lets the saved Profile be opened again')
+      }
+      const saved = createProfileRendererPersistence(bridge, options)
+      saved.connectStateSink(Object.freeze({
+        applyHydration: () => undefined,
+        applyAuthoritativeUpdate: ({ revision: current }: ProfileRendererAuthoritativeUpdate) => (
+          Object.freeze({ status: 'blocked' as const, revision: current })
+        ),
+        admitHydration: () => undefined,
+        applySaveStatus: () => undefined,
+        applyTerminalFailure: () => undefined,
+      }))
+      await saved.hydrate()
+      return saved
     },
     async duplicateIdea(sourceIdeaId, name) {
       return enqueueCatalogOp(() => withLifecycleCheckpoint(

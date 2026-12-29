@@ -22,6 +22,34 @@
 .empty--recovery > * {
   flex-shrink: 0;
 }
+.make-room-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.make-room-boards {
+  display: grid;
+  width: min(420px, 100%);
+  gap: var(--e-sp-2);
+}
+.make-room-boards > .e-button,
+.make-room-boards > p {
+  justify-self: center;
+}
+.make-room-boards .idea-row {
+  min-width: 0;
+  justify-content: space-between;
+}
+.make-room-board {
+  display: grid;
+  min-width: 0;
+  text-align: start;
+}
+.make-room-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .empty-ghost {
   display: block;

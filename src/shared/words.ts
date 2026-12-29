@@ -111,7 +111,17 @@ export const words = {
     'Eido has no room for that, so nothing was added. To make room, delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
   profileChangeTooLargeTitle: "Eido couldn't save your last change.",
   profileChangeTooLargeHint:
-    'Eido has no room for it. Close Eido and open it again. Then delete a Board, or remove pictures and files from Cards. Deleting a Card makes no room.',
+    'Eido has no room for it. Delete a Board here. Or close Eido, open it again, and remove pictures and files from Cards. Deleting a Card makes no room.',
+  boardDeleteForRoomConsequence:
+    "This deletes its Cards, its history and the files AI saved for it. You can't undo this. To keep a copy of its Cards and history, back up all Boards first. The files AI saved for it are not in a backup, and you can't get those files back. Folders you added are not affected.",
+  backupForRoomRunning: 'Backing up',
+  backupForRoomSaved: 'The backup is saved.',
+  backupForRoomFailed: "Eido couldn't save a backup. Your Boards are still here.",
+  boardDeletedForRoomTitle: 'The Board is deleted.',
+  boardDeletedForRoomHint: 'Your last change was not saved. Close Eido and open it again. If there is still no room, Eido stops here again, and you can delete another Board.',
+  boardNotDeletedForRoomTitle: "Eido couldn't delete that Board.",
+  boardNotDeletedForRoomHint: 'Your last change was not saved. Close Eido, open it again and try again.',
+  deletingBoardForRoom: 'Deleting',
   profileRecoveryTitle: 'Your Ideas need repair.',
   profileRecoveryHint: 'Choose an earlier copy, or a backup file you saved, to reopen them.',
   profileRecoveryEmpty: 'No earlier copy is available on this computer.',
@@ -853,6 +863,16 @@ export function ideaCardCountLabel(count: number) {
 
 export function boardCreateFromSearchLabel(name: string) {
   return `Create "${name}"`
+}
+
+export function boardForRoomDetails(when: string, cardCount: number, bytes: number, lastOpen: boolean) {
+  const megabytes = Math.round(bytes / (1024 * 1024))
+  return [
+    when,
+    ideaCardCountLabel(cardCount),
+    megabytes < 1 ? 'less than 1 MB' : `about ${megabytes} MB`,
+    lastOpen && 'last open',
+  ].filter(Boolean).join(' · ')
 }
 
 export function boardWindowCountLabel(boardCount: number, cardCount: number) {

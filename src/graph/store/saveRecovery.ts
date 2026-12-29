@@ -1,4 +1,7 @@
+import { newId } from '../../shared/ids'
 import { saveIdeaBoard } from '../save'
+import { profileRoomUsed } from '../../persistence/profileRoom'
+import type { ProfileRendererPersistence } from '../profileRendererPersistence'
 import type { SetGraph, GetGraph } from './types'
 import { packagedDeletingIds, sessionModOrigins, stagedModOrigins, shared } from './sharedState'
 import type { BoardSaving } from './boardSaving'
@@ -8,10 +11,22 @@ import { flushDeferredPackagedProfileState, schedulePackagedProfileState } from 
 import { packagedProfilePersistence } from './profileSession'
 import { trackActiveProfileTransition } from './profileTransitions'
 
+export type BoardToDeleteForRoom = Readonly<{
+  id: string
+  name: string
+  updatedAt: string
+  cardCount: number
+  roomUsed: number
+  lastOpen: boolean
+}>
+
 export type SaveRecoveryActions = {
   retrySave: () => Promise<void>
   restoreProfileRecovery: (candidateId: string) => Promise<void>
   startFreshProfile: () => Promise<void>
+  boardsToDeleteForRoom: () => readonly BoardToDeleteForRoom[]
+  deleteBoardAfterRefusedSave: (id: string) => Promise<boolean>
+  backUpAfterRefusedSave: () => Promise<Readonly<{ missingFiles: number }> | 'cancelled' | 'failed'>
 }
 
 export function createSaveRecoveryActions(
@@ -25,6 +40,20 @@ export function createSaveRecoveryActions(
     reconcilePackagedProfileAuthority,
   }: BoardSaving & FollowUpDestinations & ProfileAuthority,
 ): SaveRecoveryActions {
+  let savedProfileIsOpen = false
+  const withSavedProfile = async <Result>(use: (saved: ProfileRendererPersistence) => Promise<Result>): Promise<Result | null> => {
+    if (savedProfileIsOpen) return null
+    savedProfileIsOpen = true
+    try {
+      const saved = await packagedProfilePersistence()?.openSavedProfileAfterRefusedSave?.()
+      return saved ? await use(saved) : null
+    } catch {
+      return null
+    } finally {
+      savedProfileIsOpen = false
+    }
+  }
+
   return {
     retrySave: async () => {
       const profilePersistence = packagedProfilePersistence()
@@ -97,6 +126,37 @@ export function createSaveRecoveryActions(
           })
         }
       }, { replacesActiveBoard: true })
+    },
+
+    boardsToDeleteForRoom: () => {
+      const boards = packagedProfilePersistence()?.getBoardsBeforeRefusedSave?.() ?? {}
+      const { ideas, currentIdeaId } = get()
+      return ideas.flatMap(({ id, name }) => {
+        const board = boards[id]
+        return board ? [{
+          id,
+          name,
+          updatedAt: board.updatedAt,
+          cardCount: board.cards.length,
+          roomUsed: profileRoomUsed(board),
+          lastOpen: id === currentIdeaId,
+        }] : []
+      }).sort((left, right) => right.roomUsed - left.roomUsed)
+    },
+
+    deleteBoardAfterRefusedSave: async (id) => {
+      const hydration = await withSavedProfile((saved) => saved.deleteIdea(id, { inOneSave: true }))
+      if (!hydration) return false
+      if (typeof window !== 'undefined') {
+        void window.eidoWorkspaces?.forgetBoardFolders?.(id).catch(() => undefined)
+      }
+      return true
+    },
+
+    backUpAfterRefusedSave: async () => {
+      const result = await withSavedProfile((saved) => saved.exportPortable({ operationId: newId('profile-export') }))
+      if (!result) return 'failed'
+      return 'cancelled' in result ? 'cancelled' : { missingFiles: result.missingFiles }
     },
 
     startFreshProfile: async () => {
