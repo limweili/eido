@@ -1015,6 +1015,7 @@ describe('installed Profile store wiring', () => {
     if (activeRun) {
       activeRun.status = 'running'
       delete activeRun.finishedAt
+      initialBoard.intentLog = initialBoard.intentLog?.filter(({ type }) => type !== 'run.completed')
     }
     const streamedChunk = ' streamed after begin'
     const { persistence, bridge, submitted, publish } = await openLiveProfile(initial)

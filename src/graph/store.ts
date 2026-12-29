@@ -1,6 +1,7 @@
 import { canBeAiConnection, withoutAiParticipant, type WireRole } from './aiConnection'
 import { aiWireWouldOverfillRoom } from './aiRoomCapacity'
 import { create } from 'zustand'
+import { withRecordedRunEnds } from './store/endedRuns'
 import {
   migrateRoomWires,
   roomParticipants,
@@ -279,7 +280,7 @@ export type GraphState = {
   & ConversationRunActions
 
 function normalizeBoardForRuntime(board: SavedBoard, liveCard?: (id: string) => Card | undefined): SavedBoard {
-  const base = migrateRoomWires(makeSavedBoard(board))
+  const base = withRecordedRunEnds(migrateRoomWires(makeSavedBoard(board)))
   const { cards, highlights, highlightTags } = migrateLegacyHighlights(base)
   const outputs = settleBoardFollowUps(base.outputs)
   return repairAskToAskConnections({

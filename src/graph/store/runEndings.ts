@@ -87,7 +87,7 @@ function stoppedRun(run: RunRecord): RunRecord {
   return { ...run, status: 'canceled', finishedAt: new Date().toISOString() }
 }
 
-function versionOfEndedRun(version: OutputVersion, run: RunRecord): OutputVersion {
+export function versionOfEndedRun(version: OutputVersion, run: RunRecord): OutputVersion {
   return {
     ...version,
     provisional: true,
