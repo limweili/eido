@@ -107,10 +107,11 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
   const [copied, setCopied] = useState(false)
   const [copiedFollowUpMessageId, setCopiedFollowUpMessageId] = useState<string | null>(null)
   const [varying, setVarying] = useState(false)
-  const [stoppedTry, setStoppedTry] = useState<{ reason: string; newestRunId?: string } | null>(null)
-  const variationError = stoppedTry && (!latestAskRun || stoppedTry.newestRunId === latestAskRun.id) ? stoppedTry.reason : null
+  const [stoppedTry, setStoppedTry] = useState<{ reason: string; earlierRunIds: ReadonlySet<string> } | null>(null)
+  if (stoppedTry && latestAskRun && !stoppedTry.earlierRunIds.has(latestAskRun.id)) setStoppedTry(null)
+  const variationError = stoppedTry?.reason ?? null
   const setVariationError = (reason: string | null) => {
-    setStoppedTry(reason === null ? null : { reason, newestRunId: newestAskRun(useGraph.getState(), askAiCardId)?.id })
+    setStoppedTry(reason === null ? null : { reason, earlierRunIds: new Set(useGraph.getState().runs.map((run) => run.id)) })
   }
   const [setupOpen, setSetupOpen] = useState(false)
   const [confirmVariationDepth, setConfirmVariationDepth] = useState<ResearchReasoningDepth | null>(null)
