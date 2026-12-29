@@ -516,7 +516,7 @@ it('makes no Group summary on a closed Board after the person stopped the Conver
   expect(savedStatuses()).toEqual([])
 })
 
-it('compacts no further Group for a single AI answer when the person leaves', async () => {
+it.each([['before', 0], ['during', 1]])('compacts no further Group for a single AI answer when the person leaves %s the first summary', async (when, summariesPaid) => {
   const { speaker } = addConversation()
   const groups = ['One fact', 'Another fact'].map((text, index) => {
     const group = store().addCard('group', { x: 900, y: 500 + index * 900 })
@@ -527,18 +527,19 @@ it('compacts no further Group for a single AI answer when the person leaves', as
     return link(group, speaker, { meta: { groupMode: 'compress' } })
   })
   useGraph.setState(({ connections }) => ({ connections: [...connections, ...groups] }))
+  if (when === 'before') whenAccessIsAsked(1, () => open('second'))
   let requests = 0
   const outcome = await runCard(speaker, {
     stream: async (_instruction, { onChunk }) => {
       requests += 1
       onChunk('SUMMARY')
-      await open('second')
+      if (when === 'during') await open('second')
       return ''
     },
   })
   expect(outcome.ok && outcome.status === 'done').toBe(false)
-  expect(requests).toBe(1)
-  expect(savedStatuses()).toHaveLength(1)
+  expect(requests).toBe(summariesPaid)
+  expect(savedStatuses()).toHaveLength(summariesPaid)
 })
 
 it('starts nothing on a closed Board after Eido asked to stop', async () => {

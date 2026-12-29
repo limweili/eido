@@ -11,6 +11,7 @@ import {
   type ConversationRunOptions,
   type ConversationStream,
 } from '../src/brain/conversationRunner'
+import { runCard } from '../src/brain/runEngine'
 import { userMessage } from '../src/brain/transcript'
 import { rememberRunsLeftRunning } from '../src/graph/store/endedRuns'
 import type { ConversationProvenance, SavedBoard, TranscriptMessage } from '../src/graph/types'
@@ -561,6 +562,42 @@ it.each([
   expect(await talk(options)).toMatchObject({ status: 'done' })
   expect(summaries).toBe(1)
   await expectSavingGoesOn(eido)
+})
+
+it('compacts no further Group for a single AI answer when a restore starts after the first summary', async () => {
+  const eido = await openConversation()
+  for (const id of ['one', 'two']) {
+    const group = store().addCard('group', { x: -800, y: id === 'one' ? 0 : 900 })
+    store().setCardTitle(group, `Facts ${id}`)
+    const fact = store().addCard('note', { x: -800, y: id === 'one' ? 20 : 920 })
+    store().setCardText(fact, `SYNTHETIC-FACT ${id}`)
+    useGraph.setState(({ cards, connections }) => ({
+      cards: cards.map((card) => card.id === fact ? { ...card, groupId: group } : card),
+      connections: [...connections, {
+        id: `facts-${id}`, from: { cardId: group }, to: { cardId: 'speaker' }, strength: 'strong', polarity: 'helps', role: 'feeds',
+        meta: { groupMode: 'compress' },
+      }],
+    }))
+  }
+  await expectSavingGoesOn(eido)
+  const restore = await restoreFrom['a full backup']!(eido)
+  const { finishRun } = store()
+  onTestFinished(() => useGraph.setState({ finishRun }))
+  let restoring: Promise<unknown> = Promise.resolve()
+  useGraph.setState({
+    finishRun: async (...asked) => {
+      await finishRun(...asked)
+      restoring = restore()
+    },
+  })
+  let requests = 0
+  const outcome = await runCard('speaker', {
+    stream: async (_instruction, { onChunk }) => { requests += 1; onChunk('SUMMARY'); return '' },
+  })
+  expect(await restoring).toBe(true)
+  expect(outcome).toMatchObject({ ok: false, reason: 'plan-changed' })
+  expect(requests).toBe(1)
+  expect(await eido.savedBoard('running')).toMatchObject({ outputs: [], runs: [] })
 })
 
 it.each([1, 2])('compacts a Group and goes on when an import is cancelled at step %i of the preparation', async (step) => {

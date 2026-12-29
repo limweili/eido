@@ -949,7 +949,6 @@ async function runConversationVariation(
           ? await store.continueConversationRunOnBoard(onBoard, continuation, mayStart)
           : await store.beginConversationRunOnBoard(onBoard, conversationCardId, init, mayStart)
         if (!started) continue
-        if (controller.signal.aborted) await useGraph.getState().cancelRun(started.runId, onBoard).catch(() => {})
         return started
       } catch {
         failures += 1
@@ -979,7 +978,7 @@ async function runConversationVariation(
   const unsavedTitles = new Map<string, string>()
   let seenTranscript: readonly TranscriptMessage[] = currentTranscript(ideaId, versionId)
   let isBehind = false
-  let isSavedOnClosedBoard = useGraph.getState().currentIdeaId !== ideaId
+  let isSavedOnClosedBoard = false
   let closedBoardSaves = 0
   let closedBoardSaveEndedAt = 0
   let failedSaves = 0
