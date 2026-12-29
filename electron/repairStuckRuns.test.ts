@@ -566,3 +566,19 @@ it('goes back to a kept broken-off answer when the later variation is half writt
   expect(store().outputs[0]!.versions.map(({ text }) => text)).toEqual(['Kept half', 'Broken'])
   expect(store().outputs[0]!.chosenVersionId).toBe(first.versionId)
 })
+
+it('goes back to the whole answer, not to a later one that failed before, when the newest is half written', async () => {
+  const whole = await answered('Whole')
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const again = () => store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  await store().failRun(again().runId, 'errConnectionLost', BOARD, { keptText: 'Failed before' })
+  store().appendVersionText(again().versionId, 'Broken', BOARD)
+  await save()
+  await restart()
+
+  expect(store().outputs[0]!.versions.map(({ text }) => text)).toEqual(['Whole', 'Failed before', 'Broken'])
+  expect(store().outputs[0]!.chosenVersionId).toBe(whole.versionId)
+})
