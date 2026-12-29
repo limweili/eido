@@ -16,6 +16,7 @@ import { words } from './shared/words'
 import { OverlayProvider } from './ui/overlays'
 import { registerProfileAgentMutationBarrierHandler } from './desktop/profileAgentMutationBarrier'
 import { registerProfileAgentRunRendererRuntime } from './desktop/profileAgentRunRendererRuntime'
+import { stopWorkAtClose } from './desktop/stopWorkAtClose'
 
 const rootElement = document.getElementById('root')!
 const root = createRoot(rootElement)
@@ -82,16 +83,19 @@ async function bootstrap(): Promise<void> {
         },
         flush: () => selection.persistence.flush(),
       })
+      const closing = stopWorkAtClose({
+        bridge: window.eidoClosing,
+        drainAgentRuns: agentRunRuntime.drain,
+        waitForBoardChanges: store.waitForActiveProfileTransition,
+        saveClosedBoards: () => store.useGraph.getState().flushBackgroundIdeaWrites(),
+        freezeBoardChanges: store.freezeProfileRendererMutationAdmissionForUpdate,
+      })
       registerProfileRendererCheckpointHandler(
         window,
         store.profileRendererCheckpointPersistence(),
         () => store.captureCurrentProfileRendererCommitState(),
         {
-          prepareForCheckpoint: async () => {
-            await agentRunRuntime.drain()
-            await store.waitForActiveProfileTransition()
-            await store.useGraph.getState().flushBackgroundIdeaWrites()
-          },
+          prepareForCheckpoint: closing.prepareForCheckpoint,
           failureIsShown: () => (
             failClosedStartupIsShown || store.useGraph.getState().profileStartupState === 'failed'
           ),
@@ -105,7 +109,7 @@ async function bootstrap(): Promise<void> {
         {
           acquireExecutionLease: agentRunRuntime.acquireAuthoritativeMutationLease,
           waitForRendererTransition: store.waitForActiveProfileTransition,
-          freezeMutationAdmission: store.freezeProfileRendererMutationAdmissionForUpdate,
+          freezeMutationAdmission: closing.freezeMutationAdmission,
           onTerminalFailure: renderFailClosedStartup,
         },
       )

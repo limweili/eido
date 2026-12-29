@@ -1,5 +1,5 @@
 import { isProfileIntentActorId } from '../../persistence/profileIntentActor'
-import type { Card, CardAuthorship } from '../types'
+import type { Card, CardAuthorship, SavedBoard } from '../types'
 import { getActorId } from '../commitFunnel'
 import type {
   ProfileRendererPersistence,
@@ -21,6 +21,10 @@ export function packagedProfilePersistence(): ProfileRendererPersistence | undef
   return shared.configuredPersistenceSelection?.kind === 'packaged-profile'
     ? shared.configuredPersistenceSelection.persistence
     : undefined
+}
+
+export function closedBoard(ideaId: string | null): SavedBoard | undefined {
+  return ideaId === null ? undefined : packagedProfilePersistence()?.getCachedBoards?.()[ideaId]
 }
 
 export function requirePackagedProfilePersistence(): ProfileRendererPersistence {
