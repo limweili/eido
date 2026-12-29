@@ -17,14 +17,16 @@ import { agentEdits, onEachProfileMessage, restart, save, startAgainAfterRefused
 
 const { refusedSaves } = useLiveEido()
 const {
-  beginConversationRunOnBoard, beginGroupDigestRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen,
+  beginConversationRunOnBoard, beginGroupDigestRunOnBoard, continueConversationRunOnBoard, saveConversationProgress,
+  setKeyPromptOpen,
 } = store()
 
 afterEach(() => {
   vi.restoreAllMocks()
   onEachProfileMessage(() => undefined)
   useGraph.setState({
-    beginConversationRunOnBoard, beginGroupDigestRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen,
+    beginConversationRunOnBoard, beginGroupDigestRunOnBoard, continueConversationRunOnBoard, saveConversationProgress,
+    setKeyPromptOpen,
   })
 })
 
@@ -462,6 +464,26 @@ it('goes back to the chosen Group summary when a new one fails on a closed Board
   expect(savedStatuses()).toEqual(['done', 'done', 'failed'])
   await openAfterRestart('first')
   expect(store().outputs[0]!.chosenVersionId).toBe(output.versions[0]!.id)
+})
+
+it.each([['begins', true, 0], ['ends', false, 1]])('asks for no further answer when the person stops while a closed Board saves that an answer %s', async (_when, isWriting, requests) => {
+  const { conversation } = addConversation()
+  useGraph.setState({
+    saveConversationProgress: async (runId, progress, ideaId) => {
+      const { messages } = progress()
+      const outcome = await saveConversationProgress(runId, progress, ideaId)
+      if (messages.length && messages.at(-1)!.streaming === isWriting) cancelConversation(conversation, 'first')
+      return outcome
+    },
+  })
+  const answer = answers()
+  const ended = runConversation(conversation, { rounds: 2, stream: answer.stream })
+  await open('second')
+  expect(await ended).toMatchObject({ ok: true, status: 'canceled' })
+  expect(answer.instructions).toHaveLength(requests)
+  await openAfterRestart('first')
+  expect(statuses('conversation')).toEqual(['canceled'])
+  expect(store().runs[0]!.conversation!.turns).toHaveLength(1)
 })
 
 it('stops during its first answer when an agent deletes the Conversation on the closed Board', async () => {

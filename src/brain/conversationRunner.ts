@@ -626,7 +626,6 @@ async function runAdmittedConversation(
         if (plannedReplies(board, conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
         const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, resultVersionId, admission.settings)
         if (stoppedVariation) return afterEarlierVersions(stoppedVariation)
-        if (isGone(conversationCardId, resultVersionId, ideaId)) return afterEarlierVersions(whyGone(ideaId))
       }
       try {
         last = await runConversationVariation(
@@ -1053,7 +1052,6 @@ async function runConversationVariation(
     isSavedOnClosedBoard: () => isSavedOnClosedBoard,
     onSeen: (transcript) => { seenTranscript = transcript },
     onClosed: () => {
-      isSavedOnClosedBoard = false
       if (mayWrite()) void saveOnClosedBoard()
     },
     onOpened: () => void waitForBoard().then(() => { if (mayWrite()) showAll() }),

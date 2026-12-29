@@ -7,6 +7,7 @@ import { createProfileRendererPersistence } from '../src/graph/profileRendererPe
 import { configureGraphPersistence, isProfileMutationAdmitted, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
 import {
   cancelConversation,
+  makeConversationVariations,
   runConversation,
   type ConversationRunOptions,
   type ConversationStream,
@@ -562,6 +563,42 @@ it.each([
   expect(await talk(options)).toMatchObject({ status: 'done' })
   expect(summaries).toBe(1)
   await expectSavingGoesOn(eido)
+})
+
+it.each([
+  { gone: 'the first one', isNewCard: false },
+  { gone: 'the Conversation Card', isNewCard: true },
+])('makes no further variation when a restore takes away $gone', async ({ isNewCard }) => {
+  const eido = await openConversation()
+  const restore = await restoreFrom['a full backup']!(eido)
+  const conversationCard = isNewCard ? store().addCard('conversation', { x: 0, y: 900 }) : 'talk'
+  if (isNewCard) {
+    useGraph.setState(({ connections }) => ({
+      connections: [...connections, {
+        id: 'speaks-too', from: { cardId: 'speaker' }, to: { cardId: conversationCard },
+        strength: 'strong', polarity: 'helps', role: 'feeds',
+      }],
+    }))
+  }
+  const { finishConversationRun } = store()
+  onTestFinished(() => useGraph.setState({ finishConversationRun }))
+  let requests = 0
+  let requestsForOne = 0
+  let restoring: Promise<unknown> = Promise.resolve()
+  useGraph.setState({
+    finishConversationRun: (runId) => {
+      finishConversationRun(runId)
+      requestsForOne = requests
+      restoring = restore()
+    },
+  })
+  const outcome = await makeConversationVariations(conversationCard, 2, {
+    stream: async (...asked) => { requests += 1; return answerWith(`Answer ${requests}`)(...asked) },
+  })
+  expect(await restoring).toBe(true)
+  expect(outcome).toMatchObject({ ok: true, status: 'canceled' })
+  expect(requests).toBe(requestsForOne)
+  expect(await eido.savedBoard('running')).toMatchObject({ outputs: [], runs: [] })
 })
 
 it('compacts no further Group for a single AI answer when a restore starts after the first summary', async () => {
