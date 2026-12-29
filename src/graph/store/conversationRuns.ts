@@ -16,6 +16,7 @@ import type { BoardSaving } from './boardSaving'
 import { applyConversationProgressTo, conversationGoesOn, type ConversationProgress } from './conversationProgress'
 import type { ProfileAuthority } from './profileAuthority'
 import { closedBoard } from './profileSession'
+import { shared } from './sharedState'
 import { forgetRunLeftRunning } from './endedRuns'
 import {
   planConversationContinuation,
@@ -84,7 +85,7 @@ export type ConversationRunActions = {
   waitForConversationBoard: (ideaId: string | null) => Promise<void>
   updateConversationProvenance: (runId: string, partial: Partial<ConversationProvenance>) => void
   appendTranscriptMessage: (versionId: string, message: TranscriptMessage) => void
-  keepTranscriptMessage: (ideaId: string | null, versionId: string, message: TranscriptMessage) => Promise<boolean>
+  holdTranscriptMessage: (ideaId: string | null, versionId: string, message: TranscriptMessage) => () => Promise<boolean>
   appendTranscriptChunk: (versionId: string, messageId: string, chunk: string) => void
   resetTranscriptMessage: (versionId: string, messageId: string) => void
   finishTranscriptMessage: (versionId: string, messageId: string) => void
@@ -188,28 +189,32 @@ export function createConversationRunActions(
       })
     },
 
-    keepTranscriptMessage: async (ideaId, versionId, message) => {
-      let isKept = false
-      const keep = (board: Parameters<typeof visitOutputVersions>[0]) => {
-        visitOutputVersions(board, versionId, (version) => {
-          isKept = true
-          version.transcript = withRoundMessages(version.transcript ?? [], [message])
-          version.text = flattenTranscript(version.transcript)
-        })
+    holdTranscriptMessage: (ideaId, versionId, message) => {
+      const replacedCountAtSend = shared.allBoardsReplacedCount
+      return async () => {
+        let isKept = false
+        const keep = (board: Parameters<typeof visitOutputVersions>[0]) => {
+          if (shared.allBoardsReplacedCount !== replacedCountAtSend) return
+          visitOutputVersions(board, versionId, (version) => {
+            isKept = true
+            version.transcript = withRoundMessages(version.transcript ?? [], [message])
+            version.text = flattenTranscript(version.transcript)
+          })
+        }
+        await waitForBoardReplacementsToSettle(ideaId, false)
+        await mutateTargetIdeaBoard(
+          ideaId,
+          () => { writeBoardState(keep) },
+          (board) => {
+            keep(board)
+            if (!isKept) return null
+            board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
+            return board
+          },
+          true,
+        )
+        return isKept
       }
-      await waitForBoardReplacementsToSettle(ideaId, false)
-      await mutateTargetIdeaBoard(
-        ideaId,
-        () => { writeBoardState(keep) },
-        (board) => {
-          keep(board)
-          if (!isKept) return null
-          board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
-          return board
-        },
-        true,
-      )
-      return isKept
     },
 
     appendTranscriptChunk: (versionId, messageId, chunk) => {

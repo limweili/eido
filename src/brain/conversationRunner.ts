@@ -587,13 +587,14 @@ async function keepingMessageAtClose(
   const { continueInVersionId: versionId, leadingUserMessage } = opts
   if (!versionId || !leadingUserMessage?.trim()) return run(opts)
   const message = userMessage(leadingUserMessage)
+  const write = useGraph.getState().holdTranscriptMessage(ideaId, versionId, message)
   let keeping: Promise<void> | undefined
   const onMessageSaved = () => {
     keeping ??= Promise.resolve()
     opts.onMessageSaved?.()
   }
   const keep = () => keeping ??= holdCloseUntil(
-    useGraph.getState().keepTranscriptMessage(ideaId, versionId, message).then((isKept) => { if (isKept) onMessageSaved() }),
+    write().catch(write).then((isKept) => { if (isKept) onMessageSaved() }),
   )
   unsavedMessages.add(keep)
   try {
