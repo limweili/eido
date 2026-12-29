@@ -11,7 +11,7 @@ import {
   validateSavedBoardTransport,
 } from './profileLogicalProjection'
 import { remapProfileIdea } from './profileIdeaIdentityRemap'
-import { followUpImagesNotSent, withFollowUpImagesNotSent } from '../brain/followUpImagesNotSent'
+import { followUpImagesNotSent, withFollowUpImagesNotSent, withRenamedQuestionImagesNotSent } from '../brain/followUpImagesNotSent'
 
 const AT = '2026-07-19T03:00:00.000Z'
 
@@ -122,7 +122,8 @@ describe('frozen follow-up input and destination receipts', () => {
     const fixture = receiptFixture()
     const output = fixture.board.outputs[0]!
     fixture.board.cards = fixture.board.cards.map((card) => card.id === output.resultCardId
-      ? withFollowUpImagesNotSent(card, fixture.message, ['frozen.png']) : card)
+      ? withFollowUpImagesNotSent(withFollowUpImagesNotSent(card, fixture.message, ['frozen.png']), { id: 'gone' }, ['gone.png'])
+      : withFollowUpImagesNotSent(card, { id: 'gone' }, ['gone.png']))
     const sourceDocument = projectProfileSnapshot(fixture.snapshot, fixture.projectAsset)
     const { document } = remapProfileIdea({
       sourceDocument, sourceIdeaId: 'idea-main', destinationDocument: sourceDocument,
@@ -141,11 +142,25 @@ describe('frozen follow-up input and destination receipts', () => {
       expect(followUpImagesNotSent(result, question!)).toEqual(['frozen.png'])
       expect(followUpImagesNotSent(result, answer!)).toBeUndefined()
       expect(question).not.toHaveProperty('imagesNotSent')
+      expect(board.cards.map((card) => JSON.stringify(card).includes('gone.png')))
+        .toEqual(board.cards.map(() => board !== boards['idea-copy']))
+      expect(board.cards.filter((card) => card.meta && 'followUpImagesNotSent' in card.meta))
+        .toHaveLength(board === boards['idea-copy'] ? 1 : board.cards.length)
     }
   })
 
+  it('moves the names of thousands of questions to new ids in one step', () => {
+    const questions = Array.from({ length: 5_000 }, (_, index) => ({ id: `question-${index}` }))
+    const saved = Object.fromEntries(questions.map(({ id }) => [id, [`${id}.png`]]))
+    const source = { id: 'result', kind: 'result' as const, blocks: [], position: { x: 0, y: 0 }, meta: { followUpImagesNotSent: saved } }
+    const target = { ...source, meta: { kept: true } }
+    const copy = withRenamedQuestionImagesNotSent(target, source, questions, (id) => `copy:${id}`)
+    expect(copy.meta).toHaveProperty('kept', true)
+    expect(questions.every(({ id }) => followUpImagesNotSent(copy, { id: `copy:${id}` })?.[0] === `${id}.png`)).toBe(true)
+  }, 1_000)
+
   it.each([undefined, null, 'frozen.png', [], [4], { 0: 'frozen.png' }])('shows no line for a saved value of %j', (names) => {
-    expect(followUpImagesNotSent({ meta: { followUpImagesNotSent: { [AT]: names } } }, { createdAt: AT })).toBeUndefined()
+    expect(followUpImagesNotSent({ meta: { followUpImagesNotSent: { question: names } } }, { id: 'question' })).toBeUndefined()
   })
 
   it.each([

@@ -436,7 +436,7 @@ it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no 
     versionId, { ...message, id: 'question', role: 'user' }, { ...message, id: 'answer', role: 'assistant', status: 'streaming' }, names,
   )
   store().finishFollowUpMessage(versionId, 'answer', 'complete')
-  expect(followUpImagesNotSent(cardById(resultId), message)).toEqual(names.length ? names : undefined)
+  expect(followUpImagesNotSent(cardById(resultId), { id: 'question' })).toEqual(names.length ? names : undefined)
   await persistence.flush()
   await agentAddsNote()
 
@@ -445,5 +445,27 @@ it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no 
   expect(store().outputs[0]!.versions[0]!.followUpThread).toBeUndefined()
   expect(cardById(resultId)!.position).toEqual({ x: 300, y: 600 })
   expect(cardById(resultId)).not.toHaveProperty('meta')
+  await expectBoardToReachDisk()
+})
+
+it('keeps the images not sent of each question apart, and forgets those of a question that was not sent', async () => {
+  const { versionId } = await ask('user')
+  const resultId = store().outputs[0]!.resultCardId
+  const message = { text: 'What is on it?', createdAt: AT, status: 'complete' as const }
+  const question = (id: string, names: string[]) => store().beginFollowUpTurn(
+    versionId, { ...message, id, role: 'user' }, { ...message, id: `${id}-answer`, text: '', role: 'assistant', status: 'streaming' }, names,
+  )
+  const names = (id: string) => followUpImagesNotSent(cardById(resultId), { id })
+  await question('declined', ['zero.png'])
+  store().discardUnsentFollowUp(versionId, 'declined', 'declined-answer')
+  expect(cardById(resultId)).not.toHaveProperty('meta')
+  await question('question-1', ['one.png'])
+  store().finishFollowUpMessage(versionId, 'question-1-answer', 'complete')
+  await question('question-2', [])
+  store().finishFollowUpMessage(versionId, 'question-2-answer', 'complete')
+  await question('question-3', ['three.png'])
+  store().discardUnsentFollowUp(versionId, 'question-3', 'question-3-answer')
+  expect(['question-1', 'question-2', 'question-3'].map(names)).toEqual([['one.png'], undefined, undefined])
+  expect(JSON.stringify(cardById(resultId))).not.toContain('three.png')
   await expectBoardToReachDisk()
 })

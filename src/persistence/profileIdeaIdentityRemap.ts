@@ -1,5 +1,6 @@
 import { ASK_V3_META_KEY, remapAskV3MetaCardIds, type AskV3State } from '../brain/askMode'
 import { createSourceContextSnapshot, sourceChangeStatus } from '../brain/sourceContext'
+import { withoutFollowUpImagesNotSent, withRenamedQuestionImagesNotSent } from '../brain/followUpImagesNotSent'
 import { withoutCardDeviceState } from './cardDeviceState'
 import { sanitizeDuplicateExecutionState } from '../graph/duplicateBoardSanitize'
 import type {
@@ -537,7 +538,16 @@ class IdentityMapper implements IdentityTransformer {
 
 function transformBoard(board: SavedBoard, identities: IdentityTransformer): SavedBoard {
   const clone = cloneJson(board)
-  clone.cards = clone.cards.map((card) => transformCard(card, identities))
+  clone.cards = clone.cards.map((card) => (
+    withRenamedQuestionImagesNotSent(
+      transformCard(card, identities),
+      card,
+      clone.outputs
+        .filter((output) => output.resultCardId === card.id)
+        .flatMap((output) => output.versions.flatMap((version) => version.followUpThread?.messages ?? [])),
+      (questionId) => identities.apply('follow-up-message', questionId, 'reference'),
+    )
+  ))
   clone.connections = clone.connections.map((connection) => transformConnection(connection, identities))
   clone.outputs = clone.outputs.map((output) => transformOutput(output, identities))
   clone.runs = clone.runs.map((run) => transformRun(run, identities))
@@ -560,7 +570,7 @@ function transformBoard(board: SavedBoard, identities: IdentityTransformer): Sav
 }
 
 function transformCard(card: Card, identities: IdentityTransformer): Card {
-  const clone = cloneJson(withoutCardDeviceState(card))
+  const clone = cloneJson(withoutFollowUpImagesNotSent(withoutCardDeviceState(card)))
   clone.id = identities.apply('card', clone.id, 'definition')
   clone.blocks = clone.blocks.map((block) => ({
     ...block,

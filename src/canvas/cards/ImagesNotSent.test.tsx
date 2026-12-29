@@ -512,6 +512,26 @@ describe('a Conversation', () => {
     }
   })
 
+  it('does not read the Board after the Card is closed', () => {
+    vi.useFakeTimers()
+    try {
+      talk()
+      let reads = 0
+      const heavy = Object.defineProperty(picture('heavy.png'), 'dataUrl', { enumerable: true, get: () => { reads += 1; return 'data:image/png;base64,AAAA' } })
+      useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'faint' ? { ...item, assets: [heavy] } : item) }))
+      const { unmount } = show(ConversationCard, 'talk')
+      act(() => vi.advanceTimersByTime(300))
+      expect(reads).toBeGreaterThan(0)
+      act(() => useGraph.setState({ outputs: [] }))
+      unmount()
+      reads = 0
+      vi.advanceTimersByTime(2000)
+      expect(reads).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reads no image while a Card is dragged', async () => {
     talk()
     let reads = 0
