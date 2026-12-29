@@ -363,118 +363,6 @@ function isProfileRendererCheckpointRequest(
     && record.token.length <= 256
 }
 
-function mergeLifecycleUserModTemplates(
-  baseTemplates: readonly GuiUserModTemplate[] | undefined,
-  heldTemplates: readonly GuiUserModTemplate[],
-  authoritativeTemplates: readonly GuiUserModTemplate[],
-): readonly GuiUserModTemplate[] {
-  if (!baseTemplates) {
-    throw new ProfileRendererPersistenceError('Profile Mod template merge base is unavailable')
-  }
-  const toUniqueMap = (templates: readonly GuiUserModTemplate[]) => {
-    const mapped = new Map(templates.map((template) => [template.templateId, template]))
-    if (mapped.size !== templates.length) {
-      throw new ProfileRendererPersistenceError('Profile Mod template catalog is ambiguous')
-    }
-    return mapped
-  }
-  const base = toUniqueMap(baseTemplates)
-  const held = toUniqueMap(heldTemplates)
-  const authoritative = toUniqueMap(authoritativeTemplates)
-  const orderedIds = [...new Set([
-    ...authoritative.keys(),
-    ...held.keys(),
-    ...base.keys(),
-  ])]
-  const merged: GuiUserModTemplate[] = []
-  for (const id of orderedIds) {
-    const selected = selectLifecycleValue(
-      `Mod template ${id}`,
-      base.get(id),
-      held.get(id),
-      authoritative.get(id),
-    )
-    if (selected) merged.push(selected)
-  }
-  return Object.freeze(merged)
-}
-
-function mergeLifecycleIdeaSummaries(
-  baseIdeas: readonly IdeaSummary[],
-  heldIdeas: readonly IdeaSummary[],
-  authoritativeIdeas: readonly IdeaSummary[],
-): readonly IdeaSummary[] {
-  const toUniqueMap = (ideas: readonly IdeaSummary[]) => {
-    const mapped = new Map(ideas.map((idea) => [idea.id, idea]))
-    if (mapped.size !== ideas.length) {
-      throw new ProfileRendererPersistenceError('Profile Idea catalog is ambiguous')
-    }
-    return mapped
-  }
-  const base = toUniqueMap(baseIdeas)
-  const held = toUniqueMap(heldIdeas)
-  const authoritative = toUniqueMap(authoritativeIdeas)
-  const orderedIds = [...new Set([
-    ...authoritative.keys(),
-    ...held.keys(),
-    ...base.keys(),
-  ])]
-  const merged: IdeaSummary[] = []
-  for (const id of orderedIds) {
-    const selected = selectLifecycleValue(
-      `Idea ${id}`,
-      base.get(id),
-      held.get(id),
-      authoritative.get(id),
-    )
-    if (selected) merged.push(selected)
-  }
-  return Object.freeze(merged)
-}
-
-function mergeLifecycleBoards(
-  ideas: readonly IdeaSummary[],
-  baseBoards: Readonly<Record<string, SavedBoard>>,
-  heldBoards: Readonly<Record<string, SavedBoard>>,
-  authoritativeBoards: Readonly<Record<string, SavedBoard>>,
-): Readonly<Record<string, SavedBoard>> {
-  const merged: Record<string, SavedBoard> = {}
-  for (const idea of ideas) {
-    const board = selectLifecycleValue(
-      `Idea ${idea.id} Board`,
-      baseBoards[idea.id],
-      heldBoards[idea.id],
-      authoritativeBoards[idea.id],
-    )
-    if (!board) {
-      throw new ProfileRendererPersistenceError(`Profile Idea ${idea.id} has no Board`)
-    }
-    merged[idea.id] = board
-  }
-  return Object.freeze(merged)
-}
-
-function selectLifecycleValue<Value>(
-  label: string,
-  base: Value | undefined,
-  held: Value | undefined,
-  authoritative: Value | undefined,
-): Value | undefined {
-  const heldChanged = !sameOptionalInertJson(held, base)
-  const authoritativeChanged = !sameOptionalInertJson(authoritative, base)
-  if (heldChanged && authoritativeChanged) {
-    if (!sameOptionalInertJson(held, authoritative)) {
-      throw new ProfileRendererPersistenceError(
-        `Profile ${label} changed concurrently and cannot be reconciled`,
-      )
-    }
-    return held
-  }
-  if (heldChanged) return held
-  if (authoritativeChanged) return authoritative
-  return base
-}
-
 function sameOptionalInertJson(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined) return false
@@ -1332,35 +1220,10 @@ export function createProfileRendererPersistence(
     if (!base || !authoritative) {
       throw new ProfileRendererPersistenceError('Profile lifecycle merge base is unavailable')
     }
-    const ideas = mergeLifecycleIdeaSummaries(
-      base.projection.ideas,
-      held.projection.ideas,
-      authoritative.projection.ideas,
-    )
-    const activeIdeaId = selectLifecycleValue(
-      'active Idea',
-      base.projection.activeIdeaId,
-      held.projection.activeIdeaId,
-      authoritative.projection.activeIdeaId,
-    )
-    if (!activeIdeaId || !ideas.some((idea) => idea.id === activeIdeaId)) {
-      throw new ProfileRendererPersistenceError('Reconciled Profile has no active Idea Board')
-    }
-    const mergedBoards = mergeLifecycleBoards(
-      ideas,
-      base.boards,
-      held.boards,
-      authoritative.boards,
-    )
-    const activeBoard = mergedBoards[activeIdeaId]
-    if (!activeBoard) {
-      throw new ProfileRendererPersistenceError('Reconciled Profile has no active Idea Board')
-    }
-    const userModTemplates = mergeLifecycleUserModTemplates(
-      base.projection.userModTemplates,
-      held.projection.userModTemplates,
-      authoritative.projection.userModTemplates,
-    )
+    const { projection: merged, boards: mergedBoards } = mergeLiveProfileAuthority(base, held, authoritative)
+    const { ideas, userModTemplates } = merged
+    const openedId = authoritative.projection.activeIdeaId
+    const activeIdeaId = base.boards[openedId] ? merged.activeIdeaId : openedId
     const boardReplacements = Object.fromEntries(Object.entries(mergedBoards)
       .filter(([ideaId, board]) => !sameOptionalInertJson(board, authoritative.boards[ideaId])))
     const replacementModCardIds = new Set(Object.values(boardReplacements)
@@ -1504,14 +1367,7 @@ export function createProfileRendererPersistence(
       if (lifecycleExclusive) {
         projection = rollingProjection
         boardsCache = rollingBoards
-        lifecycleMergeBase = Object.freeze({
-          projection: rollingProjection,
-          boards: rollingBoards,
-        })
-        lifecycleMergeAuthority = Object.freeze({
-          projection: rollingProjection,
-          boards: rollingBoards,
-        })
+        lifecycleMergeBase = lifecycleMergeAuthority
         rendererHydration = hydrationFromState(rollingProjection, rollingBoards)
       }
       const applicationResult = requireStateSink().applyHydration(rendererHydration)
