@@ -140,18 +140,24 @@ const writingRuns = new Map<AbortController, Readonly<{
   end: () => Promise<void>
 }>>()
 
+const endingRuns = new Set<Promise<void>>()
+
 const runKeyOf = (ideaId: string | null, conversationCardId: string) => JSON.stringify([ideaId, conversationCardId])
 
 function stopWriting(controller: AbortController): Promise<void> {
   const run = writingRuns.get(controller)
   writingRuns.delete(controller)
   controller.abort()
-  return run?.end() ?? Promise.resolve()
+  if (!run) return Promise.resolve()
+  const ending = run.end().finally(() => { endingRuns.delete(ending) })
+  endingRuns.add(ending)
+  return ending
 }
 
 export async function stopAllConversations(): Promise<void> {
   activeRuns.abortAll()
-  await Promise.all([...writingRuns.keys()].map(stopWriting))
+  for (const controller of [...writingRuns.keys()]) void stopWriting(controller)
+  await Promise.all(endingRuns)
 }
 
 registerConversationStopper((versionIds) => {

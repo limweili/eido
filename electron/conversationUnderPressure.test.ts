@@ -7,7 +7,7 @@ import {
   type ConversationStream,
 } from '../src/brain/conversationRunner'
 import { runCard } from '../src/brain/runEngine'
-import { useGraph } from '../src/graph/store'
+import { isProfileMutationAdmitted, useGraph } from '../src/graph/store'
 import type { Connection } from '../src/graph/types'
 import { agentAddsNote, agentEdits, onEachProfileMessage, restart, save, store, useLiveEido } from './fixtures/liveEido'
 
@@ -264,4 +264,80 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8])('keeps every answer when the person comes back
   await openAfterRestart('first')
   expect(texts()).toEqual(answers(3))
   expect(store().runs.map(({ status }) => status)).toEqual(['done'])
+})
+
+it.each(['first', 'second'])('waits again for the text so far when Eido stops twice during an agent edit, while the %s Board is open', async (openBoard) => {
+  let answer!: () => void
+  const { ended, requests } = startConversation({
+    1: async () => {
+      if (openBoard !== 'first') await open(openBoard)
+      await new Promise<void>((resolve) => { answer = resolve })
+    },
+  })
+  await expect.poll(() => store().currentIdeaId === openBoard && typeof answer).toBe('function')
+  let letAgentGoOn!: () => void
+  const held = new Promise<void>((resolve) => { letAgentGoOn = resolve })
+  let isHeld = false
+  onEachProfileMessage(() => { isHeld = true; return held })
+  const edit = agentAddsNoteAgainAfterConflict()
+  await expect.poll(() => isHeld).toBe(true)
+
+  const ends: string[] = []
+  void stopAllConversations().then(() => ends.push('first'))
+  await pause(20)
+  const secondStop = stopAllConversations().then(() => ends.push('second'))
+  await pause(20)
+  expect(ends).toHaveLength(openBoard === 'first' ? 2 : 0)
+  letAgentGoOn()
+  await secondStop
+  expect(ends).toEqual(['first', 'second'])
+  await edit
+  answer()
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(requests()).toEqual({ started: 1, stopped: 1 })
+  onEachProfileMessage(() => undefined)
+  await stopAllConversations()
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1'])
+  expect(store().runs.map(({ status }) => status)).toEqual(['canceled'])
+  expect(JSON.stringify(store().cards)).toContain('Synthetic agent Note')
+})
+
+it('keeps the unseen text when the person stops at the moment the Board can be used again', async () => {
+  const { ended, conversation } = startConversation({
+    1: () => open('second'),
+    2: async () => {
+      const stopWatching = useGraph.subscribe(({ currentIdeaId }) => {
+        if (currentIdeaId !== 'first' || !isProfileMutationAdmitted()) return
+        stopWatching()
+        cancelConversation(conversation)
+      })
+      await open('first')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2'])
+})
+
+it.each([1, 2, 3, 4])('keeps the unseen text when Eido closes at step %i of coming back', async (stopAt) => {
+  let messages = 0
+  let stopping: Promise<void> | undefined
+  const { ended } = startConversation({
+    1: () => open('second'),
+    2: async () => {
+      onEachProfileMessage(async () => {
+        messages += 1
+        if (messages === stopAt) stopping = stopAllConversations()
+        await pause(2)
+      })
+      await store().loadIdea('first')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  await stopping
+  onEachProfileMessage(() => undefined)
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2'])
+  expect(store().runs.map(({ status }) => status)).toEqual(['canceled'])
 })
