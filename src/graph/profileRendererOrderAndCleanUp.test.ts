@@ -102,7 +102,7 @@ describe('Profile renderer persistence order', () => {
     { started: ['flush', 'export'], order: 'ask flush, ask export, export done, ask flush, flush done' },
     { started: ['flush', 'create'], order: 'ask authorize, ask flush, ask save, flush done, ask flush, create done' },
     { started: ['flush', 'load'], order: 'ask save, flush failed, ask flush, load done' },
-    { started: ['export', 'export'], order: 'ask flush, export failed, ask export, export done' },
+    { started: ['export', 'import', 'export'], order: 'ask flush, ask export, export done, ask flush, ask import, import done, ask flush, ask export, export done' },
     { started: ['editInBackground', 'flush'], order: 'ask save, ask flush, ask flush, flush done, editInBackground done' },
     { started: ['flush', 'duplicate'], order: 'ask flush, ask duplicate, ask hydrate, ask acknowledge, ask flush, duplicate done, flush done' },
     { started: ['import', 'editInBackground'], order: 'ask flush, ask import, ask save, import done, ask flush, editInBackground done' },

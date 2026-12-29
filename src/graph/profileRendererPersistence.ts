@@ -1666,10 +1666,8 @@ export function createProfileRendererPersistence(
     operation: (revision: number) => Promise<Value>,
     complete: (value: Value) => Result,
   ): Promise<Result> => {
+    while (lifecycleExclusive) await waitForLifecycleRelease()
     requireHydrated()
-    if (lifecycleExclusive) {
-      throw new ProfileRendererPersistenceError('Another Profile lifecycle operation is active')
-    }
     lifecycleExclusive = true
     lifecycleEpoch += 1
     lifecycleAuthoritativeInstalled = false
