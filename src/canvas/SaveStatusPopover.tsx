@@ -51,6 +51,7 @@ export function SaveStatusPopover({
   const retryButtonRef = useRef<HTMLButtonElement | null>(null)
   const backupButtonRef = useRef<HTMLButtonElement | null>(null)
   const [retrying, setRetrying] = useState(false)
+  const [eidoWasBusy, setEidoWasBusy] = useState(false)
 
   const saveState = useGraph((s) => s.saveState)
   const shownSaveState = useSteadySaveState()
@@ -65,6 +66,10 @@ export function SaveStatusPopover({
   const exportFullBackup = useGraph((s) => s.exportFullBackup)
   const exportIdea = useGraph((s) => s.exportIdea)
   const filesMissingFromExport = useGraph((s) => s.filesMissingFromExport)
+
+  useEffect(() => {
+    if (!open) setEidoWasBusy(false)
+  }, [open])
 
   const presence = useExitPresence(open)
   const portalDestination = useFloatingPortalDestination()
@@ -150,11 +155,11 @@ export function SaveStatusPopover({
   }
 
   const handleBackup = async () => {
-    if (persistenceKind === 'packaged-profile') {
-      await exportFullBackup()
-    } else {
-      await exportIdea(currentIdeaId)
-    }
+    setEidoWasBusy(false)
+    const done = persistenceKind === 'packaged-profile'
+      ? await exportFullBackup()
+      : await exportIdea(currentIdeaId)
+    setEidoWasBusy(done === 'busy')
   }
 
   if (!presence.mounted || !portalDestination) return null
@@ -242,6 +247,12 @@ export function SaveStatusPopover({
       {filesMissingFromExport > 0 && (
         <p className="save-status-popover__detail t-hint" role="alert">
           {filesMissingFromExportMessage(filesMissingFromExport)}
+        </p>
+      )}
+
+      {eidoWasBusy && (
+        <p className="save-status-popover__detail t-hint" role="alert">
+          {words.otherActionRuns}
         </p>
       )}
 

@@ -437,11 +437,13 @@ export function resetGraphPersistenceForTests(): void {
     waiters.forEach((resolve) => resolve())
   }
   shared.activeNativeTransferCount = 0
+  shared.activeRestoreCount = 0
   pendingPackagedRestoreResetTokens.clear()
   forgetRestoredRunCut()
   forgetRunsLeftRunning()
   shared.packagedHydrationApplySeq = 0
   shared.allBoardsReplacedCount = 0
+  shared.lastStagedDelete = Promise.resolve()
   shared.lastPersistenceSaveStatus = 'saved'
   shared.storeCatalogOpDepth = 0
   shared.storeCatalogOpChain = Promise.resolve()

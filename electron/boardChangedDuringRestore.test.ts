@@ -1,10 +1,13 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { useGraph } from '../src/graph/store'
+import { isBoardDeletionInFlight } from '../src/graph/store/catalogQueue'
 import {
   expectSavedAndKeptAfterRestart,
   onEachProfileMessage,
   save,
   store,
   useLiveEido,
+  whenChoosingAnExportFile,
 } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
@@ -67,6 +70,129 @@ it('lets the user open and delete a Board again after the restore brought it bac
   await store().deleteIdea('second')
 
   expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it.each<[string, () => Promise<unknown>, () => void]>([
+  ['delete', () => store().deleteIdea('second'), () => expect(hasBoard('second')).toBe(false)],
+  ['rename', () => store().renameIdea('second', 'Renamed'), () => expect(boardNames()).toContain('Renamed')],
+  ['copy', () => store().duplicateIdea('second', 'Copy'), () => expect(boardNames()).toContain('Copy')],
+  ['open', () => store().loadIdea('second'), () => expect(store().currentIdeaId).toBe('second')],
+])('lets the user %s a Board that the restore just brought back, while an earlier delete of it still waits', async (_name, change, expectResult) => {
+  const copyId = await earlierCopy()
+  let earlierChanges: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => {
+    earlierChanges = Promise.all([store().createIdea('Added'), store().deleteIdea('second')])
+  })
+  expect(hasBoard('second')).toBe(true)
+
+  await change()
+  await earlierChanges
+
+  expectResult()
+  await expectSavedAndKeptAfterRestart()
+  expectResult()
+})
+
+it('still knows that a restored Board is being deleted when its earlier delete ends', async () => {
+  const copyId = await earlierCopy()
+  let earlierDelete: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => {
+    void store().createIdea('Added')
+    earlierDelete = store().deleteIdea('second')
+  })
+
+  const laterDelete = store().deleteIdea('second')
+  await earlierDelete
+  expect(isBoardDeletionInFlight('second')).toBe(true)
+
+  await laterDelete
+  expect(isBoardDeletionInFlight('second')).toBe(false)
+  expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it.each(['open', 'closed'])('keeps the %s restored Board when its delete waited for another delete during the restore', async (shown) => {
+  const third = (await store().createIdea('Third'))!
+  await store().loadIdea(shown === 'open' ? third : 'first')
+  const copyId = await earlierCopy()
+  let deletes: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => {
+    deletes = Promise.all([store().stageIdeaDelete('second'), store().stageIdeaDelete(third)])
+  })
+  await deletes
+  await store().commitStagedIdeaDelete()
+
+  expect(hasBoard(third)).toBe(true)
+  expect(hasBoard('second')).toBe(true)
+  await expectSavedAndKeptAfterRestart()
+  expect(hasBoard(third)).toBe(true)
+})
+
+it('deletes each of three Boards that the user deletes quickly, one after the other', async () => {
+  const third = (await store().createIdea('Third'))!
+  const fourth = (await store().createIdea('Fourth'))!
+  await store().loadIdea('first')
+  const offered: string[] = []
+  const stopWatching = useGraph.subscribe(({ pendingIdeaDelete }, before) => {
+    if (pendingIdeaDelete && pendingIdeaDelete !== before.pendingIdeaDelete) offered.push(pendingIdeaDelete.id)
+  })
+
+  await Promise.all(['second', third, fourth].map((id) => store().stageIdeaDelete(id)))
+
+  expect(offered).toEqual(['second', third, fourth])
+  expect(store().ideas.map(({ id }) => id).sort()).toEqual(['first', fourth].sort())
+  expect(store().pendingIdeaDelete?.id).toBe(fourth)
+  store().undoStagedIdeaDelete()
+  await expectSavedAndKeptAfterRestart()
+  expect(hasBoard(fourth)).toBe(true)
+  stopWatching()
+})
+
+it('still lets the user delete a Board after an earlier delete failed', async () => {
+  const third = (await store().createIdea('Third'))!
+  await store().loadIdea('first')
+  const { deleteIdea } = store()
+  await store().stageIdeaDelete('second')
+  useGraph.setState({ deleteIdea: async () => { throw new Error('This delete fails') } })
+  await expect(store().stageIdeaDelete(third)).rejects.toThrow('This delete fails')
+  useGraph.setState({ deleteIdea })
+
+  await store().stageIdeaDelete(third)
+  await store().commitStagedIdeaDelete()
+
+  expect(hasBoard(third)).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it('copies a restored Board before a later delete, while an earlier delete of it still waits', async () => {
+  const copyId = await earlierCopy()
+  let earlierChanges: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => {
+    earlierChanges = Promise.all([store().createIdea('Added'), store().deleteIdea('second')])
+  })
+
+  await Promise.all([store().duplicateIdea('second', 'Copy'), store().deleteIdea('second'), earlierChanges])
+
+  expect(boardNames()).toContain('Copy')
+  expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it.each<[string, () => Promise<unknown>]>([
+  ['a Board', () => store().exportIdea('second')],
+  ['a backup', () => store().exportFullBackup()],
+])('saves %s to a file only before or after a restore, not during it', async (_name, saveToFile) => {
+  const copyId = await earlierCopy()
+  const chooseFile = vi.fn(async () => undefined)
+  whenChoosingAnExportFile(chooseFile)
+  let asked: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => { asked = saveToFile() })
+
+  expect(await asked).toBe('busy')
+  expect(chooseFile).not.toHaveBeenCalled()
+  expect(await saveToFile()).toBe(false)
+  expect(chooseFile).toHaveBeenCalledOnce()
   await expectSavedAndKeptAfterRestart()
 })
 

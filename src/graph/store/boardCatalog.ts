@@ -577,15 +577,13 @@ export function createBoardCatalogActions(
         const wasAlreadyDeleting = packagedDeletingIds.has(id)
         const wasActiveAtCall = id === get().currentIdeaId
         const replacedCountAtCall = shared.allBoardsReplacedCount
+        const boardsWereReplaced = () => replacedCountAtCall !== shared.allBoardsReplacedCount
         if (wasActiveAtCall) stopCurrentBoardFollowUps()
         flushLiveText()
         markPackagedBoardDeleting(id, opSeq)
         packagedInFlightDeleteIds.add(id)
         const executePackagedDelete = async (handoffToTransition?: () => void) => {
-          if (replacedCountAtCall !== shared.allBoardsReplacedCount) {
-            unmarkPackagedBoardDeleting(id)
-            return
-          }
+          if (boardsWereReplaced()) return
           await withIdeaLock(id, async () => {
             set({ saveState: 'saving' })
             let deleteSubmitted = false
@@ -671,8 +669,10 @@ export function createBoardCatalogActions(
             }
           })
         } finally {
-          packagedInFlightDeleteIds.delete(id)
-          notifyPackagedDeletingWaiters(id)
+          if (!boardsWereReplaced()) {
+            packagedInFlightDeleteIds.delete(id)
+            notifyPackagedDeletingWaiters(id)
+          }
         }
         return
       }
@@ -744,19 +744,26 @@ export function createBoardCatalogActions(
       await runBrowserDelete()
     },
 
-    stageIdeaDelete: async (id) => {
-      await get().commitStagedIdeaDelete()
-      const idea = get().ideas.find((candidate) => candidate.id === id)
-      if (!idea) return
-      if (id === get().currentIdeaId) {
-        await get().deleteIdea(id)
-        return
+    stageIdeaDelete: (id) => {
+      const replacedCountAtCall = shared.allBoardsReplacedCount
+      const stage = async () => {
+        await get().commitStagedIdeaDelete()
+        if (replacedCountAtCall !== shared.allBoardsReplacedCount) return
+        const idea = get().ideas.find((candidate) => candidate.id === id)
+        if (!idea) return
+        if (id === get().currentIdeaId) {
+          await get().deleteIdea(id)
+          return
+        }
+        set({ pendingIdeaDelete: { id: idea.id, name: idea.name } })
+        ideaDeleteUndoTimer = setTimeout(() => {
+          ideaDeleteUndoTimer = null
+          void get().commitStagedIdeaDelete()
+        }, IDEA_DELETE_UNDO_MS)
       }
-      set({ pendingIdeaDelete: { id: idea.id, name: idea.name } })
-      ideaDeleteUndoTimer = setTimeout(() => {
-        ideaDeleteUndoTimer = null
-        void get().commitStagedIdeaDelete()
-      }, IDEA_DELETE_UNDO_MS)
+      const staged = shared.lastStagedDelete.then(stage)
+      shared.lastStagedDelete = staged.catch(() => undefined)
+      return staged
     },
 
     undoStagedIdeaDelete: () => {
