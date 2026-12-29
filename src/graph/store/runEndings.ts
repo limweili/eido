@@ -6,6 +6,7 @@ import {
   type PatchUndoEntry,
   type UndoEntry,
 } from '../commitFunnel'
+import { versionOfEndedRun } from '../endRuns'
 import type { Output, OutputVersion, RunRecord } from '../types'
 import { replayStepOnLiveBoard } from './stepReplay'
 
@@ -85,17 +86,6 @@ export function withRoundOnLiveBoard(board: BoardCommitState, step: PatchUndoEnt
 
 function stoppedRun(run: RunRecord): RunRecord {
   return { ...run, status: 'canceled', finishedAt: new Date().toISOString() }
-}
-
-export function versionOfEndedRun(version: OutputVersion, run: RunRecord): OutputVersion {
-  return {
-    ...version,
-    provisional: true,
-    provisionalReason: run.status === 'failed' ? 'failed' : 'canceled',
-    ...(version.transcript
-      ? { transcript: version.transcript.map((message) => ({ ...message, streaming: false })) }
-      : {}),
-  }
 }
 
 function revivedIds(before: () => readonly { id: string }[], after: readonly { id: string }[]): Set<string> {

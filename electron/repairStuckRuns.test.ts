@@ -401,3 +401,67 @@ it('shows a run in a restored backup as stopped and keeps its text', async () =>
   expect(run(runId)?.status).toBe('canceled')
   expect(refusedSaves).toEqual([])
 })
+
+it.each([
+  ['has no text', undefined, 1],
+  ['failed with half its text', 'Half', 2],
+] as const)('goes back to the whole answer in an imported Board when the variation in it %s', async (_name, keptText, count) => {
+  whenChoosingAnExportFile(async () => boardFile())
+  await answered()
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const { runId } = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  if (keptText) {
+    await store().failRun(runId, 'errConnectionLost', BOARD, { keptText })
+    const [output] = store().outputs
+    store().chooseVersion(output!.id, output!.versions[1]!.id)
+    await leaveRunning(runId)
+  }
+  expect(await store().exportIdea(BOARD)).toBe(true)
+  expect(await store().importIdeaFromNative()).toBe(true)
+
+  expect(store().currentIdeaId).not.toBe(BOARD)
+  const [output] = store().outputs
+  expect(output!.versions).toHaveLength(count)
+  expect(output!.chosenVersionId).toBe(output!.versions[0]!.id)
+  expect(store().runs.map(({ status }) => status)).toEqual(['done', keptText ? 'failed' : 'canceled'])
+})
+
+it('says in an imported Board why a Conversation failed', async () => {
+  whenChoosingAnExportFile(async () => boardFile())
+  const cardId = store().addCard('askAi', { x: 900, y: 0 })
+  const { runId, versionId } = store().beginConversationRun(cardId, {
+    model: store().settings.model, provider: store().settings.provider, usedCardIds: [], usedConnectionIds: [], conversation: talk,
+  })
+  store().appendTranscriptMessage(versionId, {
+    id: 'message-1', speakerKind: 'participant', speakerName: 'One', text: 'First turn', streaming: true,
+  })
+  store().finishTranscriptMessage(versionId, 'message-1')
+  await store().failRun(runId, 'errConnectionLost', BOARD)
+  await leaveRunning(runId, ({ provisional: _provisional, provisionalReason: _reason, provisionalMessage: _message, ...item }) => item)
+  expect(await store().exportIdea(BOARD)).toBe(true)
+  expect(await store().importIdeaFromNative()).toBe(true)
+
+  expect(store().currentIdeaId).not.toBe(BOARD)
+  expect(store().outputs[0]!.versions[0]).toMatchObject({
+    provisional: true, provisionalReason: 'failed', provisionalMessage: 'errConnectionLost',
+  })
+})
+
+it('shows no empty answer for a run without text in a restored backup', async () => {
+  whenChoosingAnExportFile(async () => backupFile())
+  const whole = await answered()
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const { runId } = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  expect(await store().exportFullBackup()).toBe(true)
+  expect(await store().restoreFullBackupFromNative()).toBe(true)
+
+  expect(run(runId)).toMatchObject({ status: 'canceled' })
+  expect(store().outputs[0]).toMatchObject({ chosenVersionId: whole.versionId, versions: [{ id: whole.versionId }] })
+  expect(store().outputs[0]!.versions).toHaveLength(1)
+})

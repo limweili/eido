@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
-import type { IntentLogEvent, RunRecord, SavedBoard } from '../types'
+import type { IntentLogEvent, OutputVersion, RunRecord, SavedBoard } from '../types'
 import { forgetRunsLeftRunning, rememberRunsLeftRunning, withRunsLeftRunningEnded } from './endedRuns'
 
 const AT = '2026-07-19T00:00:00.000Z'
@@ -56,4 +56,17 @@ it.each([
 
   expect(version).toMatchObject({ text: 'Half', provisional: true })
   expect(version).not.toHaveProperty('provisionalMessage')
+})
+
+it.each([
+  ['the person kept', { accepted: true }, true],
+  ['has follow-up messages', { followUpThread: { messages: [{ id: 'question', role: 'user', text: 'Why?', createdAt: AT, status: 'complete' }] } }, true],
+  ['nobody used', {}, false],
+  ['has an empty follow-up thread', { followUpThread: { messages: [] } }, false],
+] as const)('removes a cut-off answer without text only when nothing hangs on it: one that %s', (_name, extra, stays) => {
+  const left = { ...boardOf(run, 'run.completed', {}), intentLog: [] }
+  const empty = { ...left.outputs[0]!.versions[0]!, text: ' ', ...extra } as OutputVersion
+  const board = { ...left, outputs: [{ ...left.outputs[0]!, versions: [empty] }] }
+
+  expect(repaired(board).version).toEqual(stays ? { ...empty, provisional: true, provisionalReason: 'failed' } : undefined)
 })
