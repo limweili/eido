@@ -5,9 +5,10 @@ import {
   type ProfileRendererAgentBarrierAck,
   type ProfileRendererAgentBarrierRequest,
 } from '../../electron/profileBridgeContract'
-import type {
-  ProfileRendererCommitState,
-  ProfileRendererPersistence,
+import {
+  ProfileRendererPersistenceError,
+  type ProfileRendererCommitState,
+  type ProfileRendererPersistence,
 } from '../graph/profileRendererPersistence'
 
 export type ProfileAgentMutationBarrierOptions = Readonly<{
@@ -23,6 +24,10 @@ type ProfileRendererAgentBarrierFinishRequest = Extract<
   ProfileRendererAgentBarrierRequest,
   Readonly<{ phase: 'complete' | 'cancel' }>
 >
+
+const isRefusedForRoom = (error: unknown): boolean => (
+  error instanceof ProfileRendererPersistenceError && error.failure?.code === 'idea-remap-too-large'
+)
 
 export function registerProfileAgentMutationBarrierHandler(
   target: EventTarget,
@@ -90,7 +95,11 @@ export function registerProfileAgentMutationBarrierHandler(
   const finishActiveBarrier = async (
     request: ProfileRendererAgentBarrierFinishRequest,
   ): Promise<void> => {
-    await persistence.finishAuthoritativeMutation()
+    try {
+      await persistence.finishAuthoritativeMutation()
+    } catch (error) {
+      if (!isRefusedForRoom(error)) throw error
+    }
     clearActiveBarrier(request)
     acknowledge(Object.freeze({ token: request.token, phase: request.phase, ok: true }))
   }
