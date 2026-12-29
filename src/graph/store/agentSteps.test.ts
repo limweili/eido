@@ -217,6 +217,62 @@ describe('undoing an agent step on a Board that the person changed afterwards', 
     expect(undoAgent(answers('two', 'one', 'two'), answers('one', 'one', 'two'), live)).toEqual(live)
   })
 
+  it.each<[string, Partial<Card>]>([
+    ['moved', { position: { x: 90, y: 0 } }],
+    ['resized', { size: { width: 300, height: 200 } }],
+    ['brought to the front', { zIndex: 7 }],
+    ['put into a Group', { groupId: 'group' }],
+  ])('removes an added Card that was only %s', (_change, later) => {
+    const group = cardOf('group', { kind: 'group' })
+
+    expect(undoAgent(boardOf([group]), boardOf([group, added]), boardOf([group, { ...added, ...later }])))
+      .toEqual(boardOf([group]))
+  })
+
+  it('keeps a deleted Card as it is when it is already back', () => {
+    const live = boardOf([cardOf('a', { title: 'Mine' })])
+
+    expect(undoAgent(boardOf([a]), boardOf([]), live)).toEqual(live)
+  })
+
+  it.each<[string, Partial<Card>, Partial<Card>, Partial<Card>, Partial<Card>]>([
+    ['a paragraph the agent added and the person changed',
+      { blocks: [{ id: 'one', text: 'One' }] },
+      { blocks: [{ id: 'one', text: 'One' }, { id: 'two', text: 'Agent' }] },
+      { blocks: [{ id: 'one', text: 'One' }, { id: 'two', text: 'Mine' }] },
+      { blocks: [{ id: 'one', text: 'One' }, { id: 'two', text: 'Mine' }] }],
+    ['two paragraphs that share an id',
+      { blocks: [{ id: 'one', text: 'Before' }] },
+      { blocks: [{ id: 'one', text: 'Agent' }] },
+      { blocks: [{ id: 'one', text: 'Mine' }, { id: 'one', text: 'Also mine' }] },
+      { blocks: [{ id: 'one', text: 'Mine' }, { id: 'one', text: 'Also mine' }] }],
+    ['a list without ids', { meta: { list: ['before'] } }, { meta: { list: [] } }, { meta: { list: ['mine'] } }, { meta: { list: ['mine'] } }],
+    ['a value that the agent replaced with another one',
+      { meta: { value: { id: 'before', text: 'Before' } } },
+      { meta: { value: { id: 'agent', text: 'Agent' } } },
+      { meta: { value: { id: 'agent', text: 'Mine' } } },
+      { meta: { value: { id: 'agent', text: 'Mine' } } }],
+    ['a value that the person replaced with another one',
+      { meta: { value: { id: 'one', text: 'Before' } } },
+      { meta: { value: { id: 'one', text: 'Agent' } } },
+      { meta: { value: { id: 'mine', text: 'Agent' } } },
+      { meta: { value: { id: 'mine', text: 'Agent' } } }],
+  ])('never mixes or loses %s', (_value, before, agent, mine, kept) => {
+    expect(undoAgent(boardOf([cardOf('a', before)]), boardOf([cardOf('a', agent)]), boardOf([cardOf('a', mine)])))
+      .toEqual(boardOf([cardOf('a', kept)]))
+  })
+
+  it('leaves no answer chosen when Undo removes the one that the person chose', () => {
+    const answers = (chosenVersionId: string | undefined, ...versions: string[]) => boardOf([a], {
+      outputs: [{ ...outputOf('answer', 'a'), ...(chosenVersionId ? { chosenVersionId } : {}), versions: versions.map((id, index) => (
+        { id, number: index + 1, text: id, createdAt: AT, fromRunId: `run-${id}` }
+      )) }],
+    })
+
+    expect(undoAgent(answers('one', 'one'), answers('one', 'one', 'two'), answers('two', 'one', 'two')))
+      .toStrictEqual(answers(undefined, 'one'))
+  })
+
   it('restores the order the agent changed, with a Card that the person added since', () => {
     const undone = undoAgent(boardOf([a, b, c]), boardOf([c, b, a]), boardOf([c, b, a, cardOf('mine')]))
 

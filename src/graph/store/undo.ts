@@ -204,6 +204,10 @@ export function createUndoActions(
     persist()
   }
 
+  const takeNoticeAway = () => {
+    if (get().undoNoticeId) set({ undoNoticeId: null })
+  }
+
   const replayAgentStep = (recorded: AgentUndoEntry, direction: 'undo' | 'redo') => {
     const base = boardCommitState()
     const { next, expected, entry } = replayAgentEntry(base, recorded, direction)
@@ -213,7 +217,7 @@ export function createUndoActions(
       : ['redoStack', 'undoStack'] as const
     const older = olderStepsAfterReplay(get()[from].slice(0, -1), direction, expected, next)
     if (!entry) {
-      set({ [from]: older })
+      set({ [from]: older, undoNoticeId: newId('notice') })
       return
     }
     stageKnownOriginsIntroducedBetween(base.cards, next.cards)
@@ -233,6 +237,7 @@ export function createUndoActions(
     undo: () => {
       if (!profileMutationAdmitted()) return
       const entry = get().undoStack[get().undoStack.length - 1]
+      takeNoticeAway()
       if (!entry) return
       if (isAgentUndoEntry(entry)) {
         replayAgentStep(entry, 'undo')
@@ -271,6 +276,7 @@ export function createUndoActions(
     redo: () => {
       if (!profileMutationAdmitted()) return
       const entry = get().redoStack[get().redoStack.length - 1]
+      takeNoticeAway()
       if (!entry) return
       if (isAgentUndoEntry(entry)) {
         replayAgentStep(entry, 'redo')

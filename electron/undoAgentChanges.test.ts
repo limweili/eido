@@ -274,6 +274,54 @@ it('uses the press only for the agent step when the person typed over all of it'
   expect(store().redoStack).toEqual([])
 })
 
+it.each<[string, (cardId: string) => void]>([
+  ['typed in', (cardId) => store().setCardText(cardId, 'Mine')],
+  ['highlighted', (cardId) => { store().addHighlight({ cardId, text: 'agent', occurrence: 0 }) }],
+])('says why Undo changes nothing when the person %s the agent Card, until the next press', async (_name, change) => {
+  store().addCard('note', { x: 1500, y: 0 })
+  const [first] = await agentInCard(note('Synthetic agent Note'))
+  change(first!)
+
+  store().undo()
+  const said = store().undoNoticeId
+  expect(said).toBeTruthy()
+
+  store().undo()
+  expect(store().undoNoticeId).toBeNull()
+  store().redo()
+  expect(store().undoNoticeId).toBeNull()
+
+  const [second] = await agentInCard(note('Synthetic agent Note', 6000))
+  change(second!)
+  store().undo()
+  expect(store().undoNoticeId).toBeTruthy()
+  expect(store().undoNoticeId).not.toBe(said)
+  store().redo()
+  expect(store().undoNoticeId).toBeNull()
+})
+
+it('says why Redo changes nothing, and nothing on another Board', async () => {
+  await agentInCard(['card.delete', { cardId: NOTE }])
+  store().undo()
+  expect(store().undoNoticeId).toBeNull()
+  store().setCardText(NOTE, 'Typed after Undo')
+
+  store().redo()
+  expect(store().undoNoticeId).toBeTruthy()
+
+  await store().loadIdea('second')
+  expect(store().undoNoticeId).toBeNull()
+})
+
+it('says nothing when Undo keeps one Card of the agent and removes another', async () => {
+  const [typedIn] = await agentInCard(note('Agent one'), note('Agent two', 6000))
+  store().setCardText(typedIn!, 'Mine')
+
+  store().undo()
+
+  expect(store().undoNoticeId).toBeNull()
+})
+
 it('still brings back a Card the person deleted before the agent step that they typed over', async () => {
   const deleted = await twoNotes()
   store().deleteCard(deleted)

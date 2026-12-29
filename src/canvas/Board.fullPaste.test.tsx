@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom/vitest'
 import { ReactFlowProvider } from '@xyflow/react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useGraph } from '../graph/store'
 import { words } from '../shared/words'
@@ -31,7 +31,7 @@ function openBoard() {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-  useGraph.setState({ admitNewContent, warnWhenNearlyFull, cards: [], profileRoomNotice: null })
+  useGraph.setState({ admitNewContent, warnWhenNearlyFull, cards: [], profileRoomNotice: null, undoNoticeId: null })
 })
 
 function refuseFiles() {
@@ -62,6 +62,16 @@ it('says that the Boards are almost full as soon as they open', () => {
   })
   openBoard()
   expect(screen.getByText(words.profileNearlyFull)).toBeInTheDocument()
+})
+
+it('says why Undo changed nothing, once', () => {
+  act(() => useGraph.setState({ undoNoticeId: 'notice-1' }))
+  expect(screen.getByRole('status')).toHaveTextContent(words.undoKeptLaterEdit)
+  cleanup()
+  openBoard()
+  expect(screen.queryByText(words.undoKeptLaterEdit)).toBeNull()
+  act(() => useGraph.setState({ undoNoticeId: 'notice-2' }))
+  expect(screen.getByText(words.undoKeptLaterEdit)).toBeInTheDocument()
 })
 
 it('adds a Card for a pasted PDF', async () => {
