@@ -76,6 +76,14 @@ for (const [name, make] of Object.entries({
   })
 }
 
+for (const [name, start] of Object.entries({ 'Samaritan and Mandaic': 0x800, 'Limbu and Tai Le': 0x1900 })) {
+  test('the app keeps responding to mixed letters of ' + name + ', which have no fast font', async ({ page }) => {
+    const plain = await show(page, code + '.repeat(7000)')
+    const letters = `Array.from({ length: 180000 }, (_, i) => String.fromCharCode(${start} + i * 37 % 128) + (i % 8 ? '' : ' ')).join('')`
+    expect((await showWithFontsReady(page, letters + ` + 'word '.repeat(25000)`)).longest).toBeLessThan(plain.longest * 15)
+  })
+}
+
 const code = `'export function total(rows: number[]) {\\n\\treturn rows.reduce((sum, row) => sum + row, 0) // a line that is long enough to wrap in a narrow panel\\n}\\n\\n'`
 
 for (const [name, make] of Object.entries({

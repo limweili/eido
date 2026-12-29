@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CliPreviewText, drawSelectedText, isSlowToDraw, placeAfterScroll, textPieces, textPlace } from './CliPreviewText'
+import { CliPreviewText, drawSelectedText, isSlowToDraw, placeAfterScroll, showTextPlace, textPieces, textPlace } from './CliPreviewText'
 
 afterEach(cleanup)
 
@@ -93,6 +93,12 @@ describe('text in the side preview', () => {
     expect(body.scrollTop).toBe(1_000)
   })
 
+  it('draws the piece that it goes back to', () => {
+    const body = render(<div><CliPreviewText text={'ब'.repeat(21_000)} code /></div>).container.firstElementChild as HTMLElement
+    showTextPlace(body, { ...textPlace(body)!, piece: 4 })
+    expect([...body.querySelectorAll<HTMLElement>('pre > span')].findIndex(piece => piece.style.contentVisibility === 'visible')).toBe(4)
+  })
+
   it('draws the pieces at both ends of a selection, and lets them go afterwards', () => {
     const body = render(<div><CliPreviewText text={'ब'.repeat(21_000)} code /></div>).container.firstElementChild as HTMLElement
     const pieces = [...body.querySelectorAll<HTMLElement>('pre > span')]
@@ -125,16 +131,31 @@ describe('text in the side preview', () => {
     expect(render(<CliPreviewText text={text} code />).container.querySelector('.cli-preview__text--long')).toBeNull()
   })
 
+  it.each(Object.entries({
+    'accented Latin': 'éßłĳŭ', Vietnamese: 'ếộữằỹ', 'letters with separate accents': 'e\u0301\u0300\u0323\u0302', joiners: 'क\u200dक\u200cक', 'quotes and dashes': '“”‘’—', 'marks for measures': '‰′″※‹',
+    Greek: 'λόγος', 'old Greek': 'ἀἐἰὀὐ', Cyrillic: 'слово', Armenian: 'բառեր', Hebrew: 'מילים', Arabic: 'كلمات', Urdu: 'ٹڈڑےں', 'Arabic for African languages': 'ݐݑݒݓݔ',
+    'Arabic letter forms': 'ﭐﭑﭒﭓﭔ', 'more Arabic letter forms': 'ﺀﺁﺂﺃﺄ', Hindi: 'शब्दों', Bengali: 'শব্দটি', Punjabi: 'ਸ਼ਬਦਾਂ', Gujarati: 'શબ્દો', Odia: 'ଶବ୍ଦଟି',
+    Tamil: 'சொற்கள்', Telugu: 'పదాలను', Kannada: 'ಪದಗಳು', Malayalam: 'വാക്കുകൾ', Sinhala: 'වචනයක්', Thai: 'ถ้อยคำ', Lao: 'ຄຳສັບ', Tibetan: 'མིང་ཚིག', Burmese: 'စကားလုံး',
+    Georgian: 'სიტყვა', Amharic: 'ቃላትን', Khmer: 'ពាក្យនេះ', Chinese: '这是一个词', Japanese: 'ことばカタ', 'wide punctuation': '，。！？：', Korean: '단어입니다',
+    currencies: '€₹₩₪₺', 'arrows and math': '™→∑≤⌘', 'boxes and signs': '┌█●✓➜', emoji: '😀🚀🎉👍🤖', flags: '🇫🇷🇯🇵🇧🇷', 'emoji with a color sign': '❤\ufe0f❤\ufe0f❤\ufe0f',
+  }))('draws all of a book in %s', (_, word) => {
+    expect(isSlowToDraw((word + ' ').repeat(Math.ceil(101_000 / word.length)))).toBe(false)
+  })
+
   it.each([
     ['very much special text', 'é'.repeat(200_000), 'é'],
-    ['text that changes script very often', 'яa'.repeat(75_000), 'я'],
+    ['text that changes script very often', 'אa '.repeat(75_000), 'א'],
     ['Chinese and Hindi letters by turns', '语ब '.repeat(37_500), 'ब'],
-    ['Chinese and Korean letters by turns', '语한 '.repeat(37_500), '한'],
+    ['Chinese and Korean letters by turns', '语语한 '.repeat(37_500), '한'],
     ['Hindi and Arabic letters by turns', 'हب '.repeat(37_500), 'ب'],
     ...Object.entries({ letters: 'ब', 'rare letters': '\ua98f', 'letter pairs': '\ufb4f', accents: '\u0301', joiners: '\u200d', 'direction marks': '\u202b', 'direction isolates': '\u2067', emoji: '😀', 'joined letters': '\ufefb' })
-      .map(([name, unit]) => [`complex ${name} without a space`, unit.repeat(20_000 / unit.length), unit]),
+      .map(([name, unit]) => [`complex ${name} without a space`, unit.repeat(20_000), unit]),
     ['very many different characters', Array.from({ length: 2_500 }, (_, i) => String.fromCharCode(0x4e00 + i)).join(''), 'é'],
-    ['very many rare letters', Array.from({ length: 1_000 }, (_, i) => String.fromCharCode(0x1200 + i)).join(' '), 'é'],
+    ['Samaritan and Mandaic, which were not measured', 'ࠀࡀ '.repeat(10_000), 'ࠀ'],
+    ['Limbu and Tai Le, which were not measured', 'ᤁᥐ '.repeat(10_000), 'ᤁ'],
+    ['Tifinagh, which was not measured', 'ⴰⴱ '.repeat(50_000), 'ⴰ'],
+    ['letters that do not exist', '\u0a84 '.repeat(20_000), '\u0a84'],
+    ['a book in Hindi with more than a few letters that were not measured', 'शब्द '.repeat(10_000) + 'ᤁ '.repeat(1_000), 'ᤁ'],
     ['very many lines and tabs', 'a\tb\n'.repeat(99_999) + '\t', '\n'],
   ])('leaves %s undrawn until it is near the reader', (_, text, more) => {
     expect(isSlowToDraw(text)).toBe(false)
