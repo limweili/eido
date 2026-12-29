@@ -78,6 +78,7 @@ export type ConversationRunOptions = {
   ideaId?: string | null
   continueInVersionId?: string
   leadingUserMessage?: string
+  leadingMessageId?: string
   onMessageSaved?: () => void
   rounds?: number
   variationNote?: string
@@ -148,6 +149,13 @@ const writingRuns = new Map<AbortController, Readonly<{
 }>>()
 
 const endingRuns = new Set<Promise<void>>()
+const unsavedMessages = new Set<() => Promise<void>>()
+
+function holdCloseUntil(work: Promise<unknown>): Promise<void> {
+  const ended = work.then(() => {}, () => {}).finally(() => { endingRuns.delete(ended) })
+  endingRuns.add(ended)
+  return ended
+}
 
 const runKeyOf = (ideaId: string | null, conversationCardId: string) => JSON.stringify([ideaId, conversationCardId])
 
@@ -164,6 +172,7 @@ function stopWriting(controller: AbortController): Promise<void> {
 export async function stopAllConversations(): Promise<void> {
   activeRuns.abortAll()
   for (const controller of [...writingRuns.keys()]) void stopWriting(controller)
+  for (const keep of unsavedMessages) void keep()
   await Promise.all(endingRuns)
 }
 
@@ -570,16 +579,31 @@ async function compactLinkedGroups(
   }
 }
 
-function keepUnansweredMessage(
+async function keepingMessageAtClose(
   ideaId: string | null,
-  { continueInVersionId: versionId, leadingUserMessage, onMessageSaved }: ConversationRunOptions,
-): void {
-  if (!versionId || !leadingUserMessage?.trim()) return
-  if (useGraph.getState().currentIdeaId !== ideaId || !isProfileMutationAdmitted()) return
+  opts: ConversationRunOptions,
+  run: (opts: ConversationRunOptions) => Promise<ConversationOutcome>,
+): Promise<ConversationOutcome> {
+  const { continueInVersionId: versionId, leadingUserMessage } = opts
+  if (!versionId || !leadingUserMessage?.trim()) return run(opts)
   const message = userMessage(leadingUserMessage)
-  useGraph.getState().appendTranscriptMessage(versionId, message)
-  useGraph.getState().finishTranscriptMessage(versionId, message.id)
-  onMessageSaved?.()
+  let keeping: Promise<void> | undefined
+  const onMessageSaved = () => {
+    keeping ??= Promise.resolve()
+    opts.onMessageSaved?.()
+  }
+  const keep = () => keeping ??= holdCloseUntil(
+    useGraph.getState().keepTranscriptMessage(ideaId, versionId, message).then((isKept) => { if (isKept) onMessageSaved() }),
+  )
+  unsavedMessages.add(keep)
+  try {
+    const outcome = await run({ ...opts, leadingMessageId: message.id, onMessageSaved })
+    if (!mayStartRun()) void keep()
+    await keeping
+    return outcome
+  } finally {
+    unsavedMessages.delete(keep)
+  }
 }
 
 async function runConversationBatch(
@@ -588,18 +612,17 @@ async function runConversationBatch(
   variations: readonly ConversationVariation[],
 ): Promise<ConversationOutcome> {
   const { ideaId = useGraph.getState().currentIdeaId } = opts
-  if (!mayStartRun()) {
-    keepUnansweredMessage(ideaId, opts)
-    return CANCELED
-  }
-  const controller = new AbortController()
-  const runKey = runKeyOf(ideaId, conversationCardId)
-  activeRuns.add(runKey, controller)
-  try {
-    return await runAdmittedConversation(conversationCardId, ideaId, opts, variations, controller.signal)
-  } finally {
-    activeRuns.remove(runKey, controller)
-  }
+  return keepingMessageAtClose(ideaId, opts, async (kept) => {
+    if (!mayStartRun()) return CANCELED
+    const controller = new AbortController()
+    const runKey = runKeyOf(ideaId, conversationCardId)
+    activeRuns.add(runKey, controller)
+    try {
+      return await runAdmittedConversation(conversationCardId, ideaId, kept, variations, controller.signal)
+    } finally {
+      activeRuns.remove(runKey, controller)
+    }
+  })
 }
 
 async function runAdmittedConversation(
@@ -977,8 +1000,7 @@ async function runConversationVariation(
     begun = startOnOpenBoard()
   } else {
     const starting = startWhenPossible(ideaId)
-    const ended = starting.then(() => {}, () => {}).finally(() => { endingRuns.delete(ended) })
-    endingRuns.add(ended)
+    void holdCloseUntil(starting)
     try {
       begun = await starting
     } catch (error) {
@@ -1104,6 +1126,7 @@ async function runConversationVariation(
 
   if (opts.leadingUserMessage?.trim()) {
     const message = userMessage(opts.leadingUserMessage)
+    message.id = opts.leadingMessageId ?? message.id
     round.push(message)
     await write(() => useGraph.getState().appendTranscriptMessage(versionId, message))
     opts.onMessageSaved?.()
