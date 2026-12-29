@@ -16849,13 +16849,17 @@ describe('a full backup restore that the user cancels in the file picker', () =>
     expect(useGraph.getState().saveState).toBe('failed')
   })
 
-  it('shows a failed save, but a finished backup, when text typed during the backup cannot be saved', async () => {
+  it.each([
+    ['during', true],
+    ['after', false],
+  ])('shows a failed save, but a finished backup, when saving the text typed during it fails %s the backup', async (_when, during) => {
     const schedule = vi.fn(() => 1)
     configure(fakePersistence({
       schedule,
       exportPortable: vi.fn(async () => {
         useGraph.getState().setCardText('note', 'Typed')
         schedule.mockImplementation(() => { throw new Error('This text cannot be saved') })
+        if (during) await vi.waitFor(() => expect(useGraph.getState().saveState).toBe('failed'), 2_000)
         return { missingFiles: 0 } as never
       }),
     }))

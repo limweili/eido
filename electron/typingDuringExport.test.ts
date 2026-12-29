@@ -51,6 +51,23 @@ it.each(EXPORTS.flatMap(([name, start, file]) => (
   expect(refusedSaves).toEqual([])
 })
 
+it.each(EXPORTS)('saves text typed during the export of %s when the file dialog stays open for longer than a save waits', async (_name, start) => {
+  whenChoosingAnExportFile(async () => {
+    store().setCardText('first-note', 'Typed early')
+    await new Promise((resolve) => { setTimeout(resolve, 1_000) })
+    store().setCardText('first-note', 'Typed late')
+    return undefined
+  })
+
+  expect(await start()).toBe(false)
+  expect(store().saveState).toBe('saving')
+  await vi.waitFor(() => expect(store().saveState).toBe('saved'), 3_000)
+  await startAgainAfterRefusedSave()
+
+  expect(store().cards.find(({ id }) => id === 'first-note')?.blocks[0]?.text).toBe('Typed late')
+  expect(refusedSaves).toEqual([])
+})
+
 const EXPORT_ENDS = {
   done: (file: string) => file,
   cancelled: () => undefined,
@@ -108,7 +125,7 @@ it.each(EXPORTS.flatMap(([name, start, file]) => (
   (['done', 'cancelled', 'failed'] as const).flatMap((end) => (
     WAITING_SAVES.map(([action, act, expectKept]) => ({ name, end, action, start, file, act, expectKept }))
   ))
-)))('saves all when the user types and $action while the export of $name is $end', async ({ end, action, start, file, act, expectKept }) => {
+)))('ends the waiting save when the user types and $action while the export of $name is $end', async ({ end, action, start, file, act, expectKept }) => {
   const asked = answeredAsk()
   await asked.answered
   await save()
