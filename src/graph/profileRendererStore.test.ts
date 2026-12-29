@@ -5534,7 +5534,7 @@ describe('installed Profile store wiring', () => {
 
     const restore1 = useGraph.getState().restoreFullBackupFromNative()
     await Promise.resolve()
-    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe(false)
+    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe('busy')
     expect(useGraph.getState().nativeTransferError).toBeNull()
 
     releaseRestore()
@@ -6160,7 +6160,7 @@ describe('installed Profile store wiring', () => {
 
     const importPromise = useGraph.getState().importIdeaFromNative()
 
-    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe(false)
+    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe('busy')
     expect(useGraph.getState().nativeTransferError).toBeNull()
     expect(bridge.restorePortableBackup).not.toHaveBeenCalled()
 
@@ -6524,7 +6524,7 @@ describe('installed Profile store wiring', () => {
     createGate = new Promise<void>((res) => { releaseCreate = res })
     const create2 = useGraph.getState().createIdea('Board 2')
     await createEnteredPromise
-    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe(false)
+    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe('busy')
     expect(useGraph.getState().nativeTransferError).toBeNull()
     releaseCreate()
     await create2
@@ -14717,7 +14717,7 @@ describe('installed Profile store wiring', () => {
     await waitImportFlush
 
     const importPromise = useGraph.getState().importIdeaFromNative()
-    expect(await useGraph.getState().importIdeaFromNative()).toBe(false)
+    expect(await useGraph.getState().importIdeaFromNative()).toBe('busy')
     releaseFlush()
 
     await expect(turn1Promise).rejects.toThrow()
@@ -14761,7 +14761,7 @@ describe('installed Profile store wiring', () => {
     await waitRestoreFlush
 
     const restorePromise = useGraph.getState().restoreFullBackupFromNative()
-    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe(false)
+    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe('busy')
     releaseRestoreFlush()
 
     await expect(turn2Promise).rejects.toThrow()
@@ -16848,6 +16848,28 @@ describe('a full backup restore that the user cancels in the file picker', () =>
     expect(useGraph.getState().saveState).toBe('failed')
   })
 
+  it('starts no restore during a backup, also not later', async () => {
+    let cancelBackup!: () => void
+    const restorePortableBackup = vi.fn(async () => ({ cancelled: true as const }))
+    const restoreRecovery = vi.fn()
+    configure(fakePersistence({
+      exportPortable: vi.fn(() => new Promise<{ cancelled: true }>((resolve) => {
+        cancelBackup = () => resolve({ cancelled: true })
+      })),
+      restorePortableBackup,
+      restoreRecovery,
+    }))
+    const backup = useGraph.getState().exportFullBackup()
+
+    expect(await useGraph.getState().restoreFullBackupFromNative()).toBe('busy')
+    expect(await useGraph.getState().restoreEarlierCopy('copy')).toBe('busy')
+
+    cancelBackup()
+    await backup
+    expect(restorePortableBackup).not.toHaveBeenCalled()
+    expect(restoreRecovery).not.toHaveBeenCalled()
+  })
+
   it('starts no import while the restore waits for a rename', async () => {
     let finishRename!: () => void
     const importIdeaClosure = vi.fn(async () => ({ cancelled: true as const }))
@@ -16864,7 +16886,7 @@ describe('a full backup restore that the user cancels in the file picker', () =>
     await vi.waitFor(() => expect(finishRename).toBeDefined())
     const restore = useGraph.getState().restoreFullBackupFromNative()
 
-    expect(await useGraph.getState().importIdeaFromNative()).toBe(false)
+    expect(await useGraph.getState().importIdeaFromNative()).toBe('busy')
     expect(importIdeaClosure).not.toHaveBeenCalled()
     expect(restorePortableBackup).not.toHaveBeenCalled()
 

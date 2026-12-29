@@ -43,14 +43,16 @@ function safeDownloadFileName(name: string): string {
   return name.trim().replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'eido-idea'
 }
 
+export type FileActionResult = boolean | 'busy'
+
 export type BoardTransferActions = {
   importIdea: (name: string, board: SavedBoard) => Promise<void>
   exportIdea: (id?: string | null) => Promise<boolean>
   exportFullBackup: () => Promise<boolean>
-  importIdeaFromNative: () => Promise<boolean>
-  restoreFullBackupFromNative: () => Promise<boolean>
+  importIdeaFromNative: () => Promise<FileActionResult>
+  restoreFullBackupFromNative: () => Promise<FileActionResult>
   listEarlierCopies: () => Promise<readonly ProfileRecoveryPointSummary[]>
-  restoreEarlierCopy: (copyId: string) => Promise<boolean>
+  restoreEarlierCopy: (copyId: string) => Promise<FileActionResult>
 }
 
 export function createBoardTransferActions(
@@ -145,13 +147,13 @@ export function createBoardTransferActions(
     }
   }
 
-  const replaceAllBoards = (restore: RestoreAllBoards): Promise<boolean> => duringFileOperation(async () => {
+  const replaceAllBoards = (restore: RestoreAllBoards): Promise<FileActionResult> => duringFileOperation(async () => {
     const profilePersistence = packagedProfilePersistence()
     if (!profilePersistence) return false
     if (get().nativeTransferError !== null) set({ nativeTransferError: null })
     const otherFileOperationIsRunning = restartHold() === 'file'
-    if (otherFileOperationIsRunning) return false
-    if (packagedTransferFreezeTokens.size > 0 || shared.activeNativeTransferCount > 0) return false
+    if (otherFileOperationIsRunning) return 'busy'
+    if (packagedTransferFreezeTokens.size > 0 || shared.activeNativeTransferCount > 0) return 'busy'
     const repairing = get().profileStartupState === 'recovery-required'
     if (repairing) {
       if (get().startingFreshProfile || get().restoringRecoveryCandidateId !== null) return false
@@ -269,7 +271,7 @@ export function createBoardTransferActions(
       const profilePersistence = packagedProfilePersistence()
       if (!profilePersistence) return false
       if (get().nativeTransferError !== null) set({ nativeTransferError: null })
-      if (shared.activeNativeTransferCount > 0) return false
+      if (shared.activeNativeTransferCount > 0) return 'busy'
       stopCurrentBoardFollowUps()
       const request = shared.pendingNativeImportRequest ?? Object.freeze({
         operationId: newId('profile-import'),

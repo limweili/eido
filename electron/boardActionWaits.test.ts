@@ -90,7 +90,7 @@ it.each(ACTIONS.flatMap((action) => [0, 1, 2, 3, 4].map((message) => [...action,
   },
 )
 
-const RESTORES: [string, (earlierCopyId: string) => Promise<boolean>][] = [
+const RESTORES: [string, (earlierCopyId: string) => Promise<unknown>][] = [
   ['a backup', () => store().restoreFullBackupFromNative()],
   ['an earlier copy', (earlierCopyId) => store().restoreEarlierCopy(earlierCopyId)],
 ]
@@ -106,7 +106,7 @@ it.each(RESTORES.flatMap((restore) => [0, 1, 2, 3, 4].map((message) => [...resto
     await store().loadIdea('first')
     await save()
     let messages = 0
-    let restored: Promise<boolean> | undefined
+    let restored: Promise<unknown> | undefined
     onEachProfileMessage(async () => {
       if (messages === message) restored = restore(earlierCopy!.id)
       messages += 1

@@ -67,7 +67,8 @@ export function EarlierCopiesDialog({ onClose }: { onClose: () => void }) {
     setRestoringId(copyId)
     const restored = await restoreEarlierCopy(copyId).catch(() => false)
     setRestoringId(null)
-    if (restored) onClose()
+    if (restored === 'busy') setError(words.otherActionRuns)
+    else if (restored) onClose()
     else setError(words.earlierCopyRestoreFailed)
   }
 

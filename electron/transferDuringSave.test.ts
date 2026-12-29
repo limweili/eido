@@ -191,7 +191,7 @@ async function openEido(activeIdeaId = 'other', running = boardWithRuns) {
 
 type Eido = Awaited<ReturnType<typeof openEido>>
 
-const restoreFrom: Record<string, (eido: Eido) => Promise<() => Promise<boolean>>> = {
+const restoreFrom: Record<string, (eido: Eido) => Promise<() => Promise<unknown>>> = {
   'a full backup': async (eido) => {
     expect(await store().exportFullBackup()).toBe(true)
     eido.pick('backup.zip')
@@ -234,7 +234,7 @@ it.each(Object.keys(restoreFrom))('restores %s while the Run of a closed Board s
   await expectSavingGoesOn(eido)
 })
 
-const refusedTransfers: [string, string | undefined, () => Promise<boolean>][] = [
+const refusedTransfers: [string, string | undefined, () => Promise<unknown>][] = [
   ['a cancelled import', undefined, () => store().importIdeaFromNative()],
   ['an import of a file that cannot be read', 'missing.zip', () => store().importIdeaFromNative()],
   ['a cancelled restore', undefined, () => store().restoreFullBackupFromNative()],

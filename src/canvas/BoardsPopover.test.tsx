@@ -373,6 +373,39 @@ describe('BoardsPopover visual switcher', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(words.restoreBackupFailed)
   })
 
+  it.each([
+    ['import', words.importBoard],
+    ['restore a backup', words.restoreFromBackup],
+    ['restore an earlier copy', words.restoreEarlierCopy],
+  ])('says that Eido is busy when it refuses to %s during another action', async (_name, menuItem) => {
+    const refuse = vi.fn(async () => 'busy' as const)
+    useGraph.setState({
+      persistenceKind: 'packaged-profile',
+      ideas: [IDEA_A],
+      currentIdeaId: IDEA_A.id,
+      importIdeaFromNative: refuse,
+      restoreFullBackupFromNative: refuse,
+      restoreEarlierCopy: refuse,
+      listEarlierCopies: async () => [{
+        id: 'copy', createdAt: '2026-07-19T02:30:00.000Z', recordVersion: 2, revision: 4, verified: true,
+      }],
+    })
+    const user = userEvent.setup()
+    render(<BoardsPopoverHarness />)
+
+    await user.click(screen.getByRole('button', { name: words.boardCollectionActions }))
+    await user.click(await screen.findByRole('menuitem', { name: menuItem }))
+    if (menuItem === words.restoreFromBackup) {
+      await user.click(await screen.findByRole('button', { name: words.restoreBackupConfirm }))
+    }
+    if (menuItem === words.restoreEarlierCopy) {
+      await user.click(await screen.findByRole('button', { name: new RegExp(`^${words.restoreProfile} `) }))
+    }
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(words.otherActionRuns)
+    expect(refuse).toHaveBeenCalledOnce()
+  })
+
   it('lists earlier copies and restores the chosen one, keeping the dialog open when it fails', async () => {
     const copy = (id: string, createdAt: string) => ({
       id, createdAt, recordVersion: 2 as const, revision: 4, verified: true,
