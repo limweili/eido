@@ -9,12 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as conversationRunner from '../../brain/conversationRunner'
 import { startConversation, takeReturnedConversationMessage } from '../../brain/conversationStarts'
 import * as runEngine from '../../brain/runEngine'
+import { INCOMPLETE_TURN_NOTE } from '../../brain/transcript'
 import { planAiExecution } from '../../brain/executionPlan'
 import { useGraph } from '../../graph/store'
 import type { Card, Connection, Output, OutputVersion, RunKind, RunRecord } from '../../graph/types'
 import { unsentTextOutOfView, unsentTexts } from '../../shared/unsentWork'
 import { updateWords } from '../../shared/updateWords'
-import { words } from '../../shared/words'
+import { cardChangedMeanwhile, partialVersionKept, words } from '../../shared/words'
 import { OverlayProvider } from '../../ui/overlays'
 import { ConversationCard } from './ConversationCard'
 import { ConversationResultCard } from './ConversationResultCard'
@@ -686,6 +687,96 @@ describe('Conversation Result and Group shared result chrome', () => {
     expect(within(transcript).getAllByRole('group', { name: 'Critic' })[0]).toBe(firstRow)
     expect(within(transcript).getByRole('group', { name: words.you })).toBe(secondRow)
     expect(screen.getByText('The final concern is addressed.')).toBeInTheDocument()
+  })
+
+  it('calls a Conversation incomplete only when its last text broke off, and gives the cause once', async () => {
+    const turn = (id: string, text: string) => ({ id, speakerKind: 'participant' as const, speakerName: 'Critic', text })
+    const question = { id: 'question', speakerKind: 'user' as const, speakerName: words.you, text: 'And Monday?' }
+    const show = async (transcript: OutputVersion['transcript'], outcome: Awaited<ReturnType<typeof conversationRunner.runConversation>>) => {
+      const failed: OutputVersion = { ...conversationVersion, transcript, provisionalReason: 'failed', provisionalMessage: 'errProviderTrouble' }
+      reset([member, conversation, conversationResult], [conversationConnection], [{
+        id: 'failed-output', resultCardId: conversationResult.id, chosenVersionId: failed.id, versions: [failed],
+      }], [{ ...conversationRun, status: 'failed' }])
+      vi.spyOn(conversationRunner, 'runConversation').mockResolvedValue(outcome)
+      const view = renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+      await act(() => startConversation(conversation.id, conversationResult.id))
+      const boxes = [...view.container.querySelectorAll('.e-callout')].map((box) => box.textContent?.replace(/^!/, ''))
+      view.unmount()
+      return boxes
+    }
+    const artifacts = Object.freeze([])
+    const sameCause = { ok: false, reason: 'failed', message: 'errProviderTrouble', artifacts } as const
+    const whole = turn('whole', 'All is said.')
+    const half = turn('half', `Half a${INCOMPLETE_TURN_NOTE}`)
+    const silent = turn('silent', '')
+
+    expect(await show([whole, half], sameCause)).toEqual([`${words.incompleteText} ${words.errProviderTrouble}`])
+    expect(await show([whole, question, silent], sameCause)).toEqual([words.errProviderTrouble])
+    expect(await show([whole], sameCause)).toEqual([words.errProviderTrouble])
+    expect(await show([half, question, silent], sameCause)).toEqual([words.errProviderTrouble])
+    expect(await show([whole, half, question], sameCause)).toEqual([`${words.incompleteText} ${words.errProviderTrouble}`])
+    expect(await show([whole, half], { ...sameCause, message: 'errRateLimited' }))
+      .toEqual([`${words.incompleteText} ${words.errProviderTrouble}`, words.errRateLimited])
+    expect(await show([whole], { ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Budget', artifacts }))
+      .toEqual([words.errProviderTrouble, cardChangedMeanwhile('Budget')])
+  })
+
+  it('says why a Conversation or a Group compaction was cut off', async () => {
+    const cutOffVersion: OutputVersion = {
+      ...conversationVersion, provisionalReason: 'failed', provisionalMessage: 'errAnswerCutOff',
+      transcript: [{ id: 'half', speakerKind: 'participant', speakerName: 'Critic', text: `Half a${INCOMPLETE_TURN_NOTE}` }],
+    }
+    const earlier: OutputVersion = { ...conversationVersion, id: 'earlier', number: 1, provisional: undefined, provisionalReason: undefined }
+    reset([member, conversation, conversationResult], [conversationConnection], [{
+      id: 'cut-off-output', resultCardId: conversationResult.id,
+      chosenVersionId: cutOffVersion.id, versions: [earlier, cutOffVersion],
+    }], [conversationRun])
+    const conversationView = renderCard(<ConversationResultCard {...props(conversationResult.id)} />)
+    expect(conversationView.container.querySelector('.e-callout')).toHaveTextContent(`${words.incompleteText} ${words.errAnswerCutOff}`)
+    conversationView.unmount()
+
+    reset([member, group], [], [groupOutput], [{ ...groupRun, status: 'failed', errorMessage: 'errConnectionLost' }])
+    renderCard(<GroupCard {...props(group.id)} />)
+    await userEvent.setup().click(screen.getByRole('button', { name: words.groupDetails }))
+    expect(document.querySelector('.group-version-review .e-callout')).toHaveTextContent(words.errConnectionLost)
+  })
+
+  it('tells a cut-off compaction apart from the whole one before it', async () => {
+    const whole: OutputVersion = { ...groupVersion, id: 'whole', number: 1, provisional: undefined, provisionalReason: undefined, fromRunId: 'whole-run' }
+    const cutOff: OutputVersion = { ...groupVersion, id: 'cut-off', text: 'Half a', provisionalReason: 'failed', fromRunId: groupRun.id }
+    const cutOffRun: RunRecord = { ...groupRun, status: 'failed', errorMessage: 'errAnswerCutOff' }
+    const show = async (chosenVersionId: string, later: RunRecord[] = []) => {
+      reset([member, group], [], [{ id: 'cut-off-output', resultCardId: group.id, chosenVersionId, versions: [whole, cutOff] }],
+        [cutOffRun, ...later])
+      const view = renderCard(<GroupCard {...props(group.id)} />)
+      await userEvent.setup().click(screen.getByRole('button', { name: words.groupDetails }))
+      const text = document.querySelector('.group-version-review .e-callout')?.textContent?.replace(/^!/, '')
+      view.unmount()
+      return text
+    }
+    expect(await show('whole')).toBe(`${words.earlierVersionShown} ${partialVersionKept(2)} ${words.errAnswerCutOff}`)
+    expect(await show('cut-off')).toBe(`${words.incompleteText} ${words.errAnswerCutOff}`)
+    expect(await show('cut-off', [{ ...cutOffRun, id: 'later-run', producedVersionId: 'gone', errorMessage: 'errKeyRefused' }]))
+      .toBe(`${words.incompleteText} ${words.newestRunFailedToo} ${words.errKeyRefused}`)
+    expect(await show('cut-off', [{ ...cutOffRun, id: 'later-run', producedVersionId: 'whole', status: 'done', errorMessage: undefined }]))
+      .toBe(`${words.incompleteText} ${words.errAnswerCutOff}`)
+  })
+
+  it('does not repeat the old reason when a new compaction is refused before it starts', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(runEngine, 'runGroupCompression').mockResolvedValueOnce({
+      ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]),
+    })
+    const cutOff: OutputVersion = { ...groupVersion, provisionalReason: 'failed', fromRunId: groupRun.id }
+    reset([member, group], [], [{ id: 'cut-off-output', resultCardId: group.id, chosenVersionId: cutOff.id, versions: [cutOff] }],
+      [{ ...groupRun, status: 'failed', errorMessage: 'errConnectionLost' }])
+    renderCard(<GroupCard {...props(group.id)} />)
+    await user.click(screen.getByRole('button', { name: words.groupDetails }))
+    const callout = () => document.querySelector('.group-version-review .e-callout')
+    expect(callout()).toHaveTextContent(words.errConnectionLost)
+    await user.click(screen.getByRole('button', { name: 'Compact' }))
+    await waitFor(() => expect(callout()).toHaveTextContent(`${words.newestRunFailedToo} ${words.resultFailureNextStep}`))
+    expect(callout()).not.toHaveTextContent(words.errConnectionLost)
   })
 
   it('pairs one next-step callout with the failed state for a lone conversation draft or failed compression', async () => {

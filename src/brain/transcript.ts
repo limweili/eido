@@ -2,6 +2,13 @@ import { newId } from '../shared/ids'
 import type { TranscriptMessage } from '../graph/types'
 import { singleLineName } from './modScope'
 
+export const INCOMPLETE_TURN_NOTE = '\n(This turn is incomplete: the AI stopped before it finished.)'
+
+export function lastTurnBrokeOff(transcript: TranscriptMessage[]): boolean {
+  const turns = transcript.filter((m) => m.speakerKind === 'participant')
+  return Boolean(turns[turns.length - 1]?.text.endsWith(INCOMPLETE_TURN_NOTE))
+}
+
 export function startParticipantMessage(args: {
   participantCardId: string
   speakerName: string

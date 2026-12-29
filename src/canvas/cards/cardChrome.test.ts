@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { words } from '../../shared/words'
 import { useGraph } from '../../graph/store'
 import type { Card } from '../../graph/types'
-import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
+import { makeBudgetLabel, provisionalReasonLabel, shownFailureText } from './cardChrome'
 
 function resetStore() {
   useGraph.setState({
@@ -37,6 +37,17 @@ function card(id: string, extra: Partial<Card> = {}): Card {
     ...extra,
   }
 }
+
+describe('shownFailureText', () => {
+  it('still allows for a key problem in a failure that an older version stored', () => {
+    expect(shownFailureText('errCouldNotReach', 'nothing')).toMatch(/key or connection/)
+    expect(shownFailureText('errNoConnection', 'nothing')).not.toMatch(/key/)
+  })
+
+  it('gives the same sentence for a general failure as the message of a new try', () => {
+    expect(shownFailureText('errGeneric', 'nothing')).toBe(words.errGeneric)
+  })
+})
 
 describe('provisionalReasonLabel', () => {
   it('returns the canceled label when reason is undefined', () => {

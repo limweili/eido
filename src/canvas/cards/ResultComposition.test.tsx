@@ -15,7 +15,7 @@ import {
 } from '../../graph/graphHelpers'
 import type { Card, Connection, FollowUpMessage, Output, OutputVersion, RunRecord } from '../../graph/types'
 import { renderMarkdown } from '../../shared/markdown'
-import { words } from '../../shared/words'
+import { cardChangedMeanwhile, partialVersionKept, words } from '../../shared/words'
 import { setOpenRouterWebSearchReminderDismissed } from '../../ui/openRouterWebSearchReminder'
 import { OverlayProvider } from '../../ui/overlays'
 import { DESIGN_TIMING_MS } from '../../ui/tokens'
@@ -365,6 +365,156 @@ describe('Plain Result composition', () => {
     expect(lone.container.querySelector('.version-switcher')).toBeNull()
     expect(lone.container.querySelectorAll('.e-callout')).toHaveLength(1)
     expect(screen.getByText(words.provisionalFailed)).toBeInTheDocument()
+  })
+
+  describe('after a new version was cut off', () => {
+    const wholeVersion = multiVersionOutput.versions[0]!
+    const cutOffVersion: OutputVersion = {
+      id: 'cut-off', number: 2, text: 'Half an answer', createdAt: '2026-07-18T00:00:05.000Z',
+      fromRunId: 'cut-off-run', provisional: true, provisionalReason: 'failed',
+    }
+    const cutOffRun: RunRecord = {
+      ...run, id: 'cut-off-run', producedVersionId: 'cut-off', status: 'failed', errorMessage: 'errAnswerCutOff',
+    }
+    const show = (versions: OutputVersion[], chosenVersionId?: string, runs = [cutOffRun]) => {
+      useGraph.setState({
+        connections: [producingConnection], runs,
+        outputs: [{ id: 'output', resultCardId: resultCard.id, versions, chosenVersionId }],
+      })
+      const callouts = renderResult().container.querySelectorAll('.e-callout')
+      expect(callouts).toHaveLength(1)
+      return callouts[0]!.textContent!.replace(/^!/, '')
+    }
+
+    it('never calls the whole earlier version incomplete and says where the new text is', () => {
+      expect(show([wholeVersion, cutOffVersion], wholeVersion.id))
+        .toBe(`${words.earlierVersionShown} ${partialVersionKept(2)} ${words.errAnswerCutOff}`)
+      expect(screen.getByText('Earlier answer')).toBeInTheDocument()
+    })
+
+    it('says that the text is incomplete under the cut-off version', () => {
+      const expected = `${words.incompleteText} ${words.errAnswerCutOff}`
+      expect(show([wholeVersion, cutOffVersion], cutOffVersion.id)).toBe(expected)
+      cleanup()
+      expect(show([cutOffVersion], cutOffVersion.id)).toBe(expected)
+    })
+
+    it('keeps the mark in a Note that is made from the cut-off version', () => {
+      show([wholeVersion, cutOffVersion], cutOffVersion.id)
+      fireEvent.click(screen.getByRole('button', { name: words.turnIntoNote }))
+      expect(createVersionNote).toHaveBeenCalledWith(
+        cutOffVersion.id, `Half an answer\n\n${words.incompleteText}`, expect.anything(), 'version',
+      )
+    })
+
+    it.each(['errKeyRefused', 'errOutOfCredit', 'errRateLimited', 'errNoConnection'] as const)(
+      'gives the reason of the newest run, %s, under an older cut-off version', (errorMessage) => {
+        const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: 'gone', errorMessage }
+        const text = show([cutOffVersion], cutOffVersion.id, [cutOffRun, newest])
+        expect(text).toBe(`${words.incompleteText} ${words.newestRunFailedToo} ${words[errorMessage]}`)
+        expect(text).not.toContain(words.errAnswerCutOff)
+      },
+    )
+
+    it('gives the own reason of a cut-off version when the newest run went well', () => {
+      const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }
+      expect(show([cutOffVersion, wholeVersion], cutOffVersion.id, [cutOffRun, newest]))
+        .toBe(`${words.incompleteText} ${words.errAnswerCutOff}`)
+    })
+
+    it('points to no version when nothing arrived', () => {
+      expect(show([wholeVersion], wholeVersion.id)).toBe(`${words.earlierVersionShown} ${words.errAnswerCutOff}`)
+    })
+
+    it('adds why a new variation stopped, unless that is the same reason', async () => {
+      const vary = async (outcome: Awaited<ReturnType<typeof runEngine.makeVariations>>) => {
+        vi.spyOn(runEngine, 'makeVariations').mockResolvedValue(outcome)
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+        return [...document.querySelectorAll('.e-callout')].map((box) => box.textContent!.replace(/^!/, ''))
+      }
+      const shown = show([wholeVersion, cutOffVersion], wholeVersion.id)
+      expect(await vary({ ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [] }))
+        .toEqual([shown, cardChangedMeanwhile('Facts')])
+      expect(await vary({ ok: false, reason: 'failed', message: 'errAnswerCutOff', artifacts: [] })).toEqual([shown])
+    })
+
+    it('drops why a variation stopped once the Ask AI Card has run again', async () => {
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({
+        ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [],
+      })
+      const boxes = () => [...document.querySelectorAll('.e-callout')].map((box) => box.textContent!.replace(/^!/, ''))
+      const shown = show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(boxes()).toEqual([shown, cardChangedMeanwhile('Facts')])
+
+      const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: 'gone', errorMessage: 'errRateLimited' }
+      act(() => useGraph.setState({ runs: [cutOffRun, newest] }))
+      expect(boxes()).toEqual([`${words.earlierVersionShown} ${words.errRateLimited}`])
+      act(() => useGraph.setState({ runs: [cutOffRun, { ...newest, producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }] }))
+      expect(boxes()).toEqual([])
+    })
+
+    it('keeps why a variation stopped when the Ask AI Card is disconnected', async () => {
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({ ok: false, reason: 'failed', message: 'errOutOfCredit', artifacts: [] })
+      show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      act(() => useGraph.setState({ connections: [] }))
+      expect(screen.getByText(words.errOutOfCredit)).toBeInTheDocument()
+    })
+
+    it.each([
+      ['disconnected', () => useGraph.setState({ connections: [] })],
+      ['deleted', () => useGraph.setState((s) => ({ cards: s.cards.filter((card) => card.id !== askCard.id), connections: [] }))],
+      ['back at its older run', () => useGraph.setState({ runs: [cutOffRun] })],
+    ] as const)('does not bring back an old reason when the Ask AI Card has run again and is then %s', async (_, change) => {
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({
+        ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [],
+      })
+      show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(screen.getByText(cardChangedMeanwhile('Facts'))).toBeInTheDocument()
+      const goodRun: RunRecord = { ...cutOffRun, id: 'good-run', producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }
+      act(() => useGraph.setState({ runs: [cutOffRun, goodRun] }))
+      act(() => change())
+      expect(screen.queryByText(cardChangedMeanwhile('Facts'))).not.toBeInTheDocument()
+    })
+
+    it.each(['during', 'after'] as const)('keeps why a variation stopped when the Result moves to another Ask AI Card %s the try', async (moment) => {
+      const otherAsk: Card = { ...askCard, id: 'other-ask' }
+      const otherRun: RunRecord = { ...cutOffRun, id: 'other-run', askAiCardId: otherAsk.id, producedVersionId: 'other-version', status: 'done', errorMessage: undefined }
+      const move = () => useGraph.setState({ connections: [{ ...producingConnection, from: { cardId: otherAsk.id } }] })
+      vi.spyOn(runEngine, 'makeVariations').mockImplementation(async () => {
+        if (moment === 'during') move()
+        return { ok: false, reason: 'failed', message: 'errOutOfCredit', artifacts: [] }
+      })
+      show([wholeVersion, cutOffVersion], wholeVersion.id, [cutOffRun, otherRun])
+      act(() => useGraph.setState((s) => ({ cards: [...s.cards, otherAsk] })))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      if (moment === 'after') act(move)
+      expect(screen.getByText(words.errOutOfCredit)).toBeInTheDocument()
+    })
+
+    it('gives the reason of a variation whose own run is now the newest', async () => {
+      vi.spyOn(runEngine, 'makeVariations').mockImplementation(async () => {
+        useGraph.setState({ runs: [cutOffRun, { ...cutOffRun, id: 'own-run', producedVersionId: 'gone', errorMessage: 'errHarnessRepeating' }] })
+        return { ok: false, reason: 'failed', message: 'errHarnessRepeating', artifacts: [] }
+      })
+      show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(screen.getByText(words.errHarnessRepeating)).toBeInTheDocument()
+    })
+
+    it('does not repeat the reason of an older cut-off version', async () => {
+      const newest: RunRecord = { ...cutOffRun, id: 'newest-run', producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({ ok: false, reason: 'failed', message: 'errAnswerCutOff', artifacts: [] })
+      show([cutOffVersion, wholeVersion], cutOffVersion.id, [cutOffRun, newest])
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(document.querySelectorAll('.e-callout')).toHaveLength(1)
+    })
+
+    it('does not talk about text on an empty card', () => {
+      expect(show([])).toBe(words.errAnswerCutOff)
+    })
   })
 
   it('keeps running status in the body without a Result foot indicator', () => {
@@ -1143,6 +1293,9 @@ describe('Plain Result composition', () => {
       ['errResearchInterrupted', words.errResearchInterrupted],
       ['errResearchUncertain', words.errResearchUncertain],
       ['errResearchFailed', words.errResearchFailed],
+      ['errAnswerCutOff', words.errAnswerCutOff],
+      ['errConnectionLost', words.errConnectionLost],
+      ['errRateLimited', words.errRateLimited],
     ] as const) {
       act(() => {
         useGraph.setState({

@@ -1,5 +1,6 @@
 import type { RendererProfileProjection } from '../../electron/profileBridgeContract'
 import { captureProfileGuiInertJson } from '../persistence/profileGuiSaveScheduler'
+import { versionToGoBackTo } from './graphHelpers'
 import type { Output, SavedBoard } from './types'
 
 export type ProfileRendererAuthorityState = Readonly<{
@@ -117,13 +118,13 @@ function mergeBoardMap(
     if (merged !== ABSENT) {
       result[key] = merged === heldBoard || merged === authoritativeBoard
         ? merged as SavedBoard
-        : withoutBrokenLinks(merged as SavedBoard)
+        : withoutBrokenLinks(merged as SavedBoard, [heldBoard, authoritativeBoard])
     }
   }
   return result
 }
 
-function withoutBrokenLinks(board: SavedBoard): SavedBoard {
+function withoutBrokenLinks(board: SavedBoard, sides: readonly (SavedBoard | typeof ABSENT)[]): SavedBoard {
   const cardIds = new Set(board.cards.map((card) => card.id))
   const tagIds = new Set((board.highlightTags ?? []).map((tag) => tag.id))
   return {
@@ -134,18 +135,22 @@ function withoutBrokenLinks(board: SavedBoard): SavedBoard {
       return ungrouped
     }),
     connections: board.connections.filter(({ from, to }) => cardIds.has(from.cardId) && cardIds.has(to.cardId)),
-    outputs: board.outputs.filter(({ resultCardId }) => cardIds.has(resultCardId)).map(withExistingChosenVersion),
+    outputs: board.outputs.filter(({ resultCardId }) => cardIds.has(resultCardId)).map((output) => withExistingChosenVersion(output, sides)),
     ...(board.highlights ? {
       highlights: board.highlights.filter(({ cardId, tagId }) => cardIds.has(cardId) && tagIds.has(tagId)),
     } : {}),
   }
 }
 
-function withExistingChosenVersion(output: Output): Output {
+function withExistingChosenVersion(output: Output, sides: readonly (SavedBoard | typeof ABSENT)[]): Output {
   const { chosenVersionId, ...unchosen } = output
-  if (chosenVersionId === undefined || output.versions.some(({ id }) => id === chosenVersionId)) return output
-  const lastVersion = output.versions[output.versions.length - 1]
-  return lastVersion ? { ...output, chosenVersionId: lastVersion.id } : unchosen
+  const exists = (versionId: string | undefined) => output.versions.some(({ id }) => id === versionId)
+  if (chosenVersionId === undefined || exists(chosenVersionId)) return output
+  const chosenOnEachSide = sides.map((side) => side === ABSENT
+    ? undefined
+    : side.outputs.find(({ id }) => id === output.id)?.chosenVersionId)
+  const fallback = versionToGoBackTo(output, chosenOnEachSide.find(exists))
+  return fallback ? { ...output, chosenVersionId: fallback.id } : unchosen
 }
 
 function mergeBoard(

@@ -469,3 +469,22 @@ it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no 
   expect(cardById(resultId)).not.toHaveProperty('meta')
   await expectBoardToReachDisk()
 })
+
+it('keeps a broken-off follow-up answer and the names of its images not sent after a restart', async () => {
+  const { versionId } = await ask('user')
+  const resultId = store().outputs[0]!.resultCardId
+  const message = { text: 'What is on it?', createdAt: AT, status: 'complete' as const }
+  const question = { ...message, id: 'question', role: 'user' as const }
+  await store().beginFollowUpTurn(
+    versionId, question,
+    { ...message, id: 'answer', role: 'assistant', text: 'Half an ', status: 'streaming' }, ['photo.png'],
+  )
+  store().finishFollowUpMessage(versionId, 'answer', 'failed')
+  await persistence.flush()
+  await openProfile()
+
+  expect(store().outputs[0]!.versions[0]!.followUpThread!.messages).toMatchObject([
+    { id: 'question', status: 'complete' }, { id: 'answer', text: 'Half an ', status: 'failed' },
+  ])
+  expect(followUpImagesNotSent(cardById(resultId), question)).toEqual(['photo.png'])
+})

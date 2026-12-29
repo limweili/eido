@@ -22,7 +22,7 @@ import { canReply, replyText, withReplyContext, type RoomReply } from './roomRep
 import { beginRoomTurn, groupInputKey, openRoomInput, stopRoomTurn } from './roomInput'
 import { currentNames, hasLeft, keepRoomNames, knownNames, roomAddresses, roomGuidance, roomMentions, runMentioned, type ListenForMentions } from './roomMentions'
 import { prepareRoomDelivery, publicTurnHistory, roomTurnPrompt, type RoomTurnInput } from './roomDelivery'
-import { plainError } from './runLifecycle'
+import { interruptedText, plainError } from './runLifecycle'
 import { resolveEngineAiAccess } from './aiAccess'
 import {
   streamCompletionWithAccess,
@@ -214,7 +214,11 @@ function livePromptBoard(): SavedBoard {
   return askPromptBoard(store.snapshot(), store.settings)
 }
 
-class InlineContextError extends Error {}
+class InlineContextError extends Error {
+  constructor(message: string, readonly reason?: unknown) {
+    super(message)
+  }
+}
 
 class InlinePlanChangedError extends Error {}
 
@@ -334,7 +338,7 @@ async function createCardSummaries(
   throwIfAborted(signal)
   assertValid?.()
   if (!access.ok) {
-    throw new InlineContextError('Could not compact the connected cards, so nothing was sent. Check your key.')
+    throw new InlineContextError(`Could not compact the connected cards, so nothing was sent. ${words.errNoKey}`)
   }
   const stream: CompletionStream = (instruction, options) =>
     streamCompletionWithAccess(instruction, { ...options, accessGrant: access.grant })
@@ -359,7 +363,12 @@ async function createCardSummaries(
     if (!isSame) textChanged = true
     return isSame
   }
-  const summaries = await ensureCompactionSummaries(missing, { stream, signal, settings, shouldContinue, isStillSent })
+  const summaries = await ensureCompactionSummaries(missing, {
+    stream, signal, settings, shouldContinue, isStillSent, stopOnFailure: true,
+  }).catch((error: unknown) => {
+    const reason = words[plainError(error) as keyof typeof words]
+    throw new InlineContextError(`Could not compact the connected cards, so nothing was sent. ${reason}`, error)
+  })
   throwIfAborted(signal)
   assertValid?.()
   if (skippedPrivateCard || textChanged) return
@@ -941,12 +950,13 @@ async function executeRoom(
         }
         return 'workspace-unavailable'
       }
-      const key = plainError(error)
-      if (key === 'errHarnessUnavailable' || key === 'errHarnessPaused' || key === 'errCouldNotReach') {
+      const key = plainError(error instanceof InlineContextError ? error.reason : error)
+      if (key === 'errHarnessUnavailable' || key === 'errHarnessPaused' || key === 'errNoKey' || key === 'errKeyRefused') {
         options.onSetup?.(provider, key)
       }
       const message = error instanceof InlineContextError ? error.message : words[key as keyof typeof words] ?? key
-      patch({ streaming: false, error: message })
+      const text = interruptedText(error)
+      patch({ streaming: false, ...(text ? { text, error: `${words.incompleteText} ${message}` } : { error: message }) })
       return 'failed'
     } finally {
       unregisterAnswer()

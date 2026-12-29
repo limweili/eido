@@ -4,8 +4,9 @@ import { useGraph } from '../graph/store'
 import { createAgentRunExecutionAdapter } from '../desktop/agentRunExecutionAdapter'
 import { planAgentRunAdmission, type AgentRunExecutionRequest } from './agentRunSession'
 import { createAgentRunExecutor, type AgentRunExecutor } from './agentRunExecutor'
+import { AiError, InterruptedAnswerError } from './openRouter'
 import type { ConversationStream } from './conversationRunner'
-import type { CompletionStream } from './runEngine'
+import { runCard, type CompletionStream } from './runEngine'
 const actor = Object.freeze({
   kind: 'agent' as const,
   client: 'codex',
@@ -112,6 +113,100 @@ beforeEach(() => {
   resetStore()
 })
 afterEach(() => vi.restoreAllMocks())
+
+describe('an answer that is cut off during an Agent Run', () => {
+  const whole: CompletionStream = async (_instruction, options) => {
+    options.onChunk('Whole')
+    return 'Whole'
+  }
+  const cutOff = (reason: 'answer-cut-off' | 'connection-lost' | 'answer-silent'): CompletionStream => async (_instruction, options) => {
+    options.onChunk('Half an ')
+    throw new InterruptedAnswerError(reason, 'Half an ')
+  }
+  const reasons = ['answer-cut-off', 'connection-lost', 'answer-silent'] as const
+
+  it.each(reasons)('reports %s as a failed run, not as a changed Board, after earlier versions', async (reason) => {
+    useGraph.setState({ cards: [card('target', 'askAi', 'Answer simply.')] })
+    await runCard('target', { stream: whole })
+    await runCard('target', { stream: whole })
+    const output = useGraph.getState().outputs[0]!
+    useGraph.getState().chooseVersion(output.id, output.versions[0]!.id)
+    const askStream = vi.fn(cutOff(reason))
+    const outcome = await executor({ askStream }).execute(admittedRequest('target'))
+    expect(outcome).toMatchObject({ status: 'failed', failure: 'execution-failed' })
+    expect(outcome.artifacts.map((artifact) => artifact.kind)).toEqual(['run-record', 'output-version'])
+    expect(askStream).toHaveBeenCalledOnce()
+  })
+
+  it('reports a cut-off first step as a failed run when its Result feeds the target', async () => {
+    useGraph.setState({ cards: [card('first', 'askAi', 'Answer simply.')] })
+    await runCard('first', { stream: whole })
+    await runCard('first', { stream: async () => 'Another whole' })
+    const output = useGraph.getState().outputs[0]!
+    useGraph.getState().chooseVersion(output.id, output.versions[0]!.id)
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards.map((entry) => entry.id === 'first' ? card('first', 'askAi', 'Answer again.') : entry),
+        card('target', 'askAi', 'Build on it.'),
+      ],
+      connections: [...state.connections, feed('result-target', output.resultCardId, 'target')],
+    }))
+    const request = admittedRequest('target')
+    expect(request.admission.plannedStepIds).toHaveLength(2)
+    const askStream = vi.fn(cutOff('answer-cut-off'))
+    const outcome = await executor({ askStream }).execute(request)
+    expect(outcome).toMatchObject({ status: 'failed', failure: 'execution-failed' })
+    expect(askStream).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['an older whole version', false], ['a kept partial version', true],
+  ])('reports a failure without text as a failed run and stays on %s', async (_name, partial) => {
+    useGraph.setState({ cards: [card('first', 'askAi', 'Answer simply.')] })
+    await runCard('first', { stream: whole })
+    await runCard('first', { stream: partial ? cutOff('connection-lost') : whole })
+    const output = useGraph.getState().outputs[0]!
+    const picked = output.versions[partial ? 1 : 0]!
+    useGraph.getState().chooseVersion(output.id, picked.id)
+    if (partial) useGraph.getState().setVersionAccepted(output.id, picked.id)
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards.map((entry) => entry.id === 'first' ? card('first', 'askAi', 'Answer again.') : entry),
+        card('target', 'askAi', 'Build on it.'),
+      ],
+      connections: [...state.connections, feed('result-target', output.resultCardId, 'target')],
+    }))
+    for (const stream of [async () => { throw new AiError('http-429') }, cutOff('answer-cut-off')]) {
+      const askStream = vi.fn(stream)
+      const outcome = await executor({ askStream }).execute(admittedRequest('target'))
+      expect(outcome).toMatchObject({ status: 'failed', failure: 'execution-failed' })
+      expect(askStream).toHaveBeenCalledOnce()
+      expect(useGraph.getState().outputs[0]!.chosenVersionId).toBe(picked.id)
+    }
+  })
+
+  it.each([false, true])('reports a cut-off second variation as a failed run (earlier version: %s)', async (earlier) => {
+    useGraph.setState({ cards: [card('target', 'askAi', 'Answer simply.')] })
+    if (earlier) await runCard('target', { stream: whole })
+    const askStream = vi.fn<CompletionStream>().mockImplementationOnce(whole).mockImplementationOnce(cutOff('answer-cut-off'))
+    const outcome = await executor({ askStream }).execute(admittedRequest('target', 'variations', 3))
+    expect(outcome).toMatchObject({ status: 'failed', failure: 'execution-failed' })
+    expect(outcome.executedStepIds).toHaveLength(2)
+    expect(askStream).toHaveBeenCalledTimes(2)
+  })
+
+  it('still reports a changed Board when the user picks another version during the run', async () => {
+    useGraph.setState({ cards: [card('target', 'askAi', 'Answer simply.')] })
+    await runCard('target', { stream: whole })
+    await runCard('target', { stream: whole })
+    const outcome = await executor({ askStream: async (instruction, options) => {
+      const output = useGraph.getState().outputs[0]!
+      useGraph.getState().chooseVersion(output.id, output.versions[0]!.id)
+      return cutOff('answer-cut-off')(instruction, options)
+    } }).execute(admittedRequest('target'))
+    expect(outcome).toMatchObject({ status: 'failed', failure: 'plan-changed' })
+  })
+})
 
 describe('brain-owned Agent Run execution', () => {
   it.each(['ask', 'conversation'] as const)(

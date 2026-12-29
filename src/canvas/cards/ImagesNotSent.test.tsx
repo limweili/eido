@@ -23,13 +23,13 @@ vi.mock('../../brain/openRouterCatalog', async (importOriginal) => ({
 
 import { followUpModel } from '../../brain/cardAiSettings'
 import { runConversation } from '../../brain/conversationRunner'
-import { privateAssets, privateBriefText } from '../../brain/askV3Prompt'
+import { compileDebateSharedContext, debateSpeakerPrompt, privateAssets, privateBriefText } from '../../brain/askV3Prompt'
 import { contextEntryForCard, gatherConnectedThought } from '../../brain/compiler'
 import { planAiExecution } from '../../brain/executionPlan'
 import { listFollowUpInputCandidates, materializeFollowUpInput } from '../../brain/followUpInputs'
 import { runFollowUp } from '../../brain/followUpRunner'
 import { groupModeToSend } from '../../brain/groupDigestFreshness'
-import { streamCompletionWithAccess } from '../../brain/openRouter'
+import { InterruptedAnswerError, streamCompletionWithAccess } from '../../brain/openRouter'
 import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from '../../brain/openRouterCatalog'
 import { runCard, runGroupCompression } from '../../brain/runEngine'
 import { useGraph } from '../../graph/store'
@@ -165,6 +165,35 @@ describe('a follow-up on a Result', () => {
     act(() => models(true))
     expect(document.querySelectorAll('.followup-bubble.user')[1]).toHaveTextContent(LINE)
     expect(document.querySelector('.followup-ask')).not.toHaveTextContent('Not sent')
+  })
+
+  it('shows the line and the broken-off answer, also after a retry and when the Card is opened again', async () => {
+    const { resultCardId } = await firstAnswer()
+    vi.mocked(streamCompletionWithAccess).mockImplementationOnce((async (instruction: string, options: {
+      model: string; assets?: { name: string }[]; onChunk: (chunk: string) => void
+    }) => {
+      sent.push({ model: options.model, images: (options.assets ?? []).map((asset) => asset.name), instruction })
+      options.onChunk('Half an ')
+      throw new InterruptedAnswerError('answer-cut-off', 'Half an ')
+    }) as never)
+    const { ask } = await askOnce(resultCardId)
+    const bubbles = () => [...document.querySelectorAll('.followup-bubble')].map((bubble) => [
+      bubble.classList.contains('user') ? 'question' : bubble.querySelector('.bubble-text')?.textContent?.trim(),
+      bubble.textContent!.split(LINE).length - 1,
+      bubble.textContent!.split(words.followUpFailed).length - 1,
+    ])
+    await waitFor(() => expect(bubbles()).toEqual([['question', 1, 0], ['Half an', 0, 1]]))
+    await waitFor(() => expect(document.querySelector('.reply-chip')).toBeInTheDocument())
+    await ask()
+    const afterRetry = [['question', 1, 0], ['Half an', 0, 1], ['question', 1, 0], ['Reply.', 0, 0]]
+    await waitFor(() => expect(bubbles()).toEqual(afterRetry))
+    expect(sent.slice(1).map(({ images }) => images)).toEqual([[], []])
+    expect(sent[2]!.instruction.split('cannot read pictures: "photo.png"')).toHaveLength(2)
+    expect(sent[2]!.instruction).not.toContain('Half an')
+    cleanup()
+    act(() => models(true))
+    show(ResultCard, resultCardId)
+    expect(bubbles()).toEqual(afterRetry)
   })
 
   it('says nothing when the image is sent', async () => {
@@ -423,6 +452,104 @@ describe('a Compacted Group whose own model reads only text', () => {
     expect(sent).toEqual([])
     act(() => models(true))
     expect(screen.getByRole('button', { name: words.groupCompress })).toBeEnabled()
+  })
+})
+
+describe('a Group with a broken-off answer and images, for an AI that reads only text', () => {
+  const INCOMPLETE = '(The text of this card is incomplete: the AI stopped before it finished.)'
+  const NOT_IN_SUMMARY = '(Not in this summary because the model that writes it cannot read pictures: "one.png".)'
+  const NOT_SENT = '(Not sent because this model cannot read pictures: "one.png".)'
+  const times = (text: string, part: string) => text.split(part).length - 1
+  const VERSION = { number: 1, createdAt: '2026-01-01T00:00:00.000Z' }
+
+  function group(groupMode: 'full' | 'compress') {
+    board([
+      card('ask', 'askAi', 'What is known?', { model: BLIND }),
+      card('crew', 'group', '', { model: BLIND }),
+      card('photo', 'note', 'Ship on Friday.', { groupId: 'crew', assets: [picture('one.png')] }),
+      card('draft', 'result', '', { groupId: 'crew' }),
+    ], [feed('crew', 'ask', { meta: { groupMode } })])
+    useGraph.setState({ outputs: [{ id: 'out', resultCardId: 'draft', chosenVersionId: 'half', versions: [
+      { ...VERSION, id: 'half', text: 'Half an answer', fromRunId: 'gone', provisional: true, provisionalReason: 'failed' },
+    ] }] })
+  }
+
+  it('says both once when the Group is sent in full', async () => {
+    group('full')
+    expect(await runCard('ask')).toMatchObject({ ok: true })
+    expect(sent.map(({ images }) => images)).toEqual([[]])
+    const { instruction } = sent[0]!
+    expect(instruction).toContain('Half an answer')
+    expect(times(instruction, 'incomplete')).toBe(1)
+    expect(times(instruction, NOT_SENT)).toBe(1)
+    expect(instruction).not.toContain('Not in this summary')
+  })
+
+  it('says both once when the Group is sent as a summary', async () => {
+    group('compress')
+    expect(await runCard('ask')).toMatchObject({ ok: true })
+    expect(sent.map(({ images }) => images)).toEqual([[], []])
+    expect(times(sent[0]!.instruction, 'incomplete')).toBe(1)
+    expect(times(sent[0]!.instruction, NOT_SENT)).toBe(1)
+    const { instruction } = sent[1]!
+    expect(instruction).toContain(`draft: ${INCOMPLETE}`)
+    expect(times(instruction, INCOMPLETE)).toBe(1)
+    expect(times(instruction, NOT_IN_SUMMARY)).toBe(1)
+    expect(instruction).not.toContain('Not sent because')
+  })
+
+  it('says both once when a long summary is shortened again to fit', async () => {
+    group('compress')
+    expect(await runCard('ask')).toMatchObject({ ok: true })
+    const snapshot = useGraph.getState().snapshot()
+    const long = { ...snapshot, outputs: snapshot.outputs.map((output) => output.resultCardId !== 'crew' ? output : {
+      ...output, versions: output.versions.map((version) => ({ ...version, text: 'word '.repeat(20_000) })),
+    }) }
+    const short = gatherConnectedThought(long, 'ask', {
+      budgetTokens: 4_000, mode: 'when-needed', summaries: new Map([['crew', 'Short']]),
+    })
+    const [shown] = short.preview.context
+    expect(shown!.text.startsWith('Short\n')).toBe(true)
+    for (const text of [short.text, shown!.text]) {
+      expect(times(text, INCOMPLETE)).toBe(1)
+      expect(times(text, NOT_IN_SUMMARY)).toBe(1)
+    }
+  })
+
+  it.each(['full', 'compress'] as const)('keeps both lines and every name from the speaker who does not hold the Group (%s)', async (groupMode) => {
+    group(groupMode)
+    if (groupMode === 'compress') expect(await runCard('ask')).toMatchObject({ ok: true })
+    const snapshot = useGraph.getState().snapshot()
+    const seat = (id: string, noteId?: string) => ({ id, provider: 'openrouter' as const, model: BLIND, ...(noteId ? { noteId } : {}) })
+    const participants = [seat('wire:crew-ask', 'crew'), seat('second')]
+    const shared = compileDebateSharedContext(snapshot, 'ask', participants, { budgetTokens: 1_000_000, mode: 'when-needed' })
+    const [owner, other] = participants.map((participant) => debateSpeakerPrompt({
+      participant, participants, board: snapshot, shared, messages: [], pending: 'Go on',
+    }))
+    expect(owner!.instruction).toContain('incomplete')
+    for (const name of ['incomplete', 'one.png', 'photo', 'draft', 'crew', 'Half an', 'Friday']) expect(other!.instruction).not.toContain(name)
+    expect(other!.assets).toEqual([])
+  })
+
+  it.each(['saved', 'gone'])('sends a Group of only images in full while its summary is broken off, with the run of the summary %s', async (run) => {
+    models(true)
+    board([
+      card('ask', 'askAi', 'What is on them?', { model: SEES }),
+      card('crew', 'group', '', { model: BLIND }),
+      card('one', 'note', '', { groupId: 'crew', assets: [picture('one.png')] }),
+    ], [feed('crew', 'ask', { meta: { groupMode: 'compress' } })])
+    vi.mocked(streamCompletionWithAccess).mockImplementationOnce((async (_instruction: string, options: { onChunk: (chunk: string) => void }) => {
+      options.onChunk('Half a summary')
+      throw new InterruptedAnswerError('answer-cut-off', 'Half a summary')
+    }) as never)
+    expect(await runGroupCompression('crew')).toMatchObject({ ok: false, message: 'errAnswerCutOff' })
+    expect(useGraph.getState().outputs[0]!.versions).toMatchObject([{ text: 'Half a summary', provisional: true }])
+    if (run === 'gone') useGraph.setState({ runs: [] })
+    models()
+    expect(await runCard('ask')).toMatchObject({ ok: true })
+    expect(sent.map(({ model, images }) => [model, images])).toEqual([[SEES, ['one.png']]])
+    expect(sent[0]!.instruction).not.toContain('Half a summary')
+    expect(sent[0]!.instruction).not.toContain('Not in this summary')
   })
 })
 

@@ -2,7 +2,7 @@ import type { NodeProps } from '@xyflow/react'
 import { ArrowUp, Check, Copy, Eye, FilePlus2, GitBranch, MessageCircle, MoreHorizontal } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { useGraph } from '../../graph/store'
+import { type GraphState, useGraph } from '../../graph/store'
 import { agenticReachFor, effectiveCardReach } from '../../brain/agenticRun'
 import { cardAiProvider, followUpModel } from '../../brain/cardAiSettings'
 import { reachModeOf } from '../../brain/reachMode'
@@ -15,7 +15,7 @@ import {
   runFollowUp,
   subscribeFollowUpActivity,
 } from '../../brain/followUpRunner'
-import { chosenVersion, textHasContent } from '../../graph/graphHelpers'
+import { chosenVersion, isCutOffVersion, textHasContent } from '../../graph/graphHelpers'
 import type { FollowUpInput, FollowUpMessage } from '../../graph/types'
 import { modelLabel } from '../../brain/models'
 import { followCardTextLink } from '../cardLinks'
@@ -54,7 +54,7 @@ import { useCardHighlights } from './useCardHighlights'
 import { ConversationResultCard } from './ConversationResultCard'
 import { SourceChangedBadge } from './SourceChangedBadge'
 import { VersionSwitcher } from './VersionSwitcher'
-import { makeBudgetLabel, provisionalReasonLabel } from './cardChrome'
+import { incompleteFailureText, makeBudgetLabel, provisionalReasonLabel, shownFailureText } from './cardChrome'
 
 import { CliWork, OnceToolEnded } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
@@ -73,6 +73,16 @@ export const ResultCard = memo(function ResultCard(props: NodeProps) {
   && previous.data === next.data
 ))
 
+function newestAskRun(state: GraphState, askAiCardId?: string) {
+  if (!askAiCardId) return undefined
+  const runs = state.graph().runsForCard(askAiCardId)
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    const run = runs[index]
+    if ((run?.kind ?? 'ask') === 'ask') return run
+  }
+  return undefined
+}
+
 function PlainResultCard({ id, selected, data }: NodeProps) {
   const cardPresent = useGraph((s) => Boolean(s.graph().cardById(id)))
   const cardMeta = useGraph((s) => s.graph().cardById(id)?.meta)
@@ -86,15 +96,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
   const provider = useGraph((s) => cardAiProvider(sourceAsk, s.settings))
   const { workspaceId } = useBoardFolders()
   const linkupKeyPresent = useGraph((s) => s.linkupKeyPresent)
-  const latestAskRun = useGraph((s) => {
-    if (!askAiCardId) return undefined
-    const runs = s.graph().runsForCard(askAiCardId)
-    for (let index = runs.length - 1; index >= 0; index -= 1) {
-      const run = runs[index]
-      if ((run?.kind ?? 'ask') === 'ask') return run
-    }
-    return undefined
-  })
+  const latestAskRun = useGraph((s) => newestAskRun(s, askAiCardId))
   const chooseVersion = useGraph((s) => s.chooseVersion)
   const setVersionAccepted = useGraph((s) => s.setVersionAccepted)
   const createVersionNote = useGraph((s) => s.createVersionNote)
@@ -105,7 +107,12 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
   const [copied, setCopied] = useState(false)
   const [copiedFollowUpMessageId, setCopiedFollowUpMessageId] = useState<string | null>(null)
   const [varying, setVarying] = useState(false)
-  const [variationError, setVariationError] = useState<string | null>(null)
+  const [stoppedTry, setStoppedTry] = useState<{ reason: string; earlierRunIds: ReadonlySet<string> } | null>(null)
+  if (stoppedTry && latestAskRun && !stoppedTry.earlierRunIds.has(latestAskRun.id)) setStoppedTry(null)
+  const variationError = stoppedTry?.reason ?? null
+  const setVariationError = (reason: string | null) => {
+    setStoppedTry(reason === null ? null : { reason, earlierRunIds: new Set(useGraph.getState().runs.map((run) => run.id)) })
+  }
   const [setupOpen, setSetupOpen] = useState(false)
   const [confirmVariationDepth, setConfirmVariationDepth] = useState<ResearchReasoningDepth | null>(null)
   const [webSearchReminderState, setWebSearchReminderState] = useState<'closed' | 'open' | 'exiting'>('closed')
@@ -241,38 +248,26 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
 
   const trailRun = renderedRun ?? latestAskRun
   const toolSteps = trailRun?.toolSteps?.length ? trailRun.toolSteps : undefined
-  const latestRunHasOutput = useMemo(() => Boolean(
-    latestAskRun && versions.some((version) => (
+  const latestRunVersion = useMemo(() => (
+    latestAskRun && versions.find((version) => (
       version.fromRunId === latestAskRun.id || version.id === latestAskRun.producedVersionId
-    )),
+    ))
   ), [latestAskRun, versions])
+  const showsCutOffVersion = isCutOffVersion(renderedVersion)
   const showFailedRunCallout = Boolean(
-    !resultRunning && latestAskRun?.status === 'failed' && !latestRunHasOutput,
+    !resultRunning && !showsCutOffVersion && latestAskRun?.status === 'failed'
+    && (!latestRunVersion || isCutOffVersion(latestRunVersion)),
   )
-  const failureNextStep = (() => {
-    const key = latestAskRun?.errorMessage
-    if (
-      key === 'errTooLong'
-      || key === 'errHarnessPaused'
-      || key === 'errHarnessFailed'
-      || key === 'errHarnessUnavailable'
-      || key === 'errHarnessStillRunning'
-      || key === 'errResearchNotStarted'
-      || key === 'errResearchInterrupted'
-      || key === 'errResearchUncertain'
-      || key === 'errResearchFailed'
-      || key === 'errResearchNoLinkupKey'
-      || key === 'webSearchErrorBadKey'
-      || key === 'webSearchErrorOutOfCredit'
-      || key === 'webSearchErrorNoKey'
-    ) {
-      return words[key]
-    }
-    return words.resultFailureNextStep
-  })()
-  const provisionalLabel = provisionalReasonLabel(renderedVersion?.provisionalReason)
+  const failureNextStep = shownFailureText(
+    latestAskRun?.errorMessage, hasText ? 'earlier' : 'nothing', latestRunVersion,
+  )
+  const provisionalLabel = showsCutOffVersion && renderedRun?.errorMessage
+    ? incompleteFailureText(renderedRun.errorMessage,
+      latestAskRun?.status === 'failed' && latestAskRun.id !== renderedVersion?.fromRunId
+        ? { key: latestAskRun.errorMessage } : undefined)
+    : provisionalReasonLabel(renderedVersion?.provisionalReason)
   const showProvisionalCallout = Boolean(
-    !showFailedRunCallout && renderedVersion?.provisional && versions.length <= 1,
+    renderedVersion?.provisional && !showFailedRunCallout && (showsCutOffVersion || versions.length <= 1),
   )
   const showKeepAction = Boolean(versions.length > 1 && renderedVersion)
   const showCancelAction = Boolean(resultRunning && askAiCardId)
@@ -323,7 +318,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     if (!position) return
     createVersionNote(
       renderedVersion.id,
-      renderedVersion.text,
+      showsCutOffVersion ? `${renderedVersion.text}\n\n${words.incompleteText}` : renderedVersion.text,
       { x: position.x + 300, y: position.y },
       'version',
     )
@@ -478,7 +473,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
           )}
         </div>
       </div>
-      {variationError && !showFailedRunCallout && (
+      {variationError && !(showFailedRunCallout ? failureNextStep : provisionalLabel).endsWith(variationError) && (
         <Callout tone="avoid" className={`result-provisional-callout ${dragBlock}`}>
           {variationError}
         </Callout>
