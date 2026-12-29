@@ -21,6 +21,7 @@ import {
   packagedDeletingAdmissionSeq,
   transferFreezeWaiters,
   pendingPackagedRestoreResetTokens,
+  waitingTexts,
   activeBoardReplacementPromises,
   backgroundChunkFlushTimers,
   boardOperationLocks,
@@ -446,6 +447,8 @@ export function resetGraphPersistenceForTests(): void {
   shared.packagedHydrationApplySeq = 0
   shared.allBoardsReplacedCount = 0
   shared.lastStagedDelete = Promise.resolve()
+  shared.boardsReplacedWhileBusy = false
+  waitingTexts.clear()
   shared.lastPersistenceSaveStatus = 'saved'
   shared.storeCatalogOpDepth = 0
   shared.storeCatalogOpChain = Promise.resolve()

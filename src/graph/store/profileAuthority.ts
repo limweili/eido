@@ -16,6 +16,7 @@ import {
   transferFreezeWaiters,
   packagedDeletingWaiters,
   shared,
+  waitingTexts,
 } from './sharedState'
 import { boardAiSettingsFallback, settingsWithResolvedBoardAiSettings } from './aiSettings'
 import { unmarkPackagedBoardDeleting, isBoardDeletionInFlight } from './catalogQueue'
@@ -129,6 +130,7 @@ export function createProfileAuthority(
       restoringRecoveryCandidateId: admitMutation ? null : get().restoringRecoveryCandidateId,
       startingFreshProfile: admitMutation ? false : get().startingFreshProfile,
       ideaManagerOpen: false,
+      ...(resetOrigins ? { waitingText: {} } : {}),
     }
   }
 
@@ -159,6 +161,8 @@ export function createProfileAuthority(
       cutRunsAtRestore(savedBoards)
       forgetAiSettingsOfLeftBoards()
       rememberRunsOfRestoredBoards(savedBoards)
+      waitingTexts.clear()
+      shared.boardsReplacedWhileBusy = true
     }
     set(profileHydrationState(hydration, boardsWereRestored, false))
     if (boardsWereRestored) forgetAiSettingsOfLeftBoards()
@@ -244,6 +248,7 @@ export function createProfileAuthority(
         return false
       } finally {
         shared.packagedReconciling = false
+        shared.saveWaitingText()
         if (shared.activePackagedReconcilePromise === run) shared.activePackagedReconcilePromise = null
       }
     })

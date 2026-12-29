@@ -48,6 +48,7 @@ import { copiedCardsRoomUsed, filesRoomUsed } from '../../persistence/profileRoo
 import { captureDirectProfileModOrigin } from '../profileModOrigins'
 import type { DuplicateCardsOptions, SetGraph, GetGraph, GraphCore } from './types'
 import { shared } from './sharedState'
+import type { WaitingTexts } from './waitingText'
 import { stopConversationsWriting } from './restoredRuns'
 import { flushLiveText } from './profileTransitions'
 import { pinInheritedAiSelection } from './aiSettings'
@@ -117,7 +118,8 @@ export function createCardActions(
     currentHistoryBoard,
     commitInteractionSummary,
     admitNewContent,
-  }: BoardSaving & BoardCommits & ProfileRoomChecks & Pick<GraphCore, 'persist'>,
+    holdTextWhileBoardIsBusy,
+  }: BoardSaving & BoardCommits & ProfileRoomChecks & WaitingTexts & Pick<GraphCore, 'persist'>,
 ): CardActions {
   const insertClonedCards = (cloned: ReturnType<typeof cloneCardsFrom>, label: string) => {
     if (!profileMutationAdmitted() || cloned.cards.length === 0) return []
@@ -320,6 +322,7 @@ export function createCardActions(
     },
 
     setCardTitle: (id, title) => {
+      if (holdTextWhileBoardIsBusy(id, 'title', title)) return
       writeUserCardEdit(
         id,
         (card) => card.title === title ? card : { ...card, title },
@@ -355,6 +358,7 @@ export function createCardActions(
     },
 
     setCardText: (id, text) => {
+      if (holdTextWhileBoardIsBusy(id, 'text', text)) return
       writeUserCardEdit(
         id,
         (card) => {

@@ -58,6 +58,7 @@ export function enqueueStoreCatalogOp<Result>(operation: () => Promise<Result>):
       return await operation()
     } finally {
       shared.storeCatalogOpDepth -= 1
+      shared.saveWaitingText()
       saveTextHeldForSave()
       resolveTail()
     }

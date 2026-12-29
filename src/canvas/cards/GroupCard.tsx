@@ -472,7 +472,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
     const found = s.graph().cardById(id)
     return {
       exists: Boolean(found),
-      title: found?.title,
+      title: s.waitingText[id]?.title ?? found?.title,
       compressionPrompt: found?.compressionPrompt,
     }
   }))

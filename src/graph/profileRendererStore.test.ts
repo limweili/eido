@@ -4887,7 +4887,7 @@ describe('installed Profile store wiring', () => {
     expect(authoritative.boards[ideaR.id]?.cards.find((c) => c.id === cardR.id)?.blocks[0]?.text).toBe('Immediate post-admit edit')
   })
 
-  it('persists deferred edits on active board A and blocks pre-swap edits during importIdeaFromNative', async () => {
+  it('persists deferred edits on active board A and saves text typed during importIdeaFromNative after it', async () => {
     const ideaA: IdeaSummary = {
       id: 'idea-r10-2-a',
       name: 'Board A',
@@ -5019,7 +5019,7 @@ describe('installed Profile store wiring', () => {
     const importPromise = useGraph.getState().importIdeaFromNative()
     await importEnteredPromise
 
-    useGraph.getState().setCardText(cardA.id, 'Blocked pre-swap edit')
+    useGraph.getState().setCardText(cardA.id, 'Typed during import')
     const blockedId = useGraph.getState().addCard('note', { x: 80, y: 80 })
     expect(useGraph.getState().cards.some((c) => c.id === blockedId)).toBe(false)
     expect(useGraph.getState().cards.find((c) => c.id === cardA.id)?.blocks[0]?.text).toBe('Deferred A before import')
@@ -5027,8 +5027,10 @@ describe('installed Profile store wiring', () => {
     releaseImport()
     expect(await importPromise).toBe(true)
     expect(useGraph.getState().currentIdeaId).toBe(ideaImported.id)
+    await useGraph.getState().flushBackgroundIdeaWrites()
+    await persistence.flush()
     expect(useGraph.getState().saveState).toBe('saved')
-    expect(authoritative.boards[ideaA.id]?.cards.find((c) => c.id === cardA.id)?.blocks[0]?.text).toBe('Deferred A before import')
+    expect(authoritative.boards[ideaA.id]?.cards.find((c) => c.id === cardA.id)?.blocks[0]?.text).toBe('Typed during import')
   })
 
   it('unlocks board A and keeps deferred edits intact when deferred capture throws before deleteIdea submission', async () => {
@@ -5546,7 +5548,7 @@ describe('installed Profile store wiring', () => {
     expect(useGraph.getState().nativeTransferError).toBeNull()
   })
 
-  it('freezes active board A edits while duplicating inactive board B with held post-commit hydration', async () => {
+  it('holds text typed in active board A while duplicating inactive board B with held post-commit hydration', async () => {
     const ideaA: IdeaSummary = {
       id: 'idea-r11-2-a',
       name: 'Board A',
@@ -5691,7 +5693,7 @@ describe('installed Profile store wiring', () => {
     const duplicatePromise = useGraph.getState().duplicateIdea(ideaB.id, 'Board B Copy')
     await duplicateHydrateEnteredPromise
 
-    useGraph.getState().setCardText(cardA.id, 'Blocked edit during duplicate B')
+    useGraph.getState().setCardText(cardA.id, 'Typed during duplicate B')
     const blockedId = useGraph.getState().addCard('note', { x: 90, y: 90 })
     expect(useGraph.getState().cards.some((c) => c.id === blockedId)).toBe(false)
     expect(useGraph.getState().cards.find((c) => c.id === cardA.id)?.blocks[0]?.text).toBe('Deferred A before duplicate B')
@@ -5699,7 +5701,9 @@ describe('installed Profile store wiring', () => {
     releaseDuplicateHydrate()
     await duplicatePromise
     expect(useGraph.getState().currentIdeaId).toBe(ideaBCopy.id)
-    expect(authoritative.boards[ideaA.id]?.cards.find((c) => c.id === cardA.id)?.blocks[0]?.text).toBe('Deferred A before duplicate B')
+    await useGraph.getState().flushBackgroundIdeaWrites()
+    await persistence.flush()
+    expect(authoritative.boards[ideaA.id]?.cards.find((c) => c.id === cardA.id)?.blocks[0]?.text).toBe('Typed during duplicate B')
   })
 
   it('keeps nativeTransferError null when local deferred capture preflight fails before import or restore IPC', async () => {
@@ -10056,7 +10060,7 @@ describe('installed Profile store wiring', () => {
     expect(researchJobOf(persistedBoardB.cards.find((c) => c.id === askId))).toBeNull()
   })
 
-  it('aborts Research runs with plan-changed and refuses outgoing edits during paused loadIdea and createIdea transitions', async () => {
+  it('aborts Research runs with plan-changed and holds text typed during paused loadIdea and createIdea transitions', async () => {
     const fixture = createCompleteProfileFixture()
     const base = structuredClone(fixture.snapshot)
     const boardBIdea: IdeaSummary = {
@@ -10260,7 +10264,7 @@ describe('installed Profile store wiring', () => {
 
       useGraph.getState().setCardText(noteId, 'Outgoing edit during create')
       useGraph.getState().setCardReach(askId, 'off')
-      expect(useGraph.getState().cards.find((c) => c.id === noteId)?.blocks[0]?.text).toBe('Original note B')
+      expect(useGraph.getState().cards.find((c) => c.id === noteId)?.blocks[0]?.text).toBe('Outgoing edit during switch')
       expect((useGraph.getState().cards.find((c) => c.id === askId)?.meta as Record<string, unknown> | undefined)?.reach).toBe('research')
 
       releasePause()
@@ -10271,6 +10275,7 @@ describe('installed Profile store wiring', () => {
 
       await useGraph.getState().loadIdea(boardBIdea.id)
       expect(useGraph.getState().currentIdeaId).toBe(boardBIdea.id)
+      expect(useGraph.getState().cards.find((c) => c.id === noteId)?.blocks[0]?.text).toBe('Outgoing edit during create')
       let accessEntered!: () => void
       let releaseAccess!: () => void
       const originalResolve = aiAccess.resolveEngineAiAccess

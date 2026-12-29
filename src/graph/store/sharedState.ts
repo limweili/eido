@@ -11,6 +11,7 @@ import type {
 } from '../profileRendererPersistence'
 import type { GuiNewModOrigin } from '../../persistence/profileGuiProjection'
 import type { GraphState } from '../store'
+import type { Card } from '../types'
 import type { BrowserDevelopmentSaveRequest } from './types'
 
 export type FollowUpStreamStopper = (versionIds: string[]) => void
@@ -29,6 +30,8 @@ export const shared = {
   packagedHydrationApplySeq: 0,
   allBoardsReplacedCount: 0,
   lastStagedDelete: Promise.resolve() as Promise<void>,
+  boardsReplacedWhileBusy: false,
+  saveWaitingText: (() => {}) as () => void,
   lastPersistenceSaveStatus: 'saved' as ProfileRendererSaveStatus,
   storeCatalogOpDepth: 0,
   storeCatalogOpChain: Promise.resolve() as Promise<void>,
@@ -70,5 +73,15 @@ export const activeProfileTransitions = new Set<Promise<void>>()
 export const activeBoardReplacementPromises = new Set<Promise<void>>()
 export const pendingBackgroundVersionChunks = new Map<string, Map<string, string>>()
 export const backgroundChunkFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
+export type WaitingText = Readonly<{
+  ideaId: string
+  cardId: string
+  field: 'title' | 'text'
+  before: string
+  text: string
+  blocks: Card['blocks']
+}>
+
+export const waitingTexts = new Map<string, WaitingText>()
 export const liveTextFlushers = new Set<() => void>()
 export const boardOperationLocks = new Map<string, Promise<void>>()

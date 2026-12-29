@@ -79,7 +79,7 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
     const found = s.graph().cardById(id)
     return {
       exists: Boolean(found),
-      blocks: found?.blocks,
+      blocks: s.waitingText[id]?.blocks ?? found?.blocks,
       conversationStyle: found?.conversationStyle,
       conversationTurns: found?.conversationTurns,
     }
