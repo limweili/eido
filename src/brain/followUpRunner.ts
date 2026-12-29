@@ -8,7 +8,6 @@ import type { FollowUpInput, FollowUpMessage, OutputVersion, ReasoningEffort, Ru
 import { newId } from '../shared/ids'
 import { isValidFollowUpInputs } from '../persistence/profileLogicalProjection'
 import { filesRoomUsed } from '../persistence/profileRoom'
-import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
   aiAccessFailure,
   resolveEngineAiAccess,
@@ -19,14 +18,14 @@ import { createAiExecutionBatch } from './aiExecutionBatch'
 import { planAiExecution } from './executionPlan'
 import { flattenFollowUpThread } from './followUpThread'
 import {
-  completedDiscussion, discussionForReplay, followUpContent, visibleCheckpoint, visibleHistory, type ReplayPreview,
+  completedDiscussion, discussionForReplay, followUpContent, replayedInputs, visibleCheckpoint, visibleHistory, type ReplayPreview,
 } from './followUpDelivery'
 import { agenticReachFor, type EidoToolSet } from './agenticRun'
 import { reachModeOf } from './reachMode'
 import { AiError, bindCompletionAccess, type CompletionStream, type StreamOptions } from './openRouter'
 import { localProviderCompletions } from './aiProvider'
 import { resolveBoardWorkspaceId } from './boardFolders'
-import { resolveCardAiSettings } from './cardAiSettings'
+import { followUpModel, resolveCardAiSettings } from './cardAiSettings'
 import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
 import {
   buildThreadNoteInstruction,
@@ -46,6 +45,7 @@ import {
   compactionStep,
 } from './conversationCompaction'
 import { createAbortRegistry, plainError } from './runLifecycle'
+import { imagesNotSent, withoutImages } from './imageInput'
 import { eidoWebToolSetFor } from './webTools'
 
 export type FollowUpStream = (
@@ -418,8 +418,7 @@ export async function runFollowUp(
     return { ok: false, reason: 'failed', message: 'chainPlanChanged' }
   }
   const runProvider = providerOf(run)
-  const followUpModel = runProvider === currentProvider && !sourceCard?.model ? run.model : settings.model
-  const model = resolveProfileReviewModel(followUpModel || settings.model)
+  const model = followUpModel(run, sourceCard, state.settings)
   const executionPlan = planAiExecution(state.snapshot(), {
     kind: 'followUp',
     providerModelId: model,
@@ -435,9 +434,10 @@ export async function runFollowUp(
     return { ok: false, reason: 'failed', message: 'profileFull' }
   }
   const replayAssets = () => [
-    ...discussion.flatMap(message => message.inputs?.flatMap(input => input.assets ?? []) ?? []),
+    ...replayedInputs(discussion).flatMap(input => input.assets ?? []),
     ...newAssets,
   ]
+  const notSent = imagesNotSent(replayAssets(), currentProvider, model)
   const selectedText = version.text
   const frozenInstruction = run.compiledInstruction
   const buildInstruction = (messages: FollowUpMessage[]): string =>
@@ -459,10 +459,14 @@ export async function runFollowUp(
     const folder = currentProvider !== 'openrouter' && workspaceId ? await window.eidoWorkspaces?.describe(workspaceId) : undefined
     return folder?.readOnly ? undefined : folder?.name
   }
-  const confirmReplay = async (instruction: string) => !opts.confirmReplay || opts.confirmReplay({
-    instruction, provider: currentProvider, model, files: replayAssets().map(asset => asset.name), signal: controller.signal,
-    folder: await editableFolder(),
-  })
+  const confirmReplay = async (instruction: string) => {
+    if (!opts.confirmReplay) return true
+    const sent = withoutImages({ instruction, assets: replayAssets() }, notSent)
+    return opts.confirmReplay({
+      instruction: sent.instruction, provider: currentProvider, model, files: sent.assets.map(asset => asset.name),
+      signal: controller.signal, folder: await editableFolder(),
+    })
+  }
   const sourceIdeaId = state.currentIdeaId
   const sourceRunId = version.fromRunId
   const sourceCreatedAt = version.createdAt
@@ -560,7 +564,9 @@ export async function runFollowUp(
     }
 
     try {
-      await useGraph.getState().beginFollowUpTurn(versionId, userMessage, assistantMessage)
+      await useGraph.getState().beginFollowUpTurn(
+        versionId, userMessage, assistantMessage, notSent.map((image) => image.name),
+      )
     } catch (err) {
       await executionBatch.release('failed')
       await executionBatch.finish()
@@ -662,7 +668,8 @@ export async function runFollowUp(
             ? undefined
             : await visibleCheckpoint(run, selectedText, discussion)
           if (controller.signal.aborted || !stillOwnsTurn()) throw new AiError('plan-changed')
-          return stream(instruction, {
+          const sent = withoutImages({ instruction, assets: replayAssets() }, notSent)
+          return stream(sent.instruction, {
             model,
             provider: currentProvider,
             ...(currentProvider !== 'openrouter' ? {
@@ -692,7 +699,7 @@ export async function runFollowUp(
                   return { instruction: fresh, history: visibleHistory(run, selectedText, discussion), assets: replayAssets() }
                 },
               },
-            } : { assets: replayAssets() }),
+            } : { assets: sent.assets }),
             reasoningEffort,
             systemPrompt,
             signal: controller.signal,

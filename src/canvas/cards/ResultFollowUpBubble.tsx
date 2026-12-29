@@ -1,7 +1,7 @@
 import { Copy, FilePlus2 } from 'lucide-react'
 import { memo } from 'react'
 import type { FollowUpInput, FollowUpMessage } from '../../graph/types'
-import { InputReceipts } from './ReplyInputs'
+import { ImagesNotSent, InputReceipts } from './ReplyInputs'
 import { CliWork, OnceToolEnded } from '../CliWork'
 import { followCardTextLink } from '../cardLinks'
 import { words } from '../../shared/words'
@@ -11,11 +11,13 @@ import { RunToolTrail } from './RunToolTrail'
 export type RenderedFollowUpMessage = {
   message: FollowUpMessage
   html: string
+  imagesNotSent?: readonly string[]
 }
 
 export const FollowUpBubble = memo(function FollowUpBubble({
   message,
   html,
+  imagesNotSent,
   copied,
   onResend,
   onCopy,
@@ -26,6 +28,8 @@ export const FollowUpBubble = memo(function FollowUpBubble({
   onCopy: (message: FollowUpMessage) => Promise<void>
   onTurnIntoNote: (message: FollowUpMessage) => void
 }) {
+  const notSent = imagesNotSent && message.provider && message.model
+    ? { provider: message.provider, model: message.model, names: imagesNotSent } : undefined
   return (
     <div
       className={`followup-bubble ${message.role}`}
@@ -41,8 +45,9 @@ export const FollowUpBubble = memo(function FollowUpBubble({
       ) : null}
       {message.role === 'assistant' && <CliWork workKey={message.id} text={message.text} />}
       {message.role === 'user' && !!message.inputs?.length && (
-        <InputReceipts inputs={message.inputs} onResend={onResend} />
+        <InputReceipts inputs={message.inputs} onResend={onResend} notSent={notSent} />
       )}
+      {notSent && <ImagesNotSent {...notSent} />}
       {html ? (
         <div
           className="bubble-text markdown e-prose t-prose-s"

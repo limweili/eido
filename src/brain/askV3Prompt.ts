@@ -232,12 +232,14 @@ function formatNotesSection(
   notes: readonly Card[],
   titleFor: (note: Card) => string = cardLabel,
   bodyFor: (note: Card) => string = (note) => cardTextFromBlocks(note.blocks),
+  assetsFor: (note: Card) => CompiledAsset[] = () => [],
 ): string {
   if (!notes.length) return ''
   const parts = notes.map((note) => {
     const title = titleFor(note)
     const body = bodyFor(note).trim()
-    return renderCard({ label: title, text: body || '(empty note)' })
+    const assets = assetsFor(note)
+    return renderCard({ label: title, text: body || (assets.length ? '' : '(empty note)'), assets })
   })
   return `${heading}:\n${parts.join('\n\n')}`
 }
@@ -259,6 +261,17 @@ function privateEntry(board: SavedBoard, card: Card, participants: readonly Deba
   return contextEntryForCard(withoutUnsettledGroupDigests(safe), { card, groupMode })
 }
 
+export function privateSummaryNote(
+  board: Pick<SavedBoard, 'cards' | 'connections'>,
+  card: Card,
+  participants: readonly DebateParticipant[],
+  owner: DebateParticipant,
+): string | undefined {
+  if (!('outputs' in board) || card.kind !== 'group') return undefined
+  const { text, leftOut } = privateEntry(board as SavedBoard, card, participants, owner)
+  return text ? undefined : leftOut
+}
+
 export function privateAssets(
   board: Pick<SavedBoard, 'cards' | 'connections'>,
   card: Card,
@@ -272,16 +285,19 @@ export function privateAssets(
   return assets.map((asset) => ({ ...asset, cardId: card.id, cardLabel: cardLabel(card) }))
 }
 
-export function debateSpeakerAssets(
-  { participant, participants, board }: SpeakerBrief,
-  shared: readonly CompiledAsset[],
-): CompiledAsset[] {
+const assetKey = (asset: CompiledAsset) => `${asset.id}\n${asset.dataUrl}`
+
+export function withOwnAssets(own: readonly CompiledAsset[], shared: readonly CompiledAsset[]): CompiledAsset[] {
+  const keys = new Set(own.map(assetKey))
+  return [...own, ...shared.filter((asset) => !keys.has(assetKey(asset)))]
+}
+
+export function debateSpeakerAssets({ participant, participants, board }: SpeakerBrief): CompiledAsset[] {
   const { note, privateNotes } = debateSpeakerSeat(participant, board, participants)
-  const key = (asset: CompiledAsset) => `${asset.id}\n${asset.dataUrl}`
-  const seen = new Set(shared.map(key))
+  const seen = new Set<string>()
   return [...(note ? [note] : []), ...privateNotes]
     .flatMap((card) => privateAssets(board, card, participants, participant))
-    .filter((asset) => !seen.has(key(asset)) && seen.add(key(asset)))
+    .filter((asset) => !seen.has(assetKey(asset)) && seen.add(assetKey(asset)))
 }
 
 type SpeakerBrief = Readonly<{
@@ -301,6 +317,7 @@ export function debateSpeakerBrief({ participant, participants, board, addressed
         [seat.note, ...seat.privateNotes],
         (note) => (note.id === seat.note?.id ? seatLabel : cardLabel(note)),
         (note) => privateBriefText(board, note, participants, participant),
+        (note) => privateAssets(board, note, participants, participant),
       )
     : addressed ? '' : `Speak directly as ${modelShortName(participant.model)}.`
 }
@@ -332,6 +349,6 @@ export function debateSpeakerPrompt(input: SpeakerBrief & Readonly<{
       mods: renderModsBlock([...shared.sections.mods, ...debateSpeakerMods(input)]),
       task: DEBATE_TURN_DIRECTIVE,
     }),
-    assets: [...shared.assets, ...debateSpeakerAssets(input, shared.assets)],
+    assets: withOwnAssets(debateSpeakerAssets(input), shared.assets),
   }
 }

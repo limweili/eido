@@ -23,7 +23,7 @@ import {
 } from './contextCompaction'
 import {
   groupDigestCompatibleCacheKeys,
-  groupDigestInput,
+  groupSummaryInput,
   isDigestCurrent,
 } from './groupDigestFreshness'
 import { budgetFor } from './modelWindows'
@@ -301,7 +301,7 @@ export function planAiExecution(
       const group = cardById(board, action.groupCardId)
       if (!group || group.kind !== 'group') return undefined
       const { provider, model } = cardAiSettingsForBoard(board, group)
-      return groupDigestInput(board, group, membersOf(board, group.id))
+      return groupSummaryInput(board, group, membersOf(board, group.id))
         ? aiExecutionPlan(0, [{
             callClass: 'group-digest',
             ...providerIdentity(provider),
@@ -381,7 +381,7 @@ function planAskBatch(
       const group = cardById(board, step.cardId)
       if (!group || group.kind !== 'group') continue
       const members = membersOf(board, group.id)
-      if (!groupDigestInput(board, group, members)) continue
+      if (!groupSummaryInput(board, group, members)) continue
       const { model, provider } = cardAiSettingsForBoard(board, group)
       const producerIds = members.flatMap((member) => {
         if (member.kind === 'askAi') return [member.id]
@@ -452,7 +452,7 @@ function conservativeAskCompactionCounts(
     const group = cardById(board, groupId)
     if (!group || group.kind !== 'group') continue
     const members = membersOf(board, groupId)
-    if (!groupDigestInput(board, group, members)) continue
+    if (!groupSummaryInput(board, group, members)) continue
     const model = cardAiSettingsForBoard(board, group).model
     groupCurrent.set(groupId, isDigestCurrent(
       board.outputs.find((candidate) => candidate.resultCardId === groupId),

@@ -27,8 +27,9 @@ import {
   groupDigestCacheKey,
   groupDigestCompatibleCacheKeys,
   groupDigestFreshness,
-  groupDigestInput,
+  groupSummaryInput,
   groupRelationshipConnectionIds,
+  hasOnlyImagesTheSummaryCannotRead,
   isDigestCurrent,
   withoutUnsettledGroupDigests,
 } from './groupDigestFreshness'
@@ -67,6 +68,7 @@ import {
   resumeResearchJob,
   WEB_TOOL_PROMPT_RESERVE_TOKENS,
 } from './webTools'
+import { withoutImagesNotSent } from './imageInput'
 import {
   createSourceContextSnapshot,
   sourceRefsForCompiled,
@@ -510,6 +512,7 @@ async function runCardWithAccess(
 
   let prepared: Readonly<{
     compiled: CompiledInstruction
+    sent: Readonly<{ instruction: string; assets: CompiledInstruction['assets'] }>
     runId: string
     versionId: string
     outputId: string
@@ -625,8 +628,9 @@ async function runCardWithAccess(
     if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== initialIdeaId) {
       throw new PlanChangedRun()
     }
+    const sent = withoutImagesNotSent({ instruction: compiled.text, assets: compiled.assets }, provider, model)
     const begun = store.beginRun(askAiCardId, {
-      text: compiled.text,
+      text: sent.instruction,
       model,
       provider,
       usedCardIds: compiled.usedCardIds,
@@ -644,6 +648,7 @@ async function runCardWithAccess(
     })
     prepared = {
       compiled,
+      sent,
       runId: begun.runId,
       versionId: begun.versionId,
       outputId: begun.outputId,
@@ -678,6 +683,7 @@ async function runCardWithAccess(
   }
   const {
     compiled,
+    sent,
     runId,
     versionId,
     outputId,
@@ -696,16 +702,16 @@ async function runCardWithAccess(
 
   const visibleReply = (): Promise<string> => executionBatch.runProvider(
     providerOccurrence('visible-reply', model, provider),
-    () => stream(compiled.text, {
+    () => stream(sent.instruction, {
       model,
       provider,
-      conversation: { key: JSON.stringify([initialIdeaId, runId, versionId]), history: [], message: compiled.text },
+      conversation: { key: JSON.stringify([initialIdeaId, runId, versionId]), history: [], message: sent.instruction },
       ...(provider === 'openrouter' ? {} : {
         cli: { workKey: versionId, ...(interactiveBoard ? { ideaId: interactiveBoard, cardId: resultCardId, workspaceId } : {}), task: compiled.sections.task },
       }),
       reasoningEffort,
       systemPrompt,
-      assets: compiled.assets,
+      assets: sent.assets,
       variationNote: opts.variationNote,
       temperature: opts.temperature,
       signal: controller.signal,
@@ -1141,7 +1147,7 @@ async function ensureCompressedGroups(
     )
     if (!current && !seen.has(group.id)) {
       seen.add(group.id)
-      const input = groupDigestInput(board, group, members)
+      const input = groupSummaryInput(board, group, members)
       if (!input) continue
       let digest: Awaited<ReturnType<typeof createGroupDigestVersion>>
       try {
@@ -1256,12 +1262,13 @@ async function compressGroup(
   }
 
   const members = membersOf(board, group.id)
-  const input = groupDigestInput(board, group, members)
-  if (!input) {
+  const input = groupSummaryInput(board, group, members)
+  const onlyImages = hasOnlyImagesTheSummaryCannotRead(board, group, members)
+  if (!input || onlyImages) {
     return {
       ok: false,
       reason: 'no-connections',
-      message: 'groupNoMembers',
+      message: onlyImages ? 'groupOnlyImages' : 'groupNoMembers',
       artifacts: Object.freeze([]),
     }
   }
@@ -1378,6 +1385,7 @@ async function createGroupDigestVersion(
     { cardId: group.id },
     ...content.map((member) => ({ cardId: member.id })),
   ]
+  const sent = withoutImagesNotSent({ instruction, assets: assetsForCards(content) }, settings.provider, model)
   if (opts.admissionGuard && !opts.admissionGuard()) throw new PlanChangedRun()
   const liveState = useGraph.getState()
   if (isActiveBoardReplacing() || liveState.currentIdeaId !== opts.ideaId) throw new PlanChangedRun()
@@ -1389,7 +1397,7 @@ async function createGroupDigestVersion(
   let streamedFinalText = ''
   try {
     begun = useGraph.getState().beginGroupDigestRun(group.id, {
-      text: instruction,
+      text: sent.instruction,
       model,
       provider: settings.provider,
       usedCardIds: content.map((member) => member.id),
@@ -1406,13 +1414,13 @@ async function createGroupDigestVersion(
     throwIfCanceled(opts.controller.signal)
     const replyText = await opts.executionBatch.runProvider(
       providerOccurrence('group-digest', model, settings.provider),
-      () => opts.stream(instruction, {
+      () => opts.stream(sent.instruction, {
         model,
         provider: settings.provider,
         reasoningEffort: settings.reasoningEffort,
         systemPrompt: '',
         purpose: 'summary',
-        assets: assetsForCards(content),
+        assets: sent.assets,
         temperature: 0.2,
         signal: opts.controller.signal,
         onAnswerRestart: () => {

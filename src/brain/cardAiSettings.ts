@@ -1,10 +1,10 @@
 import { roomParticipants, type DebateParticipant } from './askMode'
-import type { BoardAiSettings, Card, SavedBoard, ReasoningEffort } from '../graph/types'
+import type { BoardAiSettings, Card, RunRecord, SavedBoard, ReasoningEffort } from '../graph/types'
 import { nearestReasoningEffort, REASONING_EFFORTS } from '../graph/types'
 import { boardAiSettingsOf } from '../graph/boardAiSettings'
 import { defineSetting, readSetting } from '../persistence/settingsEnvelope'
 import { isProfileReviewExecution, resolveProfileReviewModel } from '../shared/profileReviewPolicy'
-import { defaultModelsForProvider, isAiProvider, type AiProvider } from './aiProviderTypes'
+import { defaultModelsForProvider, isAiProvider, providerOf, type AiProvider } from './aiProviderTypes'
 
 export const CARD_AI_PROVIDER_SETTING = defineSetting<AiProvider | undefined>({
   key: 'aiProvider',
@@ -57,6 +57,15 @@ export function resolveCardAiSettings<Settings extends BoardAiSettings>(
       model,
     ),
   }
+}
+
+export function followUpModel(
+  run: Pick<RunRecord, 'provider' | 'model'>,
+  card: AiCard | undefined,
+  settings: BoardAiSettings,
+): string {
+  const { provider, model } = resolveCardAiSettings(card, settings)
+  return resolveProfileReviewModel((providerOf(run) === provider && !card?.model ? run.model : model) || model)
 }
 
 export function cardAiSettingsForBoard(board: Pick<SavedBoard, 'aiSettings'>, card?: AiCard): BoardAiSettings & { provider: AiProvider } {

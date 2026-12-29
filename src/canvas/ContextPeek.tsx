@@ -29,11 +29,15 @@ import { roomModelLabel } from './cards/RoomModelPicker'
 import {
   ANSWER_TASK_FALLBACK,
   answerPrompt,
+  type AskPrompt,
   chatPrompt,
-  debateChangedGroupIds, debateHeldBackCards, privateAssets, privateBriefText,
+  debateChangedGroupIds, debateHeldBackCards, privateAssets, privateBriefText, privateSummaryNote,
+  debateSpeakerAssets,
   debateSpeakerMods,
   debateSpeakerSeat,
+  withOwnAssets,
 } from '../brain/askV3Prompt'
+import { imagesNotSent, withoutImagesNotSent } from '../brain/imageInput'
 import { useOpenRouterCatalog } from '../brain/openRouterCatalog'
 import { cardLabel } from '../graph/graphHelpers'
 import { useGraph } from '../graph/store'
@@ -49,7 +53,7 @@ import type { ModKind } from '../mods/model'
 import { ModKindIcon } from '../mods/ModKindIcon'
 import { renderModBlockEntry } from '../brain/modBlock'
 import { writeTextToClipboard } from '../shared/clipboardText'
-import { chatHistoryLabel, contextFit, contextHeldBackLine, words } from '../shared/words'
+import { chatHistoryLabel, contextFit, contextHeldBackLine, contextImagesNotSentLine, words } from '../shared/words'
 import { Badge, Button, Chip, Segmented } from '../ui/primitives'
 import { ModalShell } from '../ui/overlays'
 import { GroupContentsReading } from './cards/GroupCard'
@@ -129,6 +133,7 @@ type ContextOverview = Readonly<{
   task?: string
   guidance?: ContextSyntheticItem
   history?: ContextSyntheticItem
+  notSent?: string
   sections: readonly ContextSection[]
   totalCount: number
   compacted: number
@@ -171,12 +176,12 @@ export function ContextPeek({
     const card = state.graph().cardById(mod.cardId)
     return card?.kind === 'mod' && card.modV2 ? card.modV2.kind : ''
   })))
-  useOpenRouterCatalog()
+  const catalog = useOpenRouterCatalog()
   const guidanceText = (live?.systemPrompt ?? systemPrompt ?? storeSystemPrompt ?? '').trim()
 
   const overview = useMemo(
     () => buildOverview({ compiled, rootId, live, connections, guidanceText, modKinds }),
-    [compiled, rootId, live, connections, guidanceText, modKinds],
+    [compiled, rootId, live, connections, guidanceText, modKinds, catalog],
   )
 
   const toggleExpanded = (key: ContextRowKey) => {
@@ -324,6 +329,7 @@ export function ContextPeek({
         </div>
       )}
       {overview.task && <ContextTask text={overview.task} />}
+      {notSentLine(overview.notSent)}
       {overview.totalCount === 0
         ? <p className="context-surface__empty result-empty">{words.peekNothing}</p>
         : rows}
@@ -461,14 +467,26 @@ function AssetList({ assets }: { assets: readonly CardAsset[] }) {
   )
 }
 
-function EntryBody({ item, compiledOnly = false }: { item: ContextPreviewContextEntry; compiledOnly?: boolean }) {
+function sentInFullInstead(
+  entry: ContextPreviewContextEntry, wires: ReadonlyMap<string, Connection>, compiledOnlyIds: ReadonlySet<string>,
+): boolean {
+  return entry.groupMode === 'full' && !compiledOnlyIds.has(entry.cardId)
+    && wires.get(entry.connectionId ?? '')?.meta?.groupMode === 'compress'
+}
+
+function EntryBody({ item, compiledOnly = false, inFull = false }: {
+  item: ContextPreviewContextEntry; compiledOnly?: boolean; inFull?: boolean
+}) {
   const showStructuredGroup = !compiledOnly && item.groupMode === 'full' && item.budgetStatus !== 'compacted'
   return (
     <>
       {showStructuredGroup ? (
         <GroupContentsReading groupId={item.cardId} fallbackText={item.text} fallbackAssets={item.assets} />
       ) : compactedGroupState(item) === 'pending' ? (
-        <p className="context-surface__pending t-hint">{words.peekNoSummaryYet}</p>
+        <>
+          <p className="context-surface__pending t-hint">{words.peekNoSummaryYet}</p>
+          {notSentLine(item.leftOut)}
+        </>
       ) : (
         <MarkdownPreview
           className="context-surface__card-markdown"
@@ -478,17 +496,19 @@ function EntryBody({ item, compiledOnly = false }: { item: ContextPreviewContext
       )}
       {item.reason && <div className="context-surface__reason">{item.reason}</div>}
       {!showStructuredGroup && <AssetList assets={item.assets} />}
+      {inFull && notSentLine(words.groupOnlyImages)}
     </>
   )
 }
 
-type PrivateReading = Readonly<{ text: string; assets: readonly CardAsset[]; heldBack: readonly Card[] }>
+type PrivateReading = Readonly<{ text: string; note?: string; assets: readonly CardAsset[]; heldBack: readonly Card[] }>
 
 function PrivateBody({ read }: { read: () => PrivateReading }) {
-  const { text, assets, heldBack } = read()
+  const { text, note, assets, heldBack } = read()
   return (
     <>
-      <MarkdownPreview className="context-surface__card-markdown" text={text} emptyText={words.peekNoText} />
+      <MarkdownPreview className="context-surface__card-markdown" text={text} emptyText={note ? words.peekNoSummaryYet : words.peekNoText} />
+      {notSentLine(note)}
       <AssetList assets={assets} />
       {heldBack.length > 0 && (
         <p className="context-surface__pending t-hint">{contextHeldBackLine(heldBack.map(cardLabel))}</p>
@@ -497,8 +517,20 @@ function PrivateBody({ read }: { read: () => PrivateReading }) {
   )
 }
 
-function heldBackChip(cards: readonly Card[]) {
-  return cards.length > 0
+function imagesNotSentTo(participant: DebateParticipant, live: LiveAskContext | undefined, assets: readonly CardAsset[]) {
+  const provider = participant.provider ?? live?.board.aiSettings?.provider ?? 'openrouter'
+  const images = imagesNotSent(assets, provider, participant.model)
+  return images.length
+    ? contextImagesNotSentLine(roomModelLabel(provider, participant.model), [...new Set(images.map((image) => image.name))])
+    : undefined
+}
+
+function notSentLine(text: string | undefined) {
+  return text && <p className="context-surface__pending t-hint">{text}</p>
+}
+
+function partialChip(partial: boolean) {
+  return partial
     ? <Chip tone="attention" className="context-item__budget-chip">{words.peekStatusPartial}</Chip>
     : undefined
 }
@@ -543,7 +575,8 @@ function groupFieldsForEntry(
     && wire
     && wire.from.cardId === entry.cardId
     && wire.role === 'feeds'
-    && !compiledOnlyIds.has(entry.cardId),
+    && !compiledOnlyIds.has(entry.cardId)
+    && !sentInFullInstead(entry, wires, compiledOnlyIds),
   )
   return {
     ...(entry.memberLabels !== undefined ? { countBadge: entry.memberLabels.length } : {}),
@@ -579,7 +612,8 @@ function childrenFromDrafts(
       ...groupFields,
       chips: entryChips(entry),
       budgetStatus: entry.budgetStatus,
-      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)} />,
+      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)}
+        inFull={sentInFullInstead(entry, wires, compiledOnlyIds)} />,
     }
   }
 
@@ -655,7 +689,7 @@ function buildPrivateNoteTree(
       cardId: note.id,
       connectionId: conn.id,
       title: note.title?.trim() || words.peekUntitledContext,
-      chips: heldBackChip(heldBack.get(note.id) ?? []),
+      chips: partialChip(heldBack.has(note.id)),
       renderBody: () => <PrivateBody read={() => read(note)} />,
     }
     frame.target.push(item)
@@ -774,7 +808,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
         ...groupFields,
         chips: entryChips(entry),
         budgetStatus: entry.budgetStatus,
-        renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)} />,
+        renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)}
+        inFull={sentInFullInstead(entry, wires, compiledOnlyIds)} />,
       },
     }
   })
@@ -842,6 +877,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     const key = uniqueKey(usedKeys, `speaker:${participant.id}`, `speaker:${participant.id}:${index}`)
     const turn = group?.turn(participant)
     const secondary = group && !turn ? 'Not mentioned' : undefined
+    const own = live ? debateSpeakerAssets({ participant, participants, board: live.board }) : []
+    const notSent = imagesNotSentTo(participant, live, withOwnAssets(own, compiled.assets))
     const unread = unreadItems(turn, key, seatBoard.cards, group?.roster)
     if (!note) {
       const { name, model } = standaloneName(participant, group?.roster)
@@ -853,14 +890,17 @@ function buildOverview(input: ProjectionInput): ContextOverview {
         modelName,
         title: name,
         secondary,
-        chips: model && <Badge>{model}</Badge>,
+        chips: <>{model && <Badge>{model}</Badge>}{partialChip(Boolean(notSent))}</>,
         children: unread.length ? unread : undefined,
         renderBody: () => (
-          <p className="context-surface__pending">
-            {!turn ? NOT_MENTIONED : turn.checkpoint
-              ? 'Remembers this chat. Receives only what is new since its last reply.'
-              : 'Receives the full conversation and any shared Cards.'}
-          </p>
+          <>
+            <p className="context-surface__pending">
+              {!turn ? NOT_MENTIONED : turn.checkpoint
+                ? 'Remembers this chat. Receives only what is new since its last reply.'
+                : 'Receives the full conversation and any shared Cards.'}
+            </p>
+            {notSentLine(notSent)}
+          </>
         ),
       }
     }
@@ -876,6 +916,7 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     const heldBack = debateHeldBackCards(participant, seatBoard, participants)
     const read = (card: Card): PrivateReading => ({
       text: privateBriefText(seatBoard, card, participants, participant),
+      note: privateSummaryNote(seatBoard, card, participants, participant),
       assets: privateAssets(seatBoard, card, participants, participant),
       heldBack: heldBack.get(card.id) ?? [],
     })
@@ -906,9 +947,9 @@ function buildOverview(input: ProjectionInput): ContextOverview {
       modelName,
       title: aiCardDisplayName(note, seatBoard.cards) ?? modelName,
       secondary,
-      chips: <><Badge>{modelName}</Badge>{heldBackChip(heldBack.get(note.id) ?? [])}</>,
+      chips: <><Badge>{modelName}</Badge>{partialChip(heldBack.has(note.id) || Boolean(notSent))}</>,
       children: children.length ? children : undefined,
-      renderBody: () => <PrivateBody read={() => read(note)} />,
+      renderBody: () => <><PrivateBody read={() => read(note)} />{notSentLine(notSent)}</>,
     }
   })
 
@@ -971,7 +1012,8 @@ function buildOverview(input: ProjectionInput): ContextOverview {
       secondary: entry.reason,
       chips: entryChips(entry),
       budgetStatus: entry.budgetStatus,
-      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)} />,
+      renderBody: () => <EntryBody item={entry} compiledOnly={compiledOnlyIds.has(entry.cardId)}
+        inFull={sentInFullInstead(entry, wires, compiledOnlyIds)} />,
     }
   })
 
@@ -1063,8 +1105,10 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     }
   }
 
+  const only = mode === 'debate' ? undefined : live?.participants[0]
   return {
     mode,
+    notSent: only && imagesNotSentTo(only, live, compiled.assets),
     task: mode === 'answer' ? overviewAnswerTask(compiled) || undefined : undefined,
     guidance,
     history,
@@ -1129,6 +1173,7 @@ function speakerLabel(live: LiveAskContext, participant: DebateParticipant, rost
 function ContextPromptView({ compiled, live }: { compiled: CompiledInstruction; live?: LiveAskContext }) {
   const mode: AskMode = live?.state.mode ?? 'answer'
   const participants = live?.participants ?? []
+  const catalog = useOpenRouterCatalog()
   const group = useMemo(() => groupView(live, compiled), [live, compiled])
   const initialSpeaker = (group && participants.find(group.turn) || participants[0])?.id
   const [speakerId, setSpeakerId] = useState<string | undefined>(initialSpeaker)
@@ -1161,11 +1206,14 @@ function ContextPromptView({ compiled, live }: { compiled: CompiledInstruction; 
   }, [compiled, live, mode, participants, selectedSpeaker, group, pending])
   const text = useMemo(() => {
     if (!live) return compiled.text
-    if (turn) return [turn.guidance, turn.delta.instruction].filter(Boolean).join('\n\n')
+    const sent = (prompt: AskPrompt) => selectedSpeaker ? withoutImagesNotSent(
+      prompt, selectedSpeaker.provider ?? live.board.aiSettings?.provider ?? 'openrouter', selectedSpeaker.model,
+    ).instruction : prompt.instruction
+    if (turn) return [turn.guidance, sent(turn.delta)].filter(Boolean).join('\n\n')
     if (group) return NOT_MENTIONED
-    if (mode === 'answer') return answerPrompt(compiled).instruction
-    return chatPrompt(compiled, withReplyContext(live.state.chatMessages), pending).instruction
-  }, [compiled, live, mode, turn, group, pending])
+    if (mode === 'answer') return sent(answerPrompt(compiled))
+    return sent(chatPrompt(compiled, withReplyContext(live.state.chatMessages), pending))
+  }, [compiled, live, mode, turn, group, pending, selectedSpeaker, catalog])
 
   const feedbackKey = `${mode}\u0000${selectedSpeaker?.id ?? ''}\u0000${text}`
 

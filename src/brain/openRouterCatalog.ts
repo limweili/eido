@@ -57,7 +57,7 @@ export type OpenRouterCatalogModel = Readonly<{
   completionPerMillion: number | null
   supportsTools: boolean
   supportsReasoning: boolean
-  supportsVision: boolean
+  supportsVision?: boolean
   isFree: boolean
   isVariant: boolean
   weeklyRank: number
@@ -79,13 +79,14 @@ export type OpenRouterCatalogSnapshot = Readonly<{
 }>
 
 type StoredCatalog = {
-  version: 4
+  version: typeof CATALOG_CACHE_VERSION
   fetchedAt: number
   attemptedAt: number
   models: OpenRouterCatalogModel[]
 }
 
-const CATALOG_CACHE_VERSION = 4
+const CATALOG_CACHE_VERSION = 5
+const CATALOG_VERSION_WITHOUT_UNKNOWN_IMAGE_INPUT = 4
 
 let cache: StoredCatalog | null = null
 let status: OpenRouterCatalogStatus = 'idle'
@@ -289,7 +290,7 @@ export function parseOpenRouterCatalogEntry(
   const supportsTools = hasStringMember(supportedParams, 'tools')
   const supportsReasoning = hasStringMember(supportedParams, 'reasoning')
     || hasStringMember(supportedParams, 'include_reasoning')
-  const supportsVision = hasStringMember(inputModalities, 'image')
+  const supportsVision = Array.isArray(inputModalities) ? inputModalities.includes('image') : undefined
   const intelligenceIndex = parseIntelligenceIndex(entry)
 
   return {
@@ -537,7 +538,7 @@ function sanitizeStoredModel(raw: unknown): OpenRouterCatalogModel | null {
     completionPerMillion,
     supportsTools: entry.supportsTools === true,
     supportsReasoning: entry.supportsReasoning === true,
-    supportsVision: entry.supportsVision === true,
+    supportsVision: typeof entry.supportsVision === 'boolean' ? entry.supportsVision : undefined,
     isFree: entry.isFree === true && promptPerMillion === 0 && completionPerMillion === 0,
     isVariant: entry.isVariant === true,
     weeklyRank,
@@ -554,7 +555,8 @@ function readCache(): StoredCatalog {
     const raw = storage.getItem(OPENROUTER_CATALOG_STORAGE_KEY)
     if (!raw) return cache
     const parsed = JSON.parse(raw) as Record<string, unknown> | null
-    if (!parsed || typeof parsed !== 'object' || parsed.version !== CATALOG_CACHE_VERSION) {
+    const older = parsed?.version === CATALOG_VERSION_WITHOUT_UNKNOWN_IMAGE_INPUT
+    if (!parsed || typeof parsed !== 'object' || (parsed.version !== CATALOG_CACHE_VERSION && !older)) {
       return cache
     }
     const fetchedAt = typeof parsed.fetchedAt === 'number' && Number.isFinite(parsed.fetchedAt)
@@ -567,9 +569,10 @@ function readCache(): StoredCatalog {
       ? parsed.models
           .map(sanitizeStoredModel)
           .filter((item): item is OpenRouterCatalogModel => item !== null)
+          .map((item) => older && !item.supportsVision ? { ...item, supportsVision: undefined } : item)
       : []
     models.sort(compareByPopularity)
-    cache = { version: CATALOG_CACHE_VERSION, fetchedAt, attemptedAt, models }
+    cache = { version: CATALOG_CACHE_VERSION, fetchedAt: older ? 0 : fetchedAt, attemptedAt: older ? 0 : attemptedAt, models }
     if (models.length > 0 && status === 'idle') status = 'ready'
   } catch {
   }
@@ -626,6 +629,8 @@ export function useOpenRouterCatalog(): OpenRouterCatalogSnapshot {
   )
 }
 
+const isWithin = (time: number, now: number, interval: number) => time > 0 && time <= now && now - time < interval
+
 export function ensureOpenRouterCatalogFresh(
   options: Readonly<{ force?: boolean; now?: number }> = {},
 ): Promise<void> {
@@ -635,10 +640,10 @@ export function ensureOpenRouterCatalogFresh(
 
   const current = readCache()
   if (!force) {
-    if (current.fetchedAt > 0 && current.models.length > 0 && now - current.fetchedAt < CATALOG_REFRESH_INTERVAL_MS) {
+    if (current.models.length > 0 && isWithin(current.fetchedAt, now, CATALOG_REFRESH_INTERVAL_MS)) {
       return Promise.resolve()
     }
-    if (current.attemptedAt > 0 && now - current.attemptedAt < CATALOG_RETRY_INTERVAL_MS) {
+    if (isWithin(current.attemptedAt, now, CATALOG_RETRY_INTERVAL_MS)) {
       return Promise.resolve()
     }
   }

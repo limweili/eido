@@ -3,7 +3,7 @@ import {
   boardAiSettingsOf,
 } from '../graph/boardAiSettings'
 import { cardLabel, cardText, chosenVersion, membersOf } from '../graph/graphHelpers'
-import type { Card, Connection, Output, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
+import type { Card, Connection, ConnectionGroupMode, Output, OutputVersion, RunRecord, SavedBoard } from '../graph/types'
 import { unreadableCard } from '../graph/unreadable'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import { stableContentHash } from '../shared/stableHash'
@@ -11,7 +11,8 @@ import { isSingleAnswer, readAskV3State } from './askMode'
 import { askInlineOutputText, chosenInlineAnswer, isSettledInlineAnswer, resolvedAskAnswerInfo } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
 import { leftOutLine, sendableAssets } from './leftOut'
-import { singleLineName } from './modScope'
+import { imagesNotSent, readsNoImages, saysImagesNotSent } from './imageInput'
+import { quotedNames, singleLineName } from './modScope'
 
 export const DEFAULT_COMPRESSION_PROMPT =
   'Shorten these Cards so another AI can use them in place of the originals. Keep each Card\'s name and every fact, '
@@ -114,6 +115,47 @@ export function groupDigestInput(board: SavedBoard, _group: Card, members: reado
     .map((member, index) => `${index + 1}. ${singleLineName(digestCardLabel(member, board))}\n${groupMemberCompressionText(board, member)}`)
     .join('\n\n')
     .trim()
+}
+
+function hasReadableText(member: Card): boolean {
+  if (unreadableCard(member)) return false
+  return member.kind === 'askAi' || member.kind === 'result' || Boolean(cardText(member).trim())
+}
+
+export function hasOnlyImagesTheSummaryCannotRead(board: SavedBoard, group: Card, members: readonly Card[]): boolean {
+  const { provider, model } = cardAiSettingsForBoard(board, group)
+  if (!readsNoImages(provider, model)) return false
+  const content = groupContentMembers(members)
+  const assets = content.flatMap(sendableAssets)
+  return assets.length > 0 && assets.every((asset) => asset.kind === 'image')
+    && !content.some(hasReadableText)
+}
+
+export function groupModeToSend(
+  board: SavedBoard, group: Card, members: readonly Card[], mode: ConnectionGroupMode,
+): ConnectionGroupMode {
+  if (mode !== 'compress' || !hasOnlyImagesTheSummaryCannotRead(board, group, members)) return mode
+  const { model } = cardAiSettingsForBoard(board, group)
+  const output = board.outputs.find((candidate) => candidate.resultCardId === group.id)
+  return isDigestCurrent(output, groupDigestCompatibleCacheKeys(board, group, [...members], model), board.runs) ? mode : 'full'
+}
+
+export function groupSummaryInput(board: SavedBoard, group: Card, members: readonly Card[]): string {
+  return groupModeToSend(board, group, members, 'compress') === 'full' ? '' : groupDigestInput(board, group, members)
+}
+
+export function imagesNotInSummaryLine(board: SavedBoard, group: Card, members: readonly Card[]): string {
+  const images = groupContentMembers(members).flatMap(sendableAssets).filter((asset) => asset.kind === 'image')
+  if (!images.length) return ''
+  const summary = chosenDigestVersion(board.outputs.find((output) => output.resultCardId === group.id))
+  const run = summary ? board.runs.find((candidate) => candidate.id === summary.fromRunId) : undefined
+  const { provider, model } = cardAiSettingsForBoard(board, group)
+  const missing = run
+    ? images.filter((image) => saysImagesNotSent(run.compiledInstruction, [image]))
+    : imagesNotSent(images, provider, model)
+  return missing.length
+    ? `(Not in this summary because the model that writes it cannot read pictures: ${quotedNames(missing.map((image) => image.name))}.)`
+    : ''
 }
 
 export function buildGroupDigestInstruction(board: SavedBoard, group: Card, members: readonly Card[]): string {
@@ -255,7 +297,7 @@ export function groupDigestFreshness(
   fallbackModel?: string,
 ): GroupDigestFreshness {
   const members = membersOf(board, group.id)
-  if (!members.length || !groupDigestInput(board, group, members)) return 'empty'
+  if (!members.length || !groupSummaryInput(board, group, members)) return 'empty'
   const model = cardAiSettingsForBoard(board, group).model || resolveProfileReviewModel(fallbackModel ?? '')
   const output = board.outputs.find((candidate) => candidate.resultCardId === group.id)
   return isDigestCurrent(output, groupDigestCompatibleCacheKeys(board, group, members, model), board.runs)

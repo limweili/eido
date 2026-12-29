@@ -1,15 +1,20 @@
 import type { NodeProps } from '@xyflow/react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { shallow } from 'zustand/shallow'
 import { useGraph } from '../../graph/store'
 import { cardTextFromBlocks } from '../../graph/graphHelpers'
 import { cancelConversation } from '../../brain/conversationRunner'
+import { conversationImagesNotSent, conversationReadsNoImages } from '../../brain/conversationCompiler'
 import { startConversation } from '../../brain/conversationStarts'
-import { CONVERSATION_STYLES, type ConversationStyle } from '../../graph/types'
-import { words } from '../../shared/words'
+import { useOpenRouterCatalog } from '../../brain/openRouterCatalog'
+import { CONVERSATION_STYLES, type Card, type ConversationStyle } from '../../graph/types'
+import { contextImagesNotSentLine, words } from '../../shared/words'
 import { Button, Callout, Picker, StateWord, Stepper } from '../../ui/primitives'
 import { canEditSelectedCard, dragBlockingClass, useRelativeScrollPosition, useWheelGate } from '../cardInteraction'
+import { boardSnapshotNow } from '../graphSelectors'
 import { CardShell } from './CardShell'
+import { roomModelLabel } from './RoomModelPicker'
 import { useConversationStart } from './useConversationStart'
 import {
   armCardPointerEditIntent,
@@ -24,6 +29,49 @@ const STYLE_LABEL: Record<ConversationStyle, string> = {
   critique: words.conversationStyleCritique,
   interview: words.conversationStyleInterview,
   collaborate: words.conversationStyleCollaborate,
+}
+
+const READ_WHEN_QUIET_MS = 300
+const READ_AT_LATEST_MS = 1000
+
+const onlyMoved = (cards: readonly Card[], before: readonly Card[]) => cards.every((card, index) => (
+  card === before[index] || shallow({ ...card, position: undefined }, { ...before[index], position: undefined })
+))
+
+function useConversationImagesNotSent(id: string): readonly string[] {
+  const catalog = useOpenRouterCatalog()
+  const [lines, setLines] = useState<readonly string[]>([])
+  useEffect(() => {
+    let timer: number | undefined
+    let readBy = Infinity
+    const read = () => {
+      const next = conversationReadsNoImages(useGraph.getState(), id)
+        ? conversationImagesNotSent(boardSnapshotNow(), id)
+          .map(({ provider, model, names }) => contextImagesNotSentLine(roomModelLabel(provider, model), names))
+        : []
+      setLines((current) => current.join('\n') === next.join('\n') ? current : next)
+    }
+    const readWhenQuiet = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        readBy = Infinity
+        read()
+      }, Math.min(READ_WHEN_QUIET_MS, readBy - Date.now()))
+    }
+    readWhenQuiet()
+    const stop = useGraph.subscribe((state, before) => {
+      const changed = state.connections !== before.connections || state.outputs !== before.outputs
+        || state.settings !== before.settings
+      if (!changed && state.cards === before.cards) return
+      if (changed || !onlyMoved(state.cards, before.cards)) readBy = Math.min(readBy, Date.now() + READ_AT_LATEST_MS)
+      readWhenQuiet()
+    })
+    return () => {
+      window.clearTimeout(timer)
+      stop()
+    }
+  }, [catalog, id])
+  return lines
 }
 
 export function ConversationCard({ id, selected, data }: NodeProps) {
@@ -45,6 +93,8 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
     s.graph().runsForCard(id).some((r) => r.kind === 'conversation' && r.status === 'running'),
   ) || Boolean(start?.active)
   const error = start?.startedFrom === id ? start.error : undefined
+
+  const imagesNotSent = useConversationImagesNotSent(id)
 
   const [editing, setEditing] = useState(false)
   const [editIntentVersion, setEditIntentVersion] = useState(0)
@@ -230,6 +280,9 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
             />
           </div>
         </div>
+        {imagesNotSent.length > 0 && <div className="conversation-not-sent nowheel t-hint">
+          {imagesNotSent.map((line) => <p key={line}>{line}</p>)}
+        </div>}
         {error && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
       </div>
       <div className="card-foot">

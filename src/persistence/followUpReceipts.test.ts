@@ -11,6 +11,7 @@ import {
   validateSavedBoardTransport,
 } from './profileLogicalProjection'
 import { remapProfileIdea } from './profileIdeaIdentityRemap'
+import { followUpImagesNotSent, withFollowUpImagesNotSent } from '../brain/followUpImagesNotSent'
 
 const AT = '2026-07-19T03:00:00.000Z'
 
@@ -115,6 +116,36 @@ describe('frozen follow-up input and destination receipts', () => {
     expect(result.identityMap).toContainEqual({
       kind: 'card', sourceId: 'card-retired-input', targetId: 'copy:card:card-retired-input', defined: false,
     })
+  })
+
+  it('keeps the names of images that were not sent through a save, an export and a copied Board', () => {
+    const fixture = receiptFixture()
+    const output = fixture.board.outputs[0]!
+    fixture.board.cards = fixture.board.cards.map((card) => card.id === output.resultCardId
+      ? withFollowUpImagesNotSent(card, fixture.message, ['frozen.png']) : card)
+    const sourceDocument = projectProfileSnapshot(fixture.snapshot, fixture.projectAsset)
+    const { document } = remapProfileIdea({
+      sourceDocument, sourceIdeaId: 'idea-main', destinationDocument: sourceDocument,
+      targetIdea: { id: 'idea-copy', name: 'Copy', createdAt: AT, updatedAt: AT, lastOpenedAt: AT },
+      hydrateSourceAsset: fixture.hydrateAsset,
+      allocateIdentity: ({ kind, sourceId }) => `copy:${kind}:${sourceId}`,
+    })
+    const { boards } = hydrateProfileLogicalDocument(
+      validateProfileLogicalDocument(JSON.parse(JSON.stringify(document))),
+      (asset) => ({ ...fixture.hydrateAsset({ ...asset, id: asset.id.replace('copy:logical-asset:', '') }), id: asset.id }),
+    )
+    for (const board of [validateSavedBoardTransport(JSON.parse(JSON.stringify(boards['idea-main']))), boards['idea-copy']!]) {
+      const { resultCardId, versions } = board.outputs[0]!
+      const [question, answer] = versions[0]!.followUpThread!.messages
+      const result = board.cards.find((card) => card.id === resultCardId)
+      expect(followUpImagesNotSent(result, question!)).toEqual(['frozen.png'])
+      expect(followUpImagesNotSent(result, answer!)).toBeUndefined()
+      expect(question).not.toHaveProperty('imagesNotSent')
+    }
+  })
+
+  it.each([undefined, null, 'frozen.png', [], [4], { 0: 'frozen.png' }])('shows no line for a saved value of %j', (names) => {
+    expect(followUpImagesNotSent({ meta: { followUpImagesNotSent: { [AT]: names } } }, { createdAt: AT })).toBeUndefined()
   })
 
   it.each([

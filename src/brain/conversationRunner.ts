@@ -11,6 +11,7 @@ import {
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
   buildTurnPrompt,
+  conversationAssets,
   conversationCompactedGroups,
   conversationGroupsToCompact,
   planConversationTurns,
@@ -52,7 +53,8 @@ import { localProviderCompletions } from './aiProvider'
 import { providerIdentity, providerOf, type AiProvider } from './aiProviderTypes'
 import { conversationProviders } from './conversationProviderIdentity'
 import { resolveCardAiSettings } from './cardAiSettings'
-import { groupDigestCacheKey, groupDigestInput } from './groupDigestFreshness'
+import { groupDigestCacheKey, groupSummaryInput } from './groupDigestFreshness'
+import { withoutImagesNotSent } from './imageInput'
 import { words } from '../shared/words'
 
 export type ConversationStream = (
@@ -403,7 +405,7 @@ function compactedGroupKeys(conversationCardId: string, settings: BoardAiSetting
     if (!group) return []
     const members = membersOf(board, groupId)
     const { model } = resolveCardAiSettings(group, settings)
-    return [[groupId, groupDigestInput(board, group, members) && groupDigestCacheKey(board, group, members, model)] as const]
+    return [[groupId, groupSummaryInput(board, group, members) && groupDigestCacheKey(board, group, members, model)] as const]
   }))
 }
 
@@ -953,14 +955,6 @@ async function runConversationVariation(
         turnNumber: turn.currentTurn,
       })
       useGraph.getState().appendTranscriptMessage(versionId, message)
-      useGraph.getState().recordConversationTurn(runId, {
-        speakerName,
-        participantCardId: participant.cardId,
-        currentTurn: turn.currentTurn,
-        totalTurns: turn.totalTurns,
-        instruction,
-      })
-
       let unwrittenText = ''
       let restarted = false
       const writeAnswer = () => {
@@ -979,16 +973,27 @@ async function runConversationVariation(
       const providerModelId = resolveProfileReviewModel(
         participant.model || defaultModel,
       )
+      const sent = withoutImagesNotSent({
+        instruction, assets: conversationAssets(resolved, participant),
+      }, participant.provider ?? currentProvider, providerModelId)
+      useGraph.getState().recordConversationTurn(runId, {
+        speakerName,
+        participantCardId: participant.cardId,
+        currentTurn: turn.currentTurn,
+        totalTurns: turn.totalTurns,
+        instruction: sent.instruction,
+      })
+
       try {
         await executionBatch.runProvider(
           {
             callClass: 'visible-reply', providerModelId,
             ...providerIdentity(participant.provider ?? currentProvider),
           },
-          () => stream(instruction, {
+          () => stream(sent.instruction, {
             model: providerModelId,
             provider: participant.provider ?? currentProvider,
-            assets: [...participant.assets, ...resolved.sharedAssets, ...resolved.alreadyExploredAssets],
+            assets: sent.assets,
             variationNote: opts.variationNote,
             temperature: opts.temperature,
             signal: controller.signal,

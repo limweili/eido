@@ -1587,6 +1587,14 @@ mark.painted-highlight {
   min-width: 0;
   margin-top: 0;
 }
+.conversation-not-sent {
+  max-height: 64px;
+  overflow: auto;
+  margin-top: var(--e-sp-2);
+}
+.conversation-not-sent p {
+  margin: 0;
+}
 .conversation-controls .model-pick {
   margin-top: 0;
   min-width: 0;

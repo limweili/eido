@@ -13,6 +13,7 @@ import {
 } from './followUpRunner'
 import { CARD_COMPACTION_SYSTEM_PROMPT, CARD_HANDOFF_PREAMBLE } from './cardContextCompaction'
 import { recordModelWindow, resetModelWindowsForTests } from './modelWindows'
+import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from './openRouterCatalog'
 import { resetTokenCalibrationForTests } from './tokenCalibration'
 
 it('rejects a combined receipt over the saved-content limit before admitting a turn', async () => {
@@ -268,6 +269,41 @@ describe('runFollowUp', () => {
     await expect(runFollowUp('v1', 'Continue.', { stream })).resolves.toMatchObject({ ok: true })
 
     expect(model).toBe('current/openrouter-model')
+  })
+
+  it.each([[false, 0], [true, 1], [undefined, 1]])('sends the picture of an added Card when the model reads pictures: %s', async (supportsVision, count) => {
+    seedOpenRouterCatalogForTests([{
+      id: 'maker/model', name: 'Model', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
+      supportsTools: true, supportsReasoning: true, supportsVision, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+    }])
+    useGraph.setState((state) => ({
+      settings: { ...state.settings, provider: 'openrouter', model: 'maker/model', models: ['maker/model'] },
+      outputs: [{ id: 'out', resultCardId: 'result', chosenVersionId: 'v1',
+        versions: [{ id: 'v1', number: 1, text: 'Result.', createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run' }] }],
+      runs: [{ ...run('run', 'CONTEXT'), model: 'maker/model' }],
+    }))
+    const sent: unknown[] = []
+    const stream: FollowUpStream = async (instruction, opts) => {
+      sent.push([opts.assets?.length, instruction.includes('cannot read pictures: "chart.png"')])
+      opts.onChunk('Reply')
+      return 'Reply'
+    }
+    const inputs = [{ sourceId: 'note', fingerprint: 'one', title: 'Note', text: 'Text', assets: [{
+      kind: 'image' as const, name: 'chart.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,YQ==',
+    }] }]
+    await expect(runFollowUp('v1', 'Look.', { stream, inputs })).resolves.toMatchObject({ ok: true })
+    await expect(runFollowUp('v1', 'Again.', { stream })).resolves.toMatchObject({ ok: true })
+    expect(sent).toEqual([[count, count === 0], [count, count === 0]])
+
+    useGraph.setState(({ outputs }) => ({ outputs: outputs.map((output) => ({ ...output, versions: output.versions.map((version) => ({
+      ...version, followUpThread: { ...version.followUpThread!, messages: version.followUpThread!.messages.map((message) => ({ ...message, provider: 'codex' as const })) },
+    })) })) }))
+    const confirmReplay = vi.fn(async (_preview: { instruction: string; files: string[] }) => false)
+    await runFollowUp('v1', 'Third.', { stream, confirmReplay })
+    resetOpenRouterCatalogForTests()
+    expect(confirmReplay).toHaveBeenCalledOnce()
+    expect(confirmReplay.mock.calls[0]![0].files).toHaveLength(count)
+    expect(confirmReplay.mock.calls[0]![0].instruction.includes('cannot read pictures: "chart.png"')).toBe(count === 0)
   })
 
   it('stops streaming and preserves the partial assistant reply', async () => {

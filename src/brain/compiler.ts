@@ -22,7 +22,9 @@ import { debateSharedBoard } from './roomPrivacy'
 import { askInlineOutputText, askOutputMessageCount, resolvedLegacyResultOutput } from './askOutput'
 import { followUpDiscussionSection } from './followUpThread'
 import { leftOutConnectionsLine, leftOutLine, sendableAssets, withLeftOut } from './leftOut'
-import { chosenDigestVersion, groupContentMembers, groupMemberCompressionText, groupRelationshipText } from './groupDigestFreshness'
+import {
+  chosenDigestVersion, groupContentMembers, groupMemberCompressionText, groupModeToSend, groupRelationshipText, imagesNotInSummaryLine,
+} from './groupDigestFreshness'
 import { renderCard, renderCardsBlock } from './cardBlock'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
 import { modScope, singleLineName } from './modScope'
@@ -183,13 +185,13 @@ function groupLeftOut(board: SavedBoard, group: Card, members: readonly Card[]):
   })].filter(Boolean).join('\n')
 }
 
-function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionGroupMode): string {
+function groupContextText(board: SavedBoard, group: Card, groupMode: ConnectionGroupMode, leftOut: string): string {
   const members = membersOf(board, group.id)
   const content = groupContentMembers(members)
-  if (members.length && !content.length) return groupLeftOut(board, group, members)
+  if (members.length && !content.length) return leftOut
   if (groupMode === 'compress') {
     const digest = emptyGroupHoldsRetiredDigest(board, group, members) ? '' : chosenOutputText(board, group.id)
-    return digest || !members.length ? withLeftOut(digest, groupLeftOut(board, group, members)) : ''
+    return digest || !members.length ? withLeftOut(digest, leftOut) : ''
   }
   const memberText = content
     .map((member) => {
@@ -242,12 +244,14 @@ export function contextEntryForCard(board: SavedBoard, input: ContextEntryInput)
     input
   if (contractFor(card.kind).contributes === 'groupContent') {
     const members = membersOf(board, card.id)
-    const mode = groupMode ?? 'full'
-    const leftOut = groupLeftOut(board, card, members)
+    const mode = groupModeToSend(board, card, members, groupMode ?? 'full')
+    const leftOut = withLeftOut(
+      groupLeftOut(board, card, members), mode === 'compress' ? imagesNotInSummaryLine(board, card, members) : '',
+    )
     return {
       cardId: card.id,
       label: contextLabel(board, card),
-      text: groupContextText(board, card, mode),
+      text: groupContextText(board, card, mode, leftOut),
       assets: mode === 'full'
         ? members.flatMap(sendableAssets)
         : members.length ? sendableAssets(card) : [],
@@ -351,7 +355,7 @@ function assembleConnectedThought(
             ? 'direct'
             : 'light',
       hop: entry.hop,
-      groupMode: entry.groupMode,
+      groupMode: entry.groupMode && groupModeToSend(board, card, membersOf(board, card.id), entry.groupMode),
       reason: connection?.reason?.trim() || undefined,
       orderIndex,
     }
@@ -371,6 +375,11 @@ function assembleConnectedThought(
       modCards.push({ card: member, connectionId: '', connectionLabel: `From ${contextLabel(board, group)}`, hop: hop + 1 })
     }
   }
+  const usedCardIds = [...new Set([
+    ...selection.usedCardIds,
+    ...[...directHelps, ...lightHelps, ...avoidConnections]
+      .flatMap(({ card, groupMode }) => groupMode === 'full' ? membersOf(board, card.id).map(({ id }) => id) : []),
+  ])]
   const scopeLabels = new Map<string, string>()
   for (const { card, groupMode } of [...directHelps, ...lightHelps]) {
     for (const member of groupMode ? membersOf(board, card.id) : []) {
@@ -421,7 +430,7 @@ function assembleConnectedThought(
     ...selectedInfluences,
     ...selectedAlreadyExplored,
   ]
-  const assets = [...buildOn, ...influences, ...alreadyExplored].flatMap((entry) =>
+  const assets = [...influences, ...buildOn, ...alreadyExplored].flatMap((entry) =>
     entry.assets.map((asset) => ({
       ...asset,
       cardId: entry.cardId,
@@ -431,7 +440,7 @@ function assembleConnectedThought(
   )
 
   const task = askCard ? cardText(askCard) : ''
-  const leftOut = leftOutConnectionsLine(board, [askAiCardId, ...selection.usedCardIds])
+  const leftOut = leftOutConnectionsLine(board, [askAiCardId, ...usedCardIds])
 
   const sections: CompiledInstruction['sections'] = {
     mods: modApplications
@@ -545,7 +554,7 @@ function assembleConnectedThought(
   return {
     text,
     assets: assets.filter((asset) => !budget?.droppedCardIds.includes(asset.cardId)),
-    usedCardIds: selection.usedCardIds,
+    usedCardIds,
     usedConnectionIds: selection.usedConnectionIds,
     modIds,
     appliedMods,

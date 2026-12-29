@@ -4,7 +4,7 @@ import { stableContentHash } from '../shared/stableHash'
 import type { DebateParticipant, RoomMessage } from './askMode'
 import { resolvedAskAnswerInfo } from './askOutput'
 import {
-  debateSeatBoard, debateSharedBoard, debateSpeakerAssets, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING,
+  debateSeatBoard, debateSharedBoard, debateSpeakerAssets, debateSpeakerBrief, debateSpeakerMods, debateSpeakerSeat, SHARED_CARDS_HEADING, withOwnAssets,
   type MessageParts,
 } from './askV3Prompt'
 import { CARDS_HEADING, renderCardsBlock } from './cardBlock'
@@ -93,7 +93,7 @@ export function roomDeliveryContext(input: Input) {
   const { board, participants, speaker, compiled } = input
   const group = participants.length > 1
   const brief = group ? debateSpeakerBrief({ board, participants, participant: speaker, addressed: !!input.addressed }) : ''
-  const ownAssets = group ? debateSpeakerAssets({ board, participants, participant: speaker }, compiled.assets) : []
+  const ownAssets = group ? debateSpeakerAssets({ board, participants, participant: speaker }) : []
   const receipt = inventory(input, brief, ownAssets)
   const previous = previousAnswer(input)
   const last = previous?.delivery?.receipt
@@ -123,7 +123,7 @@ export function roomDeliveryContext(input: Input) {
       lead: [update && (own || cards) ? CONTEXT_UPDATE_NOTE : '', own].filter(Boolean).join('\n\n'),
       cards,
       mods: renderModsBlock(modContexts, update) ?? (update && modContexts.length ? NO_MODS_NOW : ''),
-      assets: [...(update ? assets.filter(include) : assets), ...(sendsOwn ? ownAssets : [])],
+      assets: withOwnAssets(sendsOwn ? ownAssets : [], update ? assets.filter(include) : assets),
     }
   }
   const current = prompt(false)

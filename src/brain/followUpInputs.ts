@@ -9,9 +9,10 @@ import { stableContentHash } from '../shared/stableHash'
 import { snapshotModValues } from '../mods/snapshot'
 import { renderCard } from './cardBlock'
 import { contextEntryForCard, contextLabel, renderTask, type ContextEntry } from './compiler'
-import { groupContentMembers, groupMemberCompressionText, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
+import { groupContentMembers, groupMemberCompressionText, groupModeToSend, isGroupDigestCurrent, withoutUnsettledGroupDigest } from './groupDigestFreshness'
 import { cardLabel, membersOf } from '../graph/graphHelpers'
 import { renderModBlockEntry, renderModsBlock } from './modBlock'
+import { saysImagesNotSent } from './imageInput'
 import { quotedNames } from './modScope'
 import { completedDiscussion } from './followUpDelivery'
 import { createSourceContextSnapshot } from './sourceContext'
@@ -182,7 +183,9 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
   const role = card.kind === 'mod' ? 'mod' : isAvoid(connection) ? 'avoid'
     : connection?.strength === 'weak' ? 'light' : 'direct'
   const original = context.version.sourceContext?.sources.find((source) => source.cardId === card.id)
-  const groupMode = card.kind === 'group' ? connection?.meta?.groupMode ?? original?.groupMode ?? 'full' : undefined
+  const groupMode = card.kind === 'group'
+    ? groupModeToSend(context.board, card, context.graph.membersOf(card.id), connection?.meta?.groupMode ?? original?.groupMode ?? 'full')
+    : undefined
   const { entry, sourceVersion, body, links, groupMods, assets, title, text, fingerprint, sourceHash, tooLarge } =
     projectCard(context, card, connection, groupMode, role)
   const prior = context.previous.get(card.id)
@@ -199,13 +202,14 @@ function inspect(context: InputContext, card: Card): Inspection | undefined {
     && ((groupId !== undefined && original?.label === cardLabel(card) && !originallySummarized
       && !someGroupWasCut(context))
       || originalContains(context, card, entry, body, role))
+  const imagesNotSent = saysImagesNotSent(context.run.compiledInstruction, assets)
   const onlyMods = groupMods !== '' && !groupContentMembers(context.graph.membersOf(card.id)).length
   const needsSummary = groupMode === 'compress' && !isGroupDigestCurrent(context.board, card)
     && groupContentMembers(context.graph.membersOf(card.id)).length > 0
   const state: FollowUpInputState = needsSummary ? 'needs-summary' : !body.trim() && assets.length === 0 && links.length === 0 && !onlyMods ? 'empty'
     : tooLarge ? 'too-large'
       : prior ? prior.fingerprint === fingerprint ? 'already-included' : 'changed'
-        : originalFull ? 'already-included' : sawOriginal && originallySummarized ? 'summarized'
+        : originalFull ? imagesNotSent ? 'available' : 'already-included' : sawOriginal && originallySummarized ? 'summarized'
           : sawOriginal ? 'changed' : 'available'
   const suggested = Boolean(prior) || (!isAvoidedMod(context, card)
     && (context.connections.has(card.id) || ((sawOriginal || (originallySelected && connection !== undefined)) && !isCoveredByGroup(context, card))))

@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { useShallow } from 'zustand/react/shallow'
 import { useGraph } from '../../graph/store'
 import { agenticReachFor, effectiveCardReach } from '../../brain/agenticRun'
-import { cardAiProvider } from '../../brain/cardAiSettings'
+import { cardAiProvider, followUpModel } from '../../brain/cardAiSettings'
 import { reachModeOf } from '../../brain/reachMode'
 import { researchDepthOf, researchDepthPrice } from '../../brain/researchDepth'
 import type { ResearchReasoningDepth } from '../../brain/linkup'
@@ -60,6 +60,8 @@ import { CliWork, OnceToolEnded } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
 import { useBoardFolders } from '../useBoardFolders'
 import { ReplyInputs, ReplayReview, useReplyDraft, useReplyDrop, type ReplyDraft } from './ReplyInputs'
+import { replayedInputs } from '../../brain/followUpDelivery'
+import { followUpImagesNotSent } from '../../brain/followUpImagesNotSent'
 import { FollowUpBubble, type RenderedFollowUpMessage } from './ResultFollowUpBubble'
 
 export const ResultCard = memo(function ResultCard(props: NodeProps) {
@@ -73,6 +75,7 @@ export const ResultCard = memo(function ResultCard(props: NodeProps) {
 
 function PlainResultCard({ id, selected, data }: NodeProps) {
   const cardPresent = useGraph((s) => Boolean(s.graph().cardById(id)))
+  const cardMeta = useGraph((s) => s.graph().cardById(id)?.meta)
   const output = useOutputForResultCard(id)
   const askAiCardId = useProducingAskId(id)
   const sourceAsk = useGraph(useShallow((s) => {
@@ -165,6 +168,9 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
   const sourceEffectiveReach = effectiveCardReach(sourceAsk, { provider, linkupKeyPresent })
   const sourceUsesPaidResearch = sourceEffectiveReach === 'linkup-research'
   const sourceResearchDepth = researchDepthOf(sourceAsk)
+  const replyModel = useGraph((s) => (
+    renderedRun ? followUpModel(renderedRun, s.graph().cardById(renderedRun.askAiCardId), s.settings) : ''
+  ))
   const followUpDeclared = renderedRun?.agentic === true && agenticReachFor(provider) === 'declared'
   const followUpResearchUnavailable =
     followUpDeclared && !linkupKeyPresent && reachModeOf(sourceAsk) === 'research'
@@ -184,11 +190,13 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
 
     for (const message of followUpMessages) {
       const cached = previous.get(message.id)
-      const row = cached?.message === message
+      const imagesNotSent = message.role === 'user' ? followUpImagesNotSent({ meta: cardMeta }, message) : undefined
+      const row = cached?.message === message && cached.imagesNotSent === imagesNotSent
         ? cached
         : {
             message,
             html: message.text.trim() ? renderMarkdown(message.text) : '',
+            imagesNotSent,
           }
       next.set(message.id, row)
       rendered.push(row)
@@ -196,7 +204,8 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
 
     renderedFollowUpCacheRef.current = next
     return rendered
-  }, [followUpMessages])
+  }, [followUpMessages, cardMeta])
+  const earlierInputs = useMemo(() => replayedInputs(followUpMessages), [followUpMessages])
   const retainedFollowUpRunning = useMemo(
     () => followUpMessages.some((message) => message.status === 'streaming'),
     [followUpMessages],
@@ -599,7 +608,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
       {renderedVersion && canFollowUp && (selected || Boolean(followUpThread) || draft.inputs.length > 0 || drop.error) && (
         <div className={`followup-ask ${dragBlock}`}>
           <ReplyInputs key={renderedVersion.id} versionId={renderedVersion.id} inputs={draft.inputs}
-            provider={provider} selected={!!selected} change={setInputs} error={drop.error} />
+            provider={provider} model={replyModel} earlier={earlierInputs} selected={!!selected} change={setInputs} error={drop.error} />
           <CliSkillComposer provider={provider} workspaceId={workspaceId} active={!!selected}
             text={followUpDraft} onChange={reply.setText}>
           <div className="followup-compose">

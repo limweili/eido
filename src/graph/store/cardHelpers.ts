@@ -1,4 +1,5 @@
 import { withoutCardDeviceState } from '../../persistence/cardDeviceState'
+import { withoutFollowUpImagesNotSent } from '../../brain/followUpImagesNotSent'
 import { remapAskV3MetaCardIds, settleInterruptedAsk } from '../../brain/askMode'
 import { newId } from '../../shared/ids'
 import { firstWebUrlInText } from '../../shared/linkPreview'
@@ -185,7 +186,7 @@ export function cloneCardsFrom(
       lastModifiedBy: _lastModifiedBy,
       modV2: _modV2,
       ...baseCard
-    } = withoutCardDeviceState(settleInterruptedAsk(card))
+    } = withoutFollowUpImagesNotSent(withoutCardDeviceState(settleInterruptedAsk(card)))
     const clonedModV2 = card.modV2
       ? remapModPartIdentities(
           card.modV2,

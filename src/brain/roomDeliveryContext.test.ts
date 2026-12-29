@@ -945,9 +945,39 @@ describe('Native room privacy', () => {
 
     it('reaches that AI alone, from its own Card and from a Card connected to it', () => {
       const scenario = room(on('left', 'upstream', 'common'))
-      expect(names(turn(scenario, [], seats, left).current.assets)).toEqual(['common.png', 'left.png', 'upstream.png'])
+      expect(names(turn(scenario, [], seats, left).current.assets)).toEqual(['left.png', 'upstream.png', 'common.png'])
       expect(names(turn(scenario, [], seats, right).current.assets)).toEqual(['common.png'])
       expect(turn(scenario, [], seats, left).current.assets.find(a => a.name === 'left.png')).toMatchObject({ cardId: 'left', cardLabel: 'left' })
+    })
+
+    it('is named in the text of that AI alone, also when the Card has no text', () => {
+      const scenario = room(item => item.id === 'upstream' ? { blocks: [], assets: [picture('upstream')] } : {})
+      expect(text(turn(scenario, [], seats, left).current)).toContain('<card title="upstream">\n[image: upstream.png]\n</card>')
+      expect(text(turn(scenario, [], seats, right).current)).not.toContain('upstream.png')
+    })
+
+    it('comes in the order in which the text names the Cards', () => {
+      const scenario = room(on('left', 'upstream', 'common', 'faint'))
+      const light = { ...scenario, cards: [...scenario.cards, card('faint', 'Faint', { assets: [picture('faint')] })],
+        connections: [...scenario.connections, feed('faint', 'ask', { strength: 'weak' })] }
+      const { current } = turn(light, [], seats, left)
+      expect([...text(current).matchAll(/\[image: ([^\]]+)\]/g)].map(match => match[1])).toEqual(names(current.assets))
+      expect(current.assets).toHaveLength(4)
+    })
+
+    it('keeps the order of the names when a Card is both own and shared, and still comes when only the shared part is sent', () => {
+      const scenario = scene([card('left', 'Left only'), card('right', 'Right only'),
+        ...['chart', 'photo', 'logo'].map(id => card(id, id, { assets: [picture(id)] }))],
+      [feed('left'), feed('right'), feed('chart', 'left'), feed('photo', 'left'), { ...feed('chart'), id: 'w-chart-ask' }, feed('logo')])
+      const named = (prompt: RoomContextPrompt) => [...new Set([...text(prompt).matchAll(/\[image: ([^\]]+)\]/g)].map(match => match[1]))]
+      const first = turn(scenario, [], seats, left)
+      expect(names(first.current.assets)).toEqual(['chart.png', 'photo.png', 'logo.png'])
+      expect(named(first.current)).toEqual(names(first.current.assets))
+      expect(names(turn(scenario, [], seats, right).current.assets)).toEqual(['chart.png', 'logo.png'])
+      const opened = { ...scenario, connections: [...scenario.connections, { ...feed('photo'), id: 'w-photo-ask' }] }
+      const { delta } = turn(opened, [answer(first.receipt, left)], seats, left)
+      expect(names(delta.assets)).toEqual(['photo.png'])
+      expect(named(delta)).toEqual(['photo.png'])
     })
 
     it('is sent once when the Card is shared too', () => {
@@ -994,7 +1024,7 @@ describe('Native room privacy', () => {
 
     it('is sent again when its bytes change under the same id, even next to a shared copy', () => {
       const scenario = room(item => item.id === 'common' ? { assets: [picture('same')] } : item.id === 'left' ? { assets: [picture('same', 'BBBB')] } : {})
-      expect(turn(scenario, [], seats, left).current.assets.map(a => a.dataUrl.slice(-4))).toEqual(['AAAA', 'BBBB'])
+      expect(turn(scenario, [], seats, left).current.assets.map(a => a.dataUrl.slice(-4))).toEqual(['BBBB', 'AAAA'])
     })
 
     it('carries no text of an answer that this AI does not get, and is not sent again when that answer changes', () => {

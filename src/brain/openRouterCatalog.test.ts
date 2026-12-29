@@ -238,6 +238,15 @@ describe('curateRecommendedModels, curateNewModels, and curateFreeModels', () =>
 })
 
 describe('ensureOpenRouterCatalogFresh', () => {
+  it('loads the list again when the stored one is dated in the future', async () => {
+    const fetchMock = vi.fn(async () => catalogResponse([rawModel({ id: 'maker/new' })]))
+    vi.stubGlobal('fetch', fetchMock)
+    await ensureOpenRouterCatalogFresh({ now: NOW_MS + 60_000 })
+    await ensureOpenRouterCatalogFresh({ now: NOW_MS })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(getOpenRouterCatalogSnapshot().fetchedAt).toBe(NOW_MS)
+  })
+
   it('fetches top-weekly without auth, caches four hours, syncs windows, and preserves refusal corrections', async () => {
     const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
       catalogResponse([

@@ -362,6 +362,8 @@ export const words = {
   groupPrompt: 'Compaction prompt',
   groupPromptPlaceholder: 'How should AI compact this group?',
   groupNoMembers: 'No cards in this group.',
+  groupKeepsSummary: 'This summary stays in use. The model for compaction can’t read pictures, so it can’t make a new one.',
+  groupOnlyImages: 'Not compacted, because the model for compaction can’t read pictures and these Cards hold nothing else.',
   groupAutoCue: 'Compacts automatically when used. Run now to preview.',
   groupReset: 'Reset',
   groupRawPrompt: 'View compaction prompt',
@@ -949,6 +951,10 @@ export function contextGoToCardLabel(title: string): string {
 
 export function contextHeldBackLine(titles: readonly string[]): string {
   return `Held back because another AI has ${titles.length === 1 ? 'it' : 'them'}: ${titles.join(', ')}`
+}
+
+export function contextImagesNotSentLine(modelName: string, names: readonly string[]): string {
+  return `Not sent, because ${modelName} can’t read pictures: ${names.join(', ')}`
 }
 
 export function contextRemoveConnectionLabel(title: string): string {

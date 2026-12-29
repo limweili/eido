@@ -10,10 +10,13 @@ import {
   DEFAULT_COMPRESSION_PROMPT,
   groupPromptForEditing,
   groupContentMembers,
+  groupModeToSend,
   groupRelationshipText,
+  hasOnlyImagesTheSummaryCannotRead,
 } from '../../brain/groupDigestFreshness'
 import { renderModBlockEntry } from '../../brain/modBlock'
 import { modelLabel } from '../../brain/models'
+import { useOpenRouterCatalog } from '../../brain/openRouterCatalog'
 import { cancelAiRun, runGroupCompression } from '../../brain/runEngine'
 import { cardLabel, cardText, chosenVersion, textHasContent } from '../../graph/graphHelpers'
 import { unreadableCardMessage } from '../../graph/boardSemantics'
@@ -252,7 +255,9 @@ export function GroupContentsReading({
     const group = state.graph().cardById(groupId)
     return group && unreadableCardMessage(group)
   })
-  const members = useGraph(useShallow((state) => groupContentMembers(state.graph().membersOf(groupId))))
+  const members = useGraph(useShallow((state) => groupContentMembers(state.graph().membersOf(groupId))
+    .concat(state.graph().membersOf(groupId).filter((member) => member.kind === 'mod'
+      && member.assets?.some((asset) => fallbackAssets.some((sent) => sent.id === asset.id))))))
   const relationships = useGroupRelationshipText(groupId)
   if (!exists) {
     return (
@@ -473,7 +478,14 @@ export function GroupCard({ id, selected, data }: NodeProps) {
     [id],
   )
   const members = useGraph((state) => groupMemberSemanticProjection(state, id, memberProjectionCache))
-  const compactable = groupContentMembers(members).length > 0
+  useOpenRouterCatalog()
+  const notCompacted = useGraph((s) => {
+    const card = detailsOpen ? s.graph().cardById(id) : undefined
+    const members = s.graph().membersOf(id)
+    if (!card || !hasOnlyImagesTheSummaryCannotRead(boardSnapshotNow(), card, members)) return undefined
+    return groupModeToSend(boardSnapshotNow(), card, members, 'compress') === 'full' ? words.groupOnlyImages : words.groupKeepsSummary
+  })
+  const compactable = groupContentMembers(members).length > 0 && !notCompacted
   const output = useOutputForResultCard(id)
   const setCardTitle = useGraph((s) => s.setCardTitle)
   const recordCardContentEdited = useGraph((s) => s.recordCardContentEdited)
@@ -772,7 +784,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
                 </h3>
                 <Chip tone="scope">{words.compactionWhenNeeded}</Chip>
               </div>
-              <p className="group-compaction__cue">{words.groupAutoCue}</p>
+              <p className="group-compaction__cue">{notCompacted ?? words.groupAutoCue}</p>
               <div className="group-compaction-card">
                 {showPreviewStage && previewStage}
                 <div className="group-compaction-dock">
