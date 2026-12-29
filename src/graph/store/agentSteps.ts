@@ -18,7 +18,7 @@ type Direction = 'undo' | 'redo'
 type Fields = Record<string, unknown>
 type Item = { id?: string; cardId?: string }
 
-const COLLECTIONS = [
+export const BOARD_COLLECTIONS = [
   'cards',
   'connections',
   'outputs',
@@ -121,7 +121,7 @@ function collectionStep(before: readonly unknown[], after: readonly unknown[]): 
 
 export function boardStepBetween(before: BoardCommitState, after: BoardCommitState): BoardStep | null {
   const step: BoardStep = {}
-  for (const collection of COLLECTIONS) {
+  for (const collection of BOARD_COLLECTIONS) {
     const change = collectionStep(itemsOf(before, collection), itemsOf(after, collection))
     if (change) step[collection] = change
   }
@@ -324,7 +324,7 @@ export function replayBoardStep(
 }
 
 export function sameItems(left: BoardCommitState, right: BoardCommitState): boolean {
-  return COLLECTIONS.every((collection) => (
+  return BOARD_COLLECTIONS.every((collection) => (
     sameValue(idsOf(itemsOf(left, collection)), idsOf(itemsOf(right, collection)))
   ))
 }

@@ -490,7 +490,7 @@ describe('saves while an Ask AI answer streams', () => {
     expect(savedReply()).toMatchObject({ text: 'Final', streaming: false })
   })
 
-  it('adds no undo entry and no intent event, whatever the chunk count', async () => {
+  it('adds one undo entry for the Send and no intent event, whatever the chunk count', async () => {
     await openProfile([card('ask', 'askAi')])
     const history = async (chunks: number) => {
       const undo = useGraph.getState().undoStack.length
@@ -505,8 +505,8 @@ describe('saves while an Ask AI answer streams', () => {
       await done
       return [useGraph.getState().undoStack.length - undo, useGraph.getState().intentLog.length - intents]
     }
-    expect(await history(1)).toEqual([0, 0])
-    expect(await history(80)).toEqual([0, 0])
+    expect(await history(1)).toEqual([1, 0])
+    expect(await history(80)).toEqual([1, 0])
   })
 })
 
@@ -863,12 +863,12 @@ describe('batched answer text', () => {
 
   it('keeps all text in order when another change is undone and redone mid-answer', async () => {
     const { savedReply } = await openProfile([card('ask', 'askAi'), card('note', 'note')])
-    useGraph.getState().commit('Rename note', (draft) => {
-      draft.cards.find((candidate) => candidate.id === 'note')!.title = 'Renamed'
-    }, [])
     const title = () => useGraph.getState().cards.find((candidate) => candidate.id === 'note')!.title
     const { stream, done } = await startAnswer()
     stream.send('one ')
+    useGraph.getState().commit('Rename note', (draft) => {
+      draft.cards.find((candidate) => candidate.id === 'note')!.title = 'Renamed'
+    }, [])
     stream.send('two ')
     useGraph.getState().undo()
     expect(title()).toBeUndefined()
@@ -884,6 +884,29 @@ describe('batched answer text', () => {
     await vi.advanceTimersByTimeAsync(0)
     await done
     expect(savedReply()?.text).toBe('one two three four five')
+  })
+
+  it('drops late text after Undo of the Send mid-answer, and Redo brings back the text received before it', async () => {
+    streamMock.mockImplementation(holdStreamPastStop)
+    const { savedReply } = await openProfile([card('ask', 'askAi')])
+    const { stream, done } = await startAnswer()
+    stream.send('one ')
+    stream.send('two')
+    useGraph.getState().undo()
+    expect(liveReply()).toBeUndefined()
+    stream.send(' late')
+    await vi.advanceTimersByTimeAsync(CHUNK_BATCH_MS)
+    expect(liveReply()).toBeUndefined()
+    useGraph.getState().redo()
+    stream.send(' later')
+    await vi.advanceTimersByTimeAsync(CHUNK_BATCH_MS)
+    expect(liveReply()).toMatchObject({ text: 'one two', streaming: false, provisional: true })
+    stream.finish('one two late later')
+    await vi.advanceTimersByTimeAsync(PACKAGED_PROFILE_CAPTURE_MAX_WAIT_MS)
+    await expect(done).resolves.toBe('canceled')
+    expect(liveReply()).toMatchObject({ text: 'one two', streaming: false, provisional: true })
+    expect(savedReply()).toMatchObject({ text: 'one two', streaming: false, provisional: true })
+    expect(streams).toHaveLength(1)
   })
 
   it('gives each speaker in a debate only its own text', async () => {

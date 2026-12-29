@@ -116,6 +116,7 @@ export type StartRunFields = {
   sourceContext?: SourceContextSnapshot
   resultPlacementContext?: ResultPlacementContext
   agentic?: true
+  partOfSend?: boolean
 }
 
 export type RunTerminalStatus = 'done' | 'failed' | 'canceled'

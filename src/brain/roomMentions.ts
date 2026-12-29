@@ -274,7 +274,7 @@ export function roomGuidance(roster: readonly RoomAddress[], speakerId: string) 
   ].join('\n')
 }
 
-type Answer = { outcome: InlineRunOutcome; replaced?: boolean; final?: { id: string; text: string; roster: readonly RoomAddress[] } }
+type Answer = { outcome: InlineRunOutcome; replaced?: boolean; takenBack?: boolean; again?: boolean; final?: { id: string; text: string; roster: readonly RoomAddress[] } }
 
 export type ListenForMentions = (
   schedule: (id: string, targets: ReadonlySet<string>, record: () => void) => boolean,
@@ -287,6 +287,7 @@ export async function runMentioned(
   signal: AbortSignal,
   reply: (id: string, triggerIds: readonly string[]) => Promise<Answer>,
   listen?: ListenForMentions,
+  isStillAsked: (triggerId: string) => boolean = () => true,
 ): Promise<InlineRunOutcome> {
   const pending = new Map<string, string[]>()
   const busy = new Map<string, Promise<void>>()
@@ -302,7 +303,12 @@ export async function runMentioned(
   }
 
   async function respond(id: string, triggers: readonly string[]) {
-    const { outcome, final, replaced } = await reply(id, triggers)
+    const { outcome, final, replaced, takenBack, again } = await reply(id, triggers)
+    if (takenBack) return
+    if (again) {
+      pending.set(id, [...triggers, ...(pending.get(id) ?? [])])
+      return
+    }
     if (replaced) anyReplaced = true
     if (replaced || (outcome === 'canceled' && !signal.aborted)) {
       pending.delete(id)
@@ -321,9 +327,11 @@ export async function runMentioned(
 
   function launch() {
     if (stopped()) pending.clear()
-    for (const [id, triggers] of pending) {
+    for (const [id, asked] of pending) {
       if (busy.has(id)) continue
       pending.delete(id)
+      const triggers = asked.filter(isStillAsked)
+      if (!triggers.length) continue
       const job = respond(id, triggers).catch(() => {
         if (result.outcome === 'done') result.outcome = 'failed'
       }).finally(() => {

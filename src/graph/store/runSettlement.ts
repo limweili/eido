@@ -29,6 +29,7 @@ import { isRunCutByRestore } from './restoredRuns'
 const RUN_CUT_BY_RESTORE_ERROR = new Error('The Profile was restored while this Run was active')
 
 export const versionChosenBeforeRun = new Map<string, string>()
+export const runsOfSends = new Set<string>()
 
 export function createRunSettlement(
   set: SetGraph,
@@ -483,7 +484,8 @@ export function createRunSettlement(
             packagedProfilePersistence() || (get().hydrated && get().currentIdeaId),
           )
           const label = status === 'done' ? 'Finish run' : status === 'failed' ? 'Fail run' : 'Cancel run'
-          const historyMode = run.triggeredBy?.kind === 'agent' ? 'external' : 'ending'
+          const historyMode = run.triggeredBy?.kind === 'agent' ? 'external'
+            : runsOfSends.has(runId) ? 'partOfSend' : 'ending'
           if (requirePersisted && hasDurableBackend) {
             return persistCandidateCommitDurably(
               label,
@@ -617,7 +619,10 @@ export function createRunSettlement(
   return {
     settleRun: (...args: Parameters<typeof settleRun>): Promise<void> => {
       const settled = settleRun(...args)
-      void settled.then(() => { versionChosenBeforeRun.delete(args[0]) }, () => {})
+      void settled.then(() => {
+        versionChosenBeforeRun.delete(args[0])
+        runsOfSends.delete(args[0])
+      }, () => {})
       return settled
     },
   }

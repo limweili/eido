@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { applyRingPatches, captureCommitPatches, type BoardCommitState, type PatchUndoEntry } from '../commitFunnel'
 import { groupMembersReorderedAction, type HistoryEntry } from '../history'
+import { ASK_V3_META_KEY, writeAskV3Meta, type AskRoom } from '../../brain/askMode'
 import type { Card, Connection, Output } from '../types'
+import { newSend, putSendBack, takeSendBack, undoStacksWithSend } from './askSends'
 import { rebaseUndoStackForAuthoritativeUpdate } from './undoRebase'
 
 const cardOf = (id: string, x = 0): Card => ({
@@ -146,6 +148,14 @@ describe('moving undo steps onto a Board that an agent changed', () => {
     )).toEqual([])
   })
 
+  it('keeps a step whose Output had already lost its chosen Version before the change', () => {
+    const start = boardOf({ outputs: [outputOf(versionOf('one', 1), versionOf('two', 2))] })
+    const chosen = edit(start, (draft) => { draft.outputs[0]!.chosenVersionId = 'two' })
+    const before = change(chosen.next, (draft) => { draft.outputs[0]!.versions.splice(0, 1) })
+    const after = change(before, (draft) => { draft.cards.push(cardOf('agent')) })
+    expect(rebaseUndoStackForAuthoritativeUpdate([chosen.entry], 'undo', before, after)).toHaveLength(1)
+  })
+
   it('drops a step that no longer fits the Board, and the steps below it, instead of throwing', () => {
     const { next, entry } = edit(boardOf(), (draft) => { draft.cards[0]!.position.x = 10 })
     const broken = { ...entry, inversePatches: [
@@ -191,5 +201,43 @@ describe('moving undo steps onto a Board that an agent changed', () => {
     const agent = change(next, (draft) => { draft.cards.push(cardOf('agent')) })
     expect(rebaseUndoStackForAuthoritativeUpdate([step], 'undo', next, agent)).toEqual([])
     expect(reads).toBe(0)
+  })
+})
+
+describe('moving a Send onto a Board that an agent changed', () => {
+  const room = (...texts: string[]): AskRoom => ({
+    standaloneParticipants: [],
+    ...(texts.length ? { activeVersionId: 'v1' } : {}),
+    versions: texts.length ? [{
+      id: 'v1', number: 1,
+      messages: texts.map((text, index) => ({
+        id: `m${index}`, role: index ? 'assistant' : 'user', text, createdAt: '2026-01-01T00:00:00.000Z',
+      })),
+    }] : [],
+  })
+  const start = boardOf({ cards: [{ ...cardOf('ask'), kind: 'askAi' }, cardOf('b')] })
+  const older = edit(start, (draft) => { draft.cards[0]!.meta = { reachMode: 'research' } })
+  const sent = change(older.next, (draft) => {
+    draft.cards[0]!.meta = writeAskV3Meta(draft.cards[0]!.meta, room('Why?', 'Because.'))
+  })
+  const { undoStack } = undoStacksWithSend({ undoStack: [older.entry], redoStack: [] }, newSend(), older.next.cards[0]!, sent.cards[0]!, [])
+  const entry = undoStack[1] as Parameters<typeof takeSendBack>[1]
+  const withAgentNote = (board: BoardCommitState) => change(board, (draft) => { draft.cards.push(cardOf('agent')) })
+
+  it('keeps the Send and the older step on the same Card', () => {
+    expect(entry).toMatchObject({ kind: 'send' })
+    expect(rebaseUndoStackForAuthoritativeUpdate(undoStack, 'undo', sent, withAgentNote(sent))).toEqual(undoStack)
+  })
+
+  it('keeps a Send that can be redone and the later step on the same Card', () => {
+    const later = edit(sent, (draft) => {
+      const { [ASK_V3_META_KEY]: _room, ...rest } = draft.cards[0]!.meta!
+      draft.cards[0]!.meta = rest
+    })
+    const taken = takeSendBack(sent, entry)
+    expect(putSendBack(taken.next, taken.entry!).next.cards).toEqual(sent.cards)
+    const redoStack = [later.entry, taken.entry!]
+
+    expect(rebaseUndoStackForAuthoritativeUpdate(redoStack, 'redo', taken.next, withAgentNote(taken.next))).toEqual(redoStack)
   })
 })

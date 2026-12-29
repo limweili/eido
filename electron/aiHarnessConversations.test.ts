@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { extendCheckpoint } from '../src/brain/followUpDelivery'
 import type { AiHarnessConversation, AiHarnessRunRequest } from './aiHarnessBridgeContract'
+import { HistoryRequiredError } from './aiHarnessConversations'
 import { createAiHarnessConversations, type AiHarnessConversations } from './aiHarnessConversations.test-helper'
 
 const initialMessage = 'Private connected material: the green orchard.'
@@ -212,6 +214,25 @@ describe('device-local AI conversation references', () => {
       expect(continued.threadId).toBe('native-thread-1')
     } finally {
       continued.release()
+    }
+  })
+
+  it('never resumes a session that saw a turn which was taken back', async () => {
+    const instance = registry()
+    const directory = await completeInitial(instance)
+    const checkpoint = await extendCheckpoint(await extendCheckpoint('', 'user', initialMessage), 'assistant', firstAnswer)
+    const taken = await instance.prepare(request({ message: question, checkpoint }))
+    expect(taken.threadId).toBe('native-thread-1')
+    await taken.complete('native-thread-1', 'Plant the plums first.')
+    taken.release()
+
+    await expect(instance.prepare(request({ message: 'Something else', checkpoint }))).rejects.toThrow(HistoryRequiredError)
+    const fresh = await instance.prepare(request({ message: 'All visible text' }))
+    try {
+      expect(fresh.threadId).toBeUndefined()
+      expect(fresh.directory).not.toBe(directory)
+    } finally {
+      fresh.release()
     }
   })
 

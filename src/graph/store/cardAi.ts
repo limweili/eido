@@ -51,6 +51,15 @@ import { placeCreatedCard, reconcileGroupMembership } from '../cardPlacement'
 import type { SetGraph, GetGraph } from './types'
 import { shared } from './sharedState'
 import { normalizeProviderModelSettingsMap } from './aiSettings'
+import {
+  isSendTakenBack,
+  isSendUnwritten,
+  noteWaitingSend,
+  undoStacksWithOpenSend,
+  undoStacksWithSend,
+  undoStacksWithoutUnsentSend,
+  type Send,
+} from './askSends'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -62,6 +71,8 @@ import { BOARD_REPLACEMENT_DEFERRED_ERROR, enqueueCandidateCommit } from './prof
 
 
 
+export type AskWriteOptions = Readonly<{ streamedText?: boolean; send?: Send }>
+
 export type CardAiActions = {
   setCardReach: (id: string, reach: 'off' | ReachMode) => void
   setCardResearchDepth: (id: string, depth: ResearchReasoningDepth) => void
@@ -72,8 +83,11 @@ export type CardAiActions = {
   updateAskV3State: (
     id: string,
     updater: (current: AskV3State) => AskV3State,
-    options?: Readonly<{ streamedText?: boolean }>,
+    options?: AskWriteOptions,
   ) => void
+  openSend: (send: Send) => void
+  closeSend: (send: Send) => void
+  forgetUnsentSend: (send: Send) => void
   createDebateFromSelection: (noteIds: string[]) => string | undefined
   createNoteFromAskMessage: (askCardId: string, text: string, title?: string) => string | undefined
   setConversationStyle: (id: string, style: ConversationStyle) => void
@@ -87,6 +101,7 @@ export function createCardAiActions(
     profileMutationAdmitted,
     shouldDeferForBoardAuthority,
     waitForBoardReplacementsToSettle,
+    boardCommitState,
     writeBoardState,
     writeUserCardEdit,
     commit,
@@ -328,8 +343,10 @@ export function createCardAiActions(
     },
 
     updateAskV3State: (id, updater, options) => {
-      if (!profileMutationAdmitted()) return
+      const send = options?.send
+      if (!profileMutationAdmitted() || (send && isSendTakenBack(send.id))) return
       const settings = get().settings
+      const before = send && get().graph().cardById(id)
       writeBoardState((draft) => {
         const card = draft.cards.find((candidate) => candidate.id === id)
         if (!card || card.kind !== 'askAi') return
@@ -345,6 +362,25 @@ export function createCardAiActions(
       }, options?.streamedText
         ? { persist: false, refreshBrowserPendingSave: true, pendingSaveTiming: 'after-current-save' }
         : {})
+      const after = send && get().graph().cardById(id)
+      if (!send || !before || !after || before === after) return
+      set(({ undoStack, redoStack, outputs }) => undoStacksWithSend({ undoStack, redoStack }, send, before, after, outputs))
+    },
+
+    openSend: (send) => {
+      if (!profileMutationAdmitted()) return
+      noteWaitingSend(send, true)
+      set(({ undoStack, redoStack, outputs }) => undoStacksWithOpenSend({ undoStack, redoStack }, send, outputs))
+    },
+
+    closeSend: (send) => {
+      noteWaitingSend(send, false)
+      if (isSendUnwritten(get(), send)) get().forgetUnsentSend(send)
+    },
+
+    forgetUnsentSend: (send) => {
+      const board = boardCommitState()
+      set(({ undoStack, redoStack }) => undoStacksWithoutUnsentSend({ undoStack, redoStack }, send, board))
     },
 
     createDebateFromSelection: (noteIds) => {

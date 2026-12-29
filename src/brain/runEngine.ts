@@ -1,4 +1,7 @@
 import { isActiveBoardReplacing, isProfileMutationAdmitted, linkupKeyOf, readBoard, useGraph } from '../graph/store'
+import { SEND_TAKEN_BACK } from '../graph/store/askSends'
+import { versionChosenBeforeRun } from '../graph/store/runSettlement'
+import { keepRun, markRunTakenBack } from '../graph/store/savableOutputs'
 import { cardById, cardLabel, membersOf } from '../graph/graphHelpers'
 import type { ResultPlacementContext } from '../graph/resultCardPlacement'
 import { DEFAULT_COMPACTION_MODE } from '../graph/types'
@@ -134,6 +137,7 @@ type StreamRunOptions = {
   ideaId: string | null
   triggeredBy?: AgentRunAttribution
   admissionGuard?: () => boolean
+  partOfSend?: boolean
 }
 
 class CanceledRun extends Error {
@@ -1186,7 +1190,7 @@ async function ensureCompressedGroups(
   })
 }
 
-type GroupCompressionOptions = { stream?: CompletionStream; signal?: AbortSignal; ideaId?: string | null }
+type GroupCompressionOptions = { stream?: CompletionStream; signal?: AbortSignal; ideaId?: string | null; partOfSend?: boolean }
 type SharedGroupCompression = { controller: AbortController; waiting: number; outcome: Promise<RunOutcome> }
 
 const sharedGroupCompressions = new Map<string, SharedGroupCompression>()
@@ -1211,7 +1215,7 @@ export function runGroupCompression(
   const key = groupCompressionKey(groupCardId, ideaId)
   if (!key || opts.signal?.aborted) return compressGroup(groupCardId, ideaId, opts)
   const running = sharedGroupCompressions.get(key)
-  const shared = running ?? startSharedGroupCompression(key, groupCardId, ideaId, opts.stream)
+  const shared = running ?? startSharedGroupCompression(key, groupCardId, ideaId, opts)
   shared.waiting += 1
   return new Promise((resolve, reject) => {
     const leave = () => {
@@ -1221,7 +1225,7 @@ export function runGroupCompression(
         return
       }
       if (sharedGroupCompressions.get(key) === shared) sharedGroupCompressions.delete(key)
-      shared.controller.abort()
+      shared.controller.abort(opts.signal?.reason)
     }
     opts.signal?.addEventListener('abort', leave, { once: true })
     shared.outcome.then(resolve, reject).finally(() => opts.signal?.removeEventListener('abort', leave))
@@ -1232,13 +1236,13 @@ function startSharedGroupCompression(
   key: string,
   groupCardId: string,
   ideaId: string | null,
-  stream?: CompletionStream,
+  opts: GroupCompressionOptions,
 ): SharedGroupCompression {
   const controller = new AbortController()
   const shared: SharedGroupCompression = {
     controller,
     waiting: 0,
-    outcome: compressGroup(groupCardId, ideaId, { stream, signal: controller.signal }).finally(() => {
+    outcome: compressGroup(groupCardId, ideaId, { ...opts, signal: controller.signal }).finally(() => {
       if (sharedGroupCompressions.get(key) === shared) sharedGroupCompressions.delete(key)
     }),
   }
@@ -1263,8 +1267,8 @@ async function compressGroup(
   const { board, settings } = read
   const { apiKey } = settings
   const controller = new AbortController()
-  if (opts.signal?.aborted) controller.abort()
-  else opts.signal?.addEventListener('abort', () => controller.abort(), { once: true })
+  if (opts.signal?.aborted) controller.abort(opts.signal.reason)
+  else opts.signal?.addEventListener('abort', () => controller.abort(opts.signal?.reason), { once: true })
 
   const group = cardById(board, groupCardId)
   if (!group || group.kind !== 'group') {
@@ -1328,6 +1332,7 @@ async function compressGroup(
       executionBatch,
       controller,
       ideaId,
+      partOfSend: opts.partOfSend,
     })
     if (digest.status === 'canceled') {
       await executionBatch.release('cancelled')
@@ -1405,6 +1410,20 @@ async function createGroupDigestVersion(
   let begun: ReturnType<ReturnType<typeof useGraph.getState>['beginGroupDigestRun']> | null | undefined = null
   let streamedFinalText = ''
   let stopWatching = () => {}
+  const { signal } = opts.controller
+  const isSendTakenBack = () => Boolean(opts.partOfSend) && signal.reason === SEND_TAKEN_BACK
+  const markTakenBack = () => {
+    if (begun && isSendTakenBack()) markRunTakenBack(begun.runId, versionChosenBeforeRun.get(begun.runId))
+  }
+  const stopRun = async (runId: string) => {
+    const state = useGraph.getState()
+    const isTakenBack = isSendTakenBack()
+      && !isActiveBoardReplacing() && state.currentIdeaId === opts.ideaId && state.takeRunBack(runId)
+    if (isTakenBack) return
+    keepRun(runId)
+    await state.cancelRun(runId, opts.ideaId, { finalText: streamedFinalText })
+  }
+  signal.addEventListener('abort', markTakenBack, { once: true })
   try {
     const digest = {
       text: sent.instruction,
@@ -1414,6 +1433,7 @@ async function createGroupDigestVersion(
       usedConnectionIds: groupRelationshipConnectionIds(board, content),
       digestKey: cacheKey,
       triggeredBy: opts.triggeredBy,
+      partOfSend: opts.partOfSend,
       sourceContext: createSourceContextSnapshot(board, sourceRefs, { groupContentOnly: true }),
     }
     const store = useGraph.getState()
@@ -1456,10 +1476,9 @@ async function createGroupDigestVersion(
         },
       }),
     )
+    signal.removeEventListener('abort', markTakenBack)
     if (isRunCanceled(runId, opts.controller.signal, opts.ideaId)) {
-      await useGraph.getState().cancelRun(runId, opts.ideaId, {
-        finalText: streamedFinalText,
-      })
+      await stopRun(runId)
       return {
         status: 'canceled',
         versionId,
@@ -1473,12 +1492,11 @@ async function createGroupDigestVersion(
     await useGraph.getState().finishRun(runId, opts.ideaId, { finalText })
     return { status: 'done', versionId, artifacts: durableArtifacts(begun, group.id) }
   } catch (err) {
+    signal.removeEventListener('abort', markTakenBack)
     if (!begun) throw err
     if (isRunCanceled(begun.runId, opts.controller.signal, opts.ideaId)) {
       try {
-        await useGraph.getState().cancelRun(begun.runId, opts.ideaId, {
-          finalText: streamedFinalText,
-        })
+        await stopRun(begun.runId)
       } catch {
       }
       return {
@@ -1496,6 +1514,7 @@ async function createGroupDigestVersion(
     throw new FailedRun(err, durableArtifacts(begun, group.id))
   } finally {
     stopWatching()
+    signal.removeEventListener('abort', markTakenBack)
     if (begun) activeRunProgress.delete(begun.runId)
     activeRuns.remove(groupRunKey, opts.controller)
   }

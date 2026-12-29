@@ -31,11 +31,12 @@ import { membersOf } from '../graph/graphHelpers'
 import type { Card, Connection, Output } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import { resolveEngineAiAccess } from './aiAccess'
-import { ASK_V3_META_KEY, nextAiModelForRoom, readAskV3State, writeAskV3Meta, roomParticipants, seatColors, type AskV3State, type DebateParticipant } from './askMode'
+import { ASK_V3_META_KEY, activeVersion, nextAiModelForRoom, readAskV3State, writeAskV3Meta, roomParticipants, seatColors, type AskV3State, type DebateParticipant } from './askMode'
 import { aiCardDisplayName, askInlineOutputText, askOutputPayloadForFingerprint } from './askOutput'
 import { cardIdentityColor } from '../graph/aiConnection'
 import { cancelAskV3Run, queuedRounds, runRound, runInlineAnswer, runInlineChain, runInlineChat, runInlineDebate } from './askV3Runner'
 import { askStepFreshness } from './chainStaleness'
+import { groupInputKey, liveRoomInput } from './roomInput'
 import { gatherConnectedThought } from './compiler'
 import { planChainRun } from './executionPlan'
 import { gatherContext } from '../graph/contextQuery'
@@ -2122,6 +2123,68 @@ describe('Board folders and the current message', () => {
     })
     expect(await runInlineChat('ask', 'Try', 'default', undefined, { attachments: [image] })).toBe('workspace-unavailable')
     expect(readAskV3State(useGraph.getState().cards[0].meta).versions).toEqual(previous)
+  })
+
+  it.each([false, true])('gives Redo back when a Send could not start, unless the Board changed meanwhile: %s', async (changed) => {
+    useGraph.setState({
+      currentIdeaId: 'my-board', cards: [card('ask', 'askAi', 'Original', { meta: { aiProvider: 'codex' } })],
+    })
+    folderMock.mockResolvedValue(boardFolder)
+    const store = () => useGraph.getState()
+    expect(await runInlineAnswer('ask', 'Accepted', 'default')).toBe('done')
+    store().addCard('note', { x: 900, y: 0 })
+    store().undo()
+    const { undoStack, redoStack } = store()
+    expect([undoStack.length, redoStack.length]).toEqual([1, 1])
+    streamMock.mockImplementationOnce(async (_prompt, { cli }) => {
+      expect(store().undoStack).toHaveLength(2)
+      expect(store().redoStack).toEqual([])
+      if (changed) store().addCard('note', { x: 0, y: 900 })
+      folderMock.mockRejectedValueOnce(new Error('Folder removed'))
+      await cli!.assertWorkspace!()
+      return 'Should not reach the native tool'
+    })
+    expect(await runInlineChat('ask', 'Try', 'default')).toBe('workspace-unavailable')
+    expect(store().undoStack).toHaveLength(changed ? 2 : 1)
+    expect(store().undoStack[0]).toBe(undoStack[0])
+    expect(store().undoStack.filter((entry) => 'kind' in entry && entry.kind === 'send')).toHaveLength(1)
+    expect(store().redoStack).toEqual(changed ? [] : redoStack)
+  })
+
+  it('ends instead of asking without end when Web is turned on after Undo and Redo', async () => {
+    useGraph.setState({
+      cards: [card('ask', 'askAi', '', { model: 'first/alpha', meta: { [ASK_V3_META_KEY]: {
+        versions: [], standaloneParticipants: [
+          { id: 'default', model: 'first/alpha', auto: false },
+          { id: 'second', provider: 'openrouter', model: 'second/beta', auto: false },
+        ],
+      } } })],
+    })
+    const finish = new Map<string, (text: string) => void>()
+    streamMock.mockImplementation((_instruction, { model }) => new Promise(resolve => { finish.set(model, resolve) }))
+    const messages = () => activeVersion(readAskV3State(useGraph.getState().cards[0].meta))!
+    const done = runInlineDebate('ask', { userMessage: '@all Question one' })
+    await vi.waitFor(() => expect(finish.size).toBe(2))
+    const post = liveRoomInput(groupInputKey('ask', messages().id))!
+    expect(await post({ id: 'two', text: '@alpha Question two' })).toBe('accepted')
+    useGraph.getState().undo()
+    useGraph.getState().redo()
+    expect(messages().messages.some(({ id }) => id === 'two')).toBe(true)
+    useGraph.setState(({ cards }) => ({ cards: cards.map((item) => ({ ...item, agentic: true })) }))
+
+    let changes = 0
+    const stopWatching = useGraph.subscribe(() => {
+      changes += 1
+      if (changes > 200) throw new Error('Asked again without end')
+    })
+    finish.get('second/beta')!('Beta is done.')
+    await vi.waitFor(() => expect(messages().messages.some(({ text }) => text === 'Beta is done.')).toBe(true))
+    finish.get('first/alpha')!('@beta please check this.')
+    expect(await done).toBe('plan-changed')
+    stopWatching()
+    expect(changes).toBeLessThan(50)
+    expect(streamMock).toHaveBeenCalledTimes(2)
+    expect(messages().messages.some(({ streaming }) => streaming)).toBe(false)
   })
 
   it('keeps accepted group answers when the next agent loses file access', async () => {

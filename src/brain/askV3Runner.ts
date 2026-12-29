@@ -1,4 +1,6 @@
 import { isActiveBoardReplacing, linkupKeyOf, registerLiveTextFlusher, useGraph } from '../graph/store'
+import { SEND_TAKEN_BACK, isSendTakenBack, newSend, type Send } from '../graph/store/askSends'
+import type { AskWriteOptions } from '../graph/store/cardAi'
 import { CONNECTED_THOUGHT_POLICY, gatherContext } from '../graph/contextQuery'
 import { cardLabel, cardText } from '../graph/graphHelpers'
 import type { BoardAiSettings, CardAsset, SavedBoard } from '../graph/types'
@@ -117,6 +119,7 @@ function dispatchSlot(askCardId: string, event: RunSlotEvent): RunSlot {
 function occupySlot(
   askCardId: string,
   kind: RunKind | 'chain',
+  send: Send,
   body: (signal: AbortSignal) => Promise<InlineRunOutcome>,
 ): Promise<InlineRunOutcome> | undefined {
   if (slotOf(askCardId).kind !== 'idle') return undefined
@@ -127,15 +130,18 @@ function occupySlot(
   dispatchSlot(askCardId, kind === 'chain'
     ? { type: 'startChain', controller, done }
     : { type: 'start', run: kind, controller, done })
+  const isWholeSend = !send.recorded
+  if (isWholeSend) useGraph.getState().openSend(send)
   let destinationLost = false
   const unsubscribe = useGraph.subscribe((state) => {
     if (!isOriginIdeaActive(origin) || state.graph().cardById(askCardId)?.kind !== 'askAi') {
       destinationLost = true
       cancelAskV3Run(askCardId)
-    }
+    } else if (isSendTakenBack(send.id)) cancelAskV3Run(askCardId, SEND_TAKEN_BACK)
   })
   void done.then(() => {
     unsubscribe()
+    if (isWholeSend) useGraph.getState().closeSend(send)
     dispatchSlot(askCardId, { type: 'settled', done })
   })
   if (!isOriginIdeaActive(origin)) settle('plan-changed')
@@ -167,23 +173,21 @@ export function subscribeAskV3Running(askCardId: string, listener: () => void): 
   }
 }
 
-export function cancelAskV3Run(askCardId: string, visited = new Set<string>()): void {
+export function cancelAskV3Run(askCardId: string, reason?: DOMException, visited = new Set<string>()): void {
   if (visited.has(askCardId)) return
   visited.add(askCardId)
   const slot = slotOf(askCardId)
   if (slot.kind !== 'running' && slot.kind !== 'chain') return
   dispatchSlot(askCardId, { type: 'cancel' })
-  slot.controller.abort()
+  slot.controller.abort(reason)
   if (slot.kind === 'chain' && slot.activeStepCardId && slot.activeStepCardId !== askCardId) {
-    cancelAskV3Run(slot.activeStepCardId, visited)
+    cancelAskV3Run(slot.activeStepCardId, reason, visited)
   }
 }
 
 function isOriginIdeaActive(originIdeaId: string | null): boolean {
   return !isActiveBoardReplacing() && useGraph.getState().currentIdeaId === originIdeaId
 }
-
-type AskWriteOptions = Readonly<{ streamedText?: boolean }>
 
 function updateCardAskState(
   askCardId: string,
@@ -275,7 +279,7 @@ async function ensureCompactedGroups(
     attempted.add(nextGroupId)
     const before = groupDigestStatus(nextGroupId)
     if (!before || before.current) continue
-    const outcome = await runGroupCompression(nextGroupId, { signal })
+    const outcome = await runGroupCompression(nextGroupId, { signal, partOfSend: true })
     throwIfAborted(signal)
     assertValid?.()
     if (!outcome.ok || outcome.status !== 'done') {
@@ -437,6 +441,7 @@ export type RoomRunOptions = RoomInput & {
   queue?: boolean
   approvedPaidPlan?: ChainApprovedPaidPlan
   originIdeaId?: string | null
+  send?: Send
 }
 
 type BoardScope = Readonly<{ workspaceId: string | undefined }>
@@ -480,7 +485,8 @@ function runRoom(
   id: string, options: RoomRunOptions, soloModel?: string, followUp = false, scope?: BoardScope | null,
 ): Promise<InlineRunOutcome> {
   const run: RunKind = soloModel ? (followUp ? 'chat' : 'answer') : options.queue ? 'roomQueue' : 'room'
-  return occupySlot(id, run, (signal) => executeRoom(id, options, signal, soloModel, followUp, scope))
+  const send = options.send ?? newSend()
+  return occupySlot(id, run, send, (signal) => executeRoom(id, options, signal, send, soloModel, followUp, scope))
     ?? Promise.resolve('busy')
 }
 
@@ -488,6 +494,7 @@ async function executeRoom(
   id: string,
   options: RoomRunOptions,
   signal: AbortSignal,
+  send: Send,
   soloModel?: string,
   followUp = false,
   inheritedScope?: BoardScope | null,
@@ -545,6 +552,24 @@ async function executeRoom(
     versions: state.versions.map((v) => v.id === version.id ? edit(v) : v),
   }), origin, options)
   const userId = newId('user')
+  const sends = [send]
+  const sendOf = new Map([[userId, send]])
+  const isStillAsked = (messageId: string) => !isSendTakenBack((sendOf.get(messageId) ?? send).id)
+  const messageIdsNow = () => new Set(getCardStateAndContext(id).askState.versions
+    .find(v => v.id === version.id)?.messages.map(m => m.id))
+  const lostAQuestion = (messages: readonly RoomMessage[]) => {
+    const shown = messageIdsNow()
+    return messages.some(m => !isStillAsked(m.id) && !shown.has(m.id))
+  }
+  const oldestSend = (messageIds: readonly string[]) => (
+    sends.find(candidate => messageIds.some(messageId => sendOf.get(messageId) === candidate)) ?? send
+  )
+  const openSend = (messageId: string, answeredBy?: string) => {
+    const opened = newSend(answeredBy)
+    sends.push(opened)
+    sendOf.set(messageId, opened)
+    return opened
+  }
   let sent = false
   let firstRound = true
   updateCardAskState(id, (state) => {
@@ -560,7 +585,7 @@ async function executeRoom(
       versions: versions.map((v) => v.id !== version.id || (!userText && group && !options.attachments?.length) ? v
         : { ...v, messages: [...v.messages, user] }),
     }
-  }, origin)
+  }, origin, { send })
 
   const everyone = () => {
     const live = useGraph.getState()
@@ -594,6 +619,7 @@ async function executeRoom(
 
   const attempts = new Set<string>()
   const replaced = new Set<string>()
+  const askAgain = new Set<string>()
   const refreshNames = () => {
     const { cards } = useGraph.getState()
     const kept = getCardStateAndContext(id).askState.names
@@ -629,6 +655,8 @@ async function executeRoom(
     }
     const msgId = newId('reply')
     attempts.add(msgId)
+    const ownSend = oldestSend(triggers ?? [userId])
+    sendOf.set(msgId, ownSend)
     const addressed = triggers ? { roster: names, triggers, known: earlier } : undefined
     const initialRequest = !triggers || triggers.includes(userId)
     const turnState = useGraph.getState()
@@ -651,6 +679,7 @@ async function executeRoom(
     const activeTurn = beginRoomTurn(msgId, parentSignal)
     const signal = activeTurn.signal
     const unwatch = useGraph.subscribe((now, before) => {
+      if (isSendTakenBack(ownSend.id)) stopRoomTurn(msgId, SEND_TAKEN_BACK)
       if ((now.connections !== before.connections || now.cards !== before.cards) && isOriginIdeaActive(origin)
         && !everyone().some(p => p.id === participant.id)) stopRoomTurn(msgId)
     })
@@ -691,7 +720,7 @@ async function executeRoom(
           : replyTo || (groupSkill && userText) ? { replyTo: { id: userId } } : {}),
         model, provider, participantId: participant.id, createdAt: new Date().toISOString(),
       }
-      update((v) => ({ ...v, messages: [...v.messages, placeholder] }))
+      update((v) => ({ ...v, messages: [...v.messages, placeholder] }), { send: ownSend })
       const groupBoard = () => group ? debateSharedBoard(livePromptBoard(), roster(), id) : livePromptBoard()
       const compile = () => {
         const live = roster()
@@ -702,10 +731,14 @@ async function executeRoom(
           : followUp ? compileChatContext(board, id, budget) : compileAnswerContext(board, id, task, budget)
       }
       const transcript = activeVersion(history)?.messages ?? []
-      const messages = transcript.filter(m => !addressed || !m.streaming)
+      const asked = transcript.filter(m => !addressed || !m.streaming)
       const acceptedInputs: RoomMessage[] = []
+      const messagesNow = () => {
+        const shown = messageIdsNow()
+        return [...asked, ...acceptedInputs.filter(input => isStillAsked(input.id) || shown.has(input.id))]
+      }
       const directed = group && !userText && !!(options.participantId || options.singleNextSpeaker || options.queue)
-      const prior = publicTurnHistory(messages, livePromptBoard(), roster(), directed,
+      const prior = publicTurnHistory(asked, livePromptBoard(), roster(), directed,
         addressed ? transcript.filter(m => m.streaming) : [], triggers)
       const native = provider !== 'openrouter'
       const files = firstRound && initialRequest ? options.attachments : undefined
@@ -770,6 +803,7 @@ async function executeRoom(
           p.id !== participants[i]?.id || p.noteId !== participants[i]?.noteId || p.model !== participants[i]?.model
           || p.provider !== participants[i]?.provider || p.reasoningEffort !== participants[i]?.reasoningEffort
         )) throw new InlinePlanChangedError()
+        const messages = messagesNow()
         const liveMessages = activeVersion(readAskV3State(ask.meta))?.messages
         if (!liveMessages?.some(m => m.id === msgId && m.streaming)
           || messages.some((m, i) => m.id !== liveMessages[i]?.id || m.text !== liveMessages[i]?.text)
@@ -871,8 +905,8 @@ async function executeRoom(
           assertValid()
           const received: RoomMessage = { ...input, role: 'user', createdAt: new Date().toISOString() }
           acceptedInputs.push(received)
-          messages.push(received)
-          update(v => ({ ...v, messages: [...messages, ...v.messages.slice(messages.length - 1)] }))
+          const messages = messagesNow()
+          update(v => ({ ...v, messages: [...messages, ...v.messages.slice(messages.length - 1)] }), { send: openSend(input.id, msgId) })
         }
       }
       const text = await streamCompletionWithAccess(prompt.instruction, {
@@ -930,6 +964,12 @@ async function executeRoom(
       const workFiles = provider !== 'openrouter' && isOriginIdeaActive(origin)
         ? await captureCliWorkFiles(msgId, origin) : []
       if (workFiles.length && isOriginIdeaActive(origin)) patch({ workFiles })
+      if (triggers && !signal.aborted && error instanceof InlinePlanChangedError && isOriginIdeaActive(origin)
+        && lostAQuestion(activeVersion(history)?.messages ?? [])) {
+        update(v => ({ ...v, messages: v.messages.filter(m => m.id !== msgId) }))
+        askAgain.add(planned.id)
+        return 'plan-changed'
+      }
       if (signal.aborted || error instanceof InlinePlanChangedError || !isOriginIdeaActive(origin)) {
         patch({ streaming: false, provisional: true })
         return !isOriginIdeaActive(origin) ? 'plan-changed' : signal.aborted ? 'canceled' : 'plan-changed'
@@ -947,6 +987,7 @@ async function executeRoom(
             const keep = versions.some(v => v.id === state.activeVersionId)
             return { ...state, versions, activeVersionId: keep ? state.activeVersionId : previous?.id }
           }, origin)
+          useGraph.getState().forgetUnsentSend(send)
         }
         return 'workspace-unavailable'
       }
@@ -998,7 +1039,7 @@ async function executeRoom(
           const messages = v.messages.filter(m => !m.streaming)
           return { ...v, messages: [...messages, next, ...v.messages.filter(m => m.streaming)
             .map(m => m.replyTo || !userText ? m : { ...m, replyTo: { id: userId } })] }
-        })
+        }, { send: openSend(input.id) })
       })
       return accepted ? 'accepted' : 'next-turn'
     })
@@ -1011,8 +1052,11 @@ async function executeRoom(
       }
       let final: { id: string; text: string; roster: typeof addresses } | undefined
       const outcome = await reply(participant, triggers, (id, text, roster) => { final = { id, text, roster } })
-      return { outcome, final: reach === 'linkup-research' ? undefined : final, replaced: replaced.delete(target) }
-    }, reach === 'off' ? listen : undefined)
+      return {
+        outcome, final: reach === 'linkup-research' ? undefined : final, replaced: replaced.delete(target),
+        takenBack: isSendTakenBack(oldestSend(triggers).id), again: askAgain.delete(target),
+      }
+    }, reach === 'off' ? listen : undefined, isStillAsked)
     const own = await first
     return own && own !== 'done' ? own : outcome
   }
@@ -1086,8 +1130,9 @@ export async function runInlineChain(
   if (!targetCard || targetCard.kind !== 'askAi' || !isSingleAnswer(store, targetCard)) {
     return 'failed'
   }
-  return occupySlot(targetAskCardId, 'chain', (signal) =>
-    executeChain(targetAskCardId, options, originIdeaId, signal),
+  const send = newSend()
+  return occupySlot(targetAskCardId, 'chain', send, (signal) =>
+    executeChain(targetAskCardId, { ...options, send }, originIdeaId, signal, send),
   ) ?? 'busy'
 }
 
@@ -1097,6 +1142,7 @@ type ChainRunOptions = RoomInput & {
   targetModel?: string
   newVersion?: boolean
   approvedPaidPlan?: ChainApprovedPaidPlan
+  send?: Send
 }
 
 async function executeChain(
@@ -1104,6 +1150,7 @@ async function executeChain(
   options: ChainRunOptions,
   originIdeaId: string | null,
   signal: AbortSignal,
+  send: Send,
 ): Promise<InlineRunOutcome> {
   const store = useGraph.getState()
   const setActiveStep = (cardId: string | null) =>
@@ -1133,7 +1180,7 @@ async function executeChain(
   ): Promise<InlineRunOutcome> => {
     const input = { ...stepOptions, userMessage: prompt, newVersion: stepOptions.newVersion ?? true }
     return isTarget
-      ? executeRoom(stepId, input, signal, model, false, scope)
+      ? executeRoom(stepId, input, signal, send, model, false, scope)
       : runRoom(stepId, { ...input, attachments: undefined }, model, false, scope)
   }
   const approvedPaidPlan = options.approvedPaidPlan ?? buildApprovedPaidPlan(

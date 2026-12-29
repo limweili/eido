@@ -327,7 +327,8 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
   const reply = useAskDraft(ideaId, id, thread?.[0].id, links.threads)
   const { text: activeDraft } = reply.draft
   const setDraft = reply.setText
-  const replyTo = reply.draft.replyTo ?? (thread ? { id: thread[0].id } : undefined)
+  const chosenReply = reply.draft.replyTo && links.byId.has(reply.draft.replyTo.id) ? reply.draft.replyTo : undefined
+  const replyTo = chosenReply ?? (thread ? { id: thread[0].id } : undefined)
   const parent = replyTo && links.byId.get(replyTo.id)
   const lastMentions = useRef(mentions)
   useEffect(() => {
@@ -599,6 +600,8 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
     const approvedPaidPlan = intent.plan
     let answered = false
     let setupRequested = false
+    let wasWritten = false
+    const stopWatching = useGraph.subscribe(() => { wasWritten ||= writtenMessageCount(id) > writtenBefore })
     const options = {
       ...roomOptions,
       attachments: rerun ? undefined : reply.draft.attachments,
@@ -627,10 +630,13 @@ export function AskAiCard({ id, selected, data }: NodeProps) {
           : await runInlineAnswer(id, prompt, currentModel, { ...options, approvedPaidPlan, newVersion })
       }
       const feedback = reportOutcome(outcome, writtenBefore)
-      if (!rerun && !answered && (feedback.restoreDraft || setupRequested)) restoreDraft?.()
+      const isUnsent = outcome === 'canceled' && !wasWritten
+      if (!rerun && !answered && (feedback.restoreDraft || setupRequested || isUnsent)) restoreDraft?.()
     } catch {
       if (!rerun && !answered) restoreDraft?.()
       dispatch({ type: 'fail', message: words.errGeneric })
+    } finally {
+      stopWatching()
     }
   }
 

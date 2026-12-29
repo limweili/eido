@@ -55,7 +55,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network operation') }))
   useGraph.setState(state => ({
     currentIdeaId: 'board', cards: [ask, fact], connections: [wire('source')],
-    outputs: [], runs: [], compactionSummaries: [], undoStack: [], redoStack: [],
+    outputs: [], runs: [], compactionSummaries: [], undoStack: [], redoStack: [], undoNoticeId: null,
     settings: {
       ...state.settings, provider: 'openrouter', apiKey: '', systemPrompt: '',
       model: 'remote/model', models: ['remote/model'], compactionMode: 'when-needed',
@@ -157,6 +157,51 @@ describe('live messages to a native Ask turn', () => {
     await done
   })
 
+  it('takes back the last message sent into a working turn, and never resumes the session that saw it', async () => {
+    const { done, send, finish } = await open()
+    await send({ id: 'blue', text: 'Make it blue' })
+    await send({ id: 'secret', text: 'PRIVATE-SLIP' })
+    expect(useGraph.getState().undoStack).toHaveLength(3)
+    useGraph.getState().undo()
+    expect(cancel).not.toHaveBeenCalled()
+    expect(useGraph.getState()).toMatchObject({ undoNoticeId: expect.any(String), undoNoticeWords: 'undoKeptAnswer' })
+    expect(version().messages.map(m => m.text)).toEqual(['Start', 'Make it blue', ''])
+    expect(await send({ id: 'short', text: 'Also shorter' })).toBe('accepted')
+    expect(version().messages.map(m => m.text)).toEqual(['Start', 'Make it blue', 'Also shorter', ''])
+    finish()
+    expect(await done).toBe('done')
+    expect(version().messages.map(m => m.text)).toEqual(['Start', 'Make it blue', 'Also shorter', 'The result'])
+    expect(await chat('Later')).toBe('done')
+    expect(request(1).conversation!.checkpoint).toBeUndefined()
+    expect(JSON.stringify(request(1))).toContain('Make it blue')
+    expect(JSON.stringify(request(1))).not.toContain('PRIVATE-SLIP')
+  })
+
+  it('takes the next message into a working turn after Undo and Redo of the last one', async () => {
+    const { done, send, finish } = await open()
+    await send({ id: 'blue', text: 'Make it blue' })
+    useGraph.getState().undo()
+    useGraph.getState().redo()
+    expect(await send({ id: 'short', text: 'Also shorter' })).toBe('accepted')
+    expect(version().messages.map(m => m.text)).toEqual(['Start', 'Make it blue', 'Also shorter', ''])
+    finish()
+    expect(await done).toBe('done')
+    expect(await chat('Later')).toBe('done')
+    expect(request(1).conversation!.checkpoint).toBeTruthy()
+  })
+
+  it('stops the turn when the Send that started it is taken back too', async () => {
+    const { done, send, finish } = await open()
+    await send({ id: 'blue', text: 'Make it blue' })
+    useGraph.getState().undo()
+    useGraph.getState().undo()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(request(0).requestId))
+    finish()
+    expect(await done).toBe('canceled')
+    expect(readAskV3State(useGraph.getState().graph().cardById('ask')?.meta).versions).toEqual([])
+    expect(run).toHaveBeenCalledOnce()
+  })
+
   it('never replays an unconfirmed message or invents a receipt', async () => {
     const { key, steer, done, send, finish } = await open()
     steer.mockResolvedValueOnce('next-turn').mockRejectedValueOnce(new Error('transport closed'))
@@ -170,6 +215,22 @@ describe('live messages to a native Ask turn', () => {
     expect(run).toHaveBeenCalledOnce()
     expect(version().messages.map(m => m.text)).toEqual(['Start', 'The result'])
   })
+})
+
+it('asks for the session as it was before a Send that was taken back', async () => {
+  expect(await chat('Pick a colour')).toBe('done')
+  const { checkpoint } = version().messages[1].delivery!
+  expect(await chat('PRIVATE-SLIP')).toBe('done')
+  const seen = version().messages[3].delivery!.checkpoint
+  useGraph.getState().undo()
+
+  run.mockResolvedValueOnce({ ok: false, error: 'needs-history' })
+  expect(await chat('Continue')).toBe('done')
+  expect(request(2).conversation!.checkpoint).toBe(checkpoint)
+  expect(checkpoint).not.toBe(seen)
+  expect(request(3).conversation?.checkpoint).toBeUndefined()
+  expect(JSON.stringify(request(3))).toContain('Pick a colour')
+  for (const index of [2, 3]) expect(JSON.stringify(request(index))).not.toContain('PRIVATE-SLIP')
 })
 
 describe('group mentions', () => {
@@ -491,6 +552,130 @@ describe('group mentions', () => {
     expect(saved.some(m => m.error || m.streaming || m.text.startsWith('Too late.'))).toBe(false)
     expect(saved[saved.length - 1]).toMatchObject({ text: 'Fixed.' })
     for (const i of [at, 2, 3]) expect(JSON.stringify(request(i))).not.toContain('CRITIC-BRIEF')
+  })
+
+  it('takes back only the question asked last, and lets the first answer finish', async () => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    expect(await post('venue', '@Claude find a venue')).toBe('accepted')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    expect(useGraph.getState().undoStack).toHaveLength(2)
+
+    useGraph.getState().undo()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(request(1).requestId))
+    expect(cancel).not.toHaveBeenCalledWith(request(0).requestId)
+    expect(useGraph.getState().undoNoticeId).toBeNull()
+    finish[1]('Too late. @Antigravity check it')
+    finish[0]('Draft complete.')
+    expect(await first).toBe('done')
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(version().messages.map(m => m.text)).toEqual(['@Codex write a draft', 'Draft complete.'])
+  })
+
+  it('never starts a waiting question that was taken back', async () => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await post('blue', '@Codex use blue')
+    await post('secret', '@Codex PRIVATE-SLIP')
+    useGraph.getState().undo()
+    finish[0]('Draft complete.')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    expect(sentTo(1)).toContain('use blue')
+    expect(sentTo(1)).not.toContain('PRIVATE-SLIP')
+    finish[1]('Blue draft.')
+    expect(await first).toBe('done')
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(version().messages.find(m => m.text === 'Blue draft.')?.replyTo).toEqual({ id: 'blue' })
+  })
+
+  it('still asks an AI that another one mentions after its own question was taken back', async () => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await post('venue', '@Claude find a venue')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    useGraph.getState().undo()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(request(1).requestId))
+    finish[1]('Too late.')
+    finish[0]('Draft complete. @Claude check it')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3))
+    expect(request(2).harness).toBe('claude-code')
+    finish[2]('Checked.')
+    expect(await first).toBe('done')
+    expect(version().messages.map(m => m.text)).toEqual(['@Codex write a draft', 'Draft complete. @Claude check it', 'Checked.'])
+  })
+
+  it.each([false, true])('starts nothing when the only waiting question was taken back, with Redo: %s', async (redo) => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await post('blue', '@Codex use blue')
+    useGraph.getState().undo()
+    if (redo) useGraph.getState().redo()
+    finish[0]('Draft complete.')
+    expect(await first).toBe('done')
+    expect(run).toHaveBeenCalledOnce()
+    expect(version().messages.some(m => m.id === 'blue')).toBe(redo)
+    expect(useGraph.getState().undoNoticeWords === 'redoDidNotAsk' && useGraph.getState().undoNoticeId !== null).toBe(redo)
+  })
+
+  it('asks again without a question that was taken back while the next reply was prepared', async () => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await post('blue', '@Codex use blue')
+    await post('secret', '@Claude PRIVATE-SLIP')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    const { boardFolders } = window.eidoWorkspaces!
+    let undone = 0
+    Object.assign(window.eidoWorkspaces!, {
+      boardFolders: async (ideaId: string) => {
+        if (!undone && version().messages.some(m => m.streaming && m.replyTo?.id === 'blue')) {
+          undone++
+          useGraph.getState().undo()
+        }
+        return boardFolders(ideaId)
+      },
+    })
+    finish[0]('Draft complete.')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3))
+    expect(undone).toBe(1)
+    expect(sentTo(2)).toContain('use blue')
+    expect(sentTo(2)).not.toContain('PRIVATE-SLIP')
+    finish[1]('Too late.')
+    finish[2]('Blue draft.')
+    expect(await first).toBe('done')
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(version().messages.map(m => m.text)).toEqual([
+      '@Codex write a draft', '@Codex use blue', 'Draft complete.', 'Blue draft.',
+    ])
+  })
+
+  it('keeps a reply to two questions when only the later one is taken back', async () => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await post('blue', '@Codex use blue')
+    await post('green', '@Codex or green')
+    finish[0]('Draft complete.')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    useGraph.getState().undo()
+    expect(useGraph.getState()).toMatchObject({ undoNoticeId: expect.any(String), undoNoticeWords: 'undoKeptAnswer' })
+    finish[1]('Blue or green draft.')
+    expect(await first).toBe('done')
+    expect(cancel).not.toHaveBeenCalled()
+    expect(version().messages.map(m => m.text)).toEqual(expect.arrayContaining(['@Codex use blue', 'Blue or green draft.']))
+    expect(version().messages.some(m => m.id === 'green')).toBe(false)
+    useGraph.getState().undo()
+    expect(version().messages.map(m => m.text)).toEqual(['@Codex write a draft', 'Draft complete.'])
   })
 
   it('stops everyone when a joined run is stopped', async () => {

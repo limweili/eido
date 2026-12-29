@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { researchJobOf } from '../src/brain/researchJobMeta'
 import { createSourceContextSnapshot, sourceChangeStatus } from '../src/brain/sourceContext'
+import { sanitizeDuplicateExecutionState } from '../src/graph/duplicateBoardSanitize'
 import { useGraph } from '../src/graph/store'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { ConversationProvenance, OutputVersion } from '../src/graph/types'
@@ -581,4 +582,27 @@ it('goes back to the whole answer, not to a later one that failed before, when t
 
   expect(store().outputs[0]!.versions.map(({ text }) => text)).toEqual(['Whole', 'Failed before', 'Broken'])
   expect(store().outputs[0]!.chosenVersionId).toBe(whole.versionId)
+})
+
+it('keeps an answer that was stopped before its first word when its run was left running', async () => {
+  const { runId, versionId } = start()
+  await store().cancelRun(runId, BOARD)
+  const [ended, answer] = [run(runId), version(versionId)]
+  expect(answer).toMatchObject({ text: '', provisionalReason: 'canceled' })
+  await leaveRunning(runId)
+  await restart()
+
+  expect(run(runId)).toEqual(ended)
+  expect(version(versionId)).toEqual(answer)
+})
+
+it('copies runs that had ended as they are when no end is recorded for them', async () => {
+  await answered('Whole')
+  await store().cancelRun(start().runId, BOARD)
+  const board = { ...store().snapshot(), intentLog: [] }
+  expect(board.outputs.map(({ versions }) => versions.map(({ text }) => text))).toEqual([['Whole'], ['']])
+
+  const { runs, outputs } = sanitizeDuplicateExecutionState(board)
+  expect(runs).toEqual(board.runs)
+  expect(outputs).toEqual(board.outputs)
 })
