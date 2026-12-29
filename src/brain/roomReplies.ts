@@ -49,10 +49,8 @@ function shownRange(text: string, selected: string): readonly [number, number] |
   const after = selected.slice(selected.lastIndexOf(ending) + ending.length)
   const start = source.starts[first]
   const end = source.starts[last] + ending.length
-  const range = [
-    text.endsWith(before, start) ? start - before.length : start,
-    text.startsWith(after, end) ? end + after.length : end,
-  ] as const
+  if (!text.endsWith(before, start) || !text.startsWith(after, end)) return
+  const range = [start - before.length, end + after.length] as const
   const quoted = text.slice(...range)
   let at = 0
   for (const character of selected.replace(/\s/g, '')) {
@@ -97,6 +95,11 @@ export function replyExcerpt(parent: RoomMessage, link?: RoomReply) {
   if (range) return parent.text.slice(range[0], range[1])
   const text = plainWords(parent.text).trim().replace(/\s+/g, ' ')
   return text.length > 120 ? text.slice(0, 119) + '…' : text
+}
+
+export function sentExcerpt(parent: RoomMessage, link: RoomReply) {
+  return replyExcerpt(parent, link).split(/(\s)/)
+    .map(word => word.length > 120 ? word.slice(0, 70) + '…' + word.slice(-40) : word).join('')
 }
 
 export function shownExcerpt(parent: RoomMessage, link: RoomReply) {

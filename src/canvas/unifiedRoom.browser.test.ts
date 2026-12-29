@@ -1199,9 +1199,9 @@ test('a quote can cross a link and start or end inside a formatted word', async 
   const code = await inside('code')
   const right = line.x + line.width - 2
   for (const [from, to, shown] of [
-    [[line.x + 1, code[1]], code, /^Read the guide and \w+$/],
     [[right, link[1]], link, /^\S* ?guide and inline code here\.$/],
     [[right, code[1]], code, /^\w+ code here\.$/],
+    [[line.x + 1, code[1]], code, /^Read the guide and \w+$/],
   ] as const) {
     await page.evaluate(() => window.getSelection()!.removeAllRanges())
     await page.mouse.move(from[0], from[1])
@@ -1212,7 +1212,16 @@ test('a quote can cross a link and start or end inside a formatted word', async 
     expect(selected).toMatch(shown)
     await card.getByRole('button', { name: 'Quote', exact: true }).click()
     await expect(card.locator('.ask-reply-line.is-draft')).toHaveText('Codex · ' + selected)
-    await card.getByRole('button', { name: 'Cancel reply' }).click()
+    if (from[0] !== line.x + 1) {
+      await card.getByRole('button', { name: 'Cancel reply' }).click()
+      continue
+    }
+    const sent = await card.locator('.ask-reply-line.is-draft > span').getAttribute('title')
+    expect(sent).toMatch(/^Read \[the guide\]\(https:\/\/guide\.test\/start\) and `\w+$/)
+    await send(card, 'And then?')
+    await expect.poll(async () => (await requests(page)).length).toBe(2)
+    expect((await requests(page))[1].conversation.message).toContain('> ' + sent)
+    await expect(card.locator('.ask-user-bubble .ask-reply-line')).toHaveAttribute('title', sent!)
   }
 })
 

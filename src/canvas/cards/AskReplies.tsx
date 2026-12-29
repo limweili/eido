@@ -1,7 +1,7 @@
 import { ArrowDown, CornerUpLeft, X } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { RoomMessage } from '../../brain/askMode'
-import { canReply, replySelection, shownExcerpt, type RoomReply } from '../../brain/roomReplies'
+import { canReply, replySelection, sentExcerpt, shownExcerpt, type RoomReply } from '../../brain/roomReplies'
 import { Button, IconButton } from '../../ui/primitives'
 import { focusQuietly } from '../../ui/primitives/focus'
 import { splitMentions } from './mentionTags'
@@ -19,12 +19,13 @@ export function ReplyLine({ parent, link, author, show = text => text, dismiss }
   parent: RoomMessage; link: RoomReply; author: string; show?: (text: string) => string; dismiss?: () => void
 }) {
   const excerpt = show(shownExcerpt(parent, link))
-  const content = <><CornerUpLeft size={13} aria-hidden /><span>{author} · {excerpt}</span></>
-  if (dismiss) return <div className="ask-reply-line is-draft" role="group" aria-label="Replying to">
+  const sent = show(sentExcerpt(parent, link))
+  const content = <><CornerUpLeft size={13} aria-hidden /><span title={dismiss && sent}>{author} · {excerpt}</span></>
+  if (dismiss) return <div className="ask-reply-line is-draft" role="group" aria-label="Replying to" aria-description={sent}>
     {content}
     <IconButton variant="ghost" size="inline" icon={<X />} label="Cancel reply" tooltip="Cancel reply" onClick={dismiss} />
   </div>
-  return <button type="button" className="ask-reply-line" title={excerpt} onClick={event => {
+  return <button type="button" className="ask-reply-line" title={sent} onClick={event => {
     const list = event.currentTarget.closest('.ask-thread')
     const source = Array.from(list?.querySelectorAll<HTMLElement>('[data-message]') ?? [])
       .find(el => el.dataset.message === parent.id)

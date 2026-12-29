@@ -18,3 +18,20 @@ it.each([
   render(<ReplyLine parent={parent} link={{ id: 'a' }} author="Codex" />)
   expect(screen.getByRole('button')).toHaveTextContent('Codex · ' + shown)
 })
+
+it.each([
+  ['a short', 'https://a.test/b?token=c', 'https://a.test/b?token=c'],
+  ['a very long', 'https://a.test/' + 'b'.repeat(3_000) + '?token=c', 'https://a.test/' + 'b'.repeat(49) + '…' + 'b'.repeat(31) + '?token=c'],
+])('tells that %s address goes with the quote', (_, address, told) => {
+  const parent: RoomMessage = { id: 'a', role: 'speaker', text: `See [the site](${address}) now`, createdAt: '2026-12-22T00:00:00.000Z' }
+  const link = { id: 'a', range: [0, parent.text.length] } as const
+  for (const dismiss of [undefined, () => {}]) {
+    render(<ReplyLine parent={parent} link={link} author="Codex" dismiss={dismiss} />)
+    const line = dismiss ? screen.getByRole('group') : screen.getByRole('button')
+    expect(line).toHaveTextContent('Codex · See the site now')
+    const sent = `See [the site](${told}) now`
+    expect(screen.getByTitle(sent)).toHaveTextContent('Codex · See the site now')
+    expect(line).toHaveAccessibleDescription(sent)
+    cleanup()
+  }
+})
