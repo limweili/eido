@@ -444,6 +444,29 @@ it('goes on when one save of its closed Board fails', async () => {
   expect(texts()).toEqual(ALL_ANSWERS)
 })
 
+it('goes on when more than three saves of its closed Board fail, but never three in a row', async () => {
+  let failures = 0
+  let saves = 0
+  const { ended } = startConversation({
+    1: async () => {
+      useGraph.setState({
+        saveConversationProgress: (...progress) => {
+          saves += 1
+          if (saves % 2 === 0) return saveConversationProgress(...progress)
+          failures += 1
+          return Promise.reject(new Error('Synthetic save failure'))
+        },
+      })
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(failures).toBeGreaterThan(3)
+  await openAfterRestart('first')
+  expect(texts()).toEqual(ALL_ANSWERS)
+  expect(statuses()).toEqual(['done'])
+})
+
 it('keeps the earlier rounds when the person continues a Conversation and opens another Board', async () => {
   const { conversation, ended } = startConversation({}, { rounds: 2 })
   expect(await ended).toMatchObject({ status: 'done' })
