@@ -189,6 +189,7 @@ async function startEido() {
     choosePortableImportPath: async () => boardFile(),
     choosePortableRestorePath: async () => backupFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
+    utilityExitTimeoutMs: 30_000,
   })
   const route = withStepAroundEachMessage(() => eachMessage(), async (request: ProfileBridgeRequest) => {
     if (request.operation === 'commit-gui-projection') submittedSaves.push(request.requestId)
