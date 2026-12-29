@@ -90,7 +90,8 @@ beforeEach(async () => {
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
+  await lastPause
   cleanup()
   document.body.replaceChildren()
 })
@@ -145,9 +146,10 @@ async function typeWhile(request: () => Promise<unknown>, {
     }
   }
   const failures: unknown[] = []
+  const typing: Promise<void>[] = []
   let steps = 0
   let stepsAfterWait = 0
-  onEachProfileMessage(async () => {
+  const step = async () => {
     if (!requested) {
       agentEditEnds()!.then(() => { agentEditRuns = false }, (error) => failures.push(error))
       requested = request()
@@ -165,13 +167,22 @@ async function typeWhile(request: () => Promise<unknown>, {
     } catch (error) {
       failures.push(error)
     }
-    typeInSmallSteps().catch((error) => failures.push(error))
+    typing.push(typeInSmallSteps().catch((error) => { failures.push(error) }))
+  }
+  onEachProfileMessage(() => {
+    const running = step()
+    typing.push(running)
+    return running
   })
-  await agentAddsNote('first')
-  await requested
-  await besides
-  onEachProfileMessage(() => undefined)
-  await pause()
+  try {
+    await agentAddsNote('first')
+    await requested
+    await besides
+  } finally {
+    onEachProfileMessage(() => undefined)
+    for (const running of typing) await running
+    await pause()
+  }
   expect(typedWhileWaiting).toBeGreaterThan(LETTERS_WHILE_WAITING)
   return { typed, typedInNote, typedWhileWaiting, failures }
 }
@@ -257,13 +268,15 @@ it('keeps the text of the user and of an agent that changes the same Note while 
 it.each(REQUESTS)('loses at most the last letters when Eido crashes while the request to %s runs', async (_name, request) => {
   let crash!: () => void
   const crashes = new Promise<void>((resolve) => { crash = resolve })
-  typeWhile(request, { stepsBefore: 4, during: async () => { crash() } }).catch(() => undefined)
-  await crashes
+  const run = typeWhile(request, { stepsBefore: 4, during: async () => { crash() } })
+  await Promise.race([crashes, run.then(() => { throw new Error('The request ended before the crash') })])
   const typed = titleField.value.slice('Title'.length)
   cleanup()
   onEachProfileMessage(() => undefined)
   await startAgainAfterRefusedSave()
+  const { failures } = await run
 
+  expect(failures).toEqual([])
   await openFirst()
   const saved = shown().title!.slice('Title'.length)
   expect(saved.length).toBeGreaterThan(LETTERS_WHILE_WAITING)
