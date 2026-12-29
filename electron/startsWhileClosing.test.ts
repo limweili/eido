@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { readAskV3State } from '../src/brain/askMode'
 import { runInlineAnswer, runInlineChain, runInlineChat, runInlineDebate, runRound } from '../src/brain/askV3Runner'
-import { runConversation } from '../src/brain/conversationRunner'
+import { cancelConversation } from '../src/brain/conversationRunner'
 import { returnedConversationMessage, startConversation, startConversationVariations } from '../src/brain/conversationStarts'
 import { runFollowUp } from '../src/brain/followUpRunner'
 import { groupInputKey, liveRoomInput } from '../src/brain/roomInput'
@@ -15,7 +15,7 @@ import {
   useGraph,
   waitForActiveProfileTransition,
 } from '../src/graph/store'
-import { packagedTransferFreezeTokens } from '../src/graph/store/sharedState'
+import { closedBoard } from '../src/graph/store/profileSession'
 import type { Connection } from '../src/graph/types'
 import { onEachProfileMessage, restart, save, store, useLiveEido } from './fixtures/liveEido'
 import { request, requests, useStreamedAnswers } from './fixtures/streamedAnswers'
@@ -37,8 +37,11 @@ function eidoThatCanClose() {
   })
 }
 
+const { keepTranscriptMessage: keepMessage } = useGraph.getState()
+
 afterEach(() => {
   putOff()
+  useGraph.setState({ keepTranscriptMessage: keepMessage })
   onEachProfileMessage(() => undefined)
 })
 
@@ -280,23 +283,238 @@ it('lets only the speaker that is writing finish when a round of a group chat ru
   expect(askedIn(id)).toEqual(['First words @Two', 'Answer one', 'Answer two'])
 })
 
-it('never says that a message is saved when its Board cannot take it', async () => {
+async function sendsInConversation(addSource?: (conversationId: string) => void) {
+  const id = await finishedConversation()
+  addSource?.(id)
+  const { resultCardId, versions } = store().outputs[0]!
+  await save()
+  return {
+    send: () => startConversation(id, resultCardId, {
+      continueInVersionId: versions[0]!.id, leadingUserMessage: 'Typed words', rounds: 1,
+    }),
+    returned: () => returnedConversationMessage('first', resultCardId),
+  }
+}
+
+async function expectKeptOnce(returned: () => unknown) {
+  await restart()
+  if (store().currentIdeaId !== 'first') await store().loadIdea('first')
+  expect(refusedSaves).toEqual([])
+  expect(transcript()).toEqual(['First answer', 'Typed words'])
+  expect(store().outputs[0]!.versions[0]!.text.split('Typed words')).toHaveLength(2)
+  expect(store().runs.filter(({ status }) => status === 'running')).toEqual([])
+  expect(returned()).toBeUndefined()
+}
+
+const compactedGroup = (conversationId: string) => {
+  const group = add('group', 'Facts')
+  const fact = add('note', 'MADE-UP-FACT')
+  useGraph.setState(({ cards, connections }) => ({
+    cards: cards.map((card) => card.id === fact ? { ...card, groupId: group } : card),
+    connections: [...connections, link(group, conversationId, { meta: { groupMode: 'compress' } })],
+  }))
+}
+
+it('keeps a message in a Conversation when Eido closes while its Group is compacted', async () => {
+  const closing = eidoThatCanClose()
+  const { send, returned } = await sendsInConversation(compactedGroup)
+  const ended = send()
+  await request(1)
+  await begin()
+  await lastSave(closing)
+  await ended
+  expect(requests).toHaveLength(2)
+  await expectKeptOnce(returned)
+})
+
+it('keeps a message in a Conversation that is sent in the same instant as the close', async () => {
+  const closing = eidoThatCanClose()
+  const { send, returned } = await sendsInConversation()
+  const ended = send()
+  void begin()
+  await lastSave(closing)
+  await ended
+  expect(requests).toHaveLength(1)
+  await expectKeptOnce(returned)
+})
+
+it.each([
+  ['made', () => store().createIdea('Made-up Board')],
+  ['copied', () => store().duplicateIdea('first')],
+  ['opened', () => store().loadIdea('second')],
+])('keeps a message in a Conversation that is sent during the close while a Board is %s', async (_what, change) => {
+  const closing = eidoThatCanClose()
+  const { send, returned } = await sendsInConversation()
+  const sends: Promise<unknown>[] = []
+  await begin()
+  const changed = change()
+  sends.push(send())
+  await lastSave(closing)
+  await changed
+  await Promise.all(sends)
+  expect(requests).toHaveLength(1)
+  await expectKeptOnce(returned)
+})
+
+it('keeps a message once, also through Undo, and answers the next one when the close is put off', async () => {
+  eidoThatCanClose()
+  const { send, returned } = await sendsInConversation(compactedGroup)
+  const kept = ['First answer', 'Typed words']
+  const note = store().addCard('note', { x: 0, y: 900 })
+  const ended = send()
+  await request(1)
+  void begin()
+  putOff()
+  await ended
+  expect([transcript(), returned()]).toEqual([kept, undefined])
+
+  const steps = store().undoStack.length
+  store().undo()
+  store().undo()
+  expect([store().graph().cardById(note), transcript()]).toEqual([undefined, kept])
+  while (store().undoStack.length) store().undo()
+  expect(store().outputs).toEqual([])
+  for (let step = 0; step < steps; step += 1) store().redo()
+  expect(transcript()).toEqual(kept)
+  await save()
+  await restart()
+  store().undo()
+  expect(transcript()).toEqual(kept)
+  expect(refusedSaves).toEqual([])
+
+  const next = send()
+  await answered(Promise.resolve(), 'Made-up summary')
+  await answered(next, 'Second answer')
+  expect(transcript()).toEqual([...kept, 'Typed words', 'Second answer'])
+})
+
+it('writes no message again when Eido closes after it was saved', async () => {
+  const closing = eidoThatCanClose()
+  const { send } = await sendsInConversation()
+  const keepTranscriptMessage = vi.fn(store().keepTranscriptMessage)
+  useGraph.setState({ keepTranscriptMessage })
+  const ended = send()
+  await request(1)
+  await begin()
+  await lastSave(closing)
+  await ended
+  expect(keepTranscriptMessage).not.toHaveBeenCalled()
+})
+
+it('lets the close wait until a message is written', async () => {
+  eidoThatCanClose()
+  const { send } = await sendsInConversation(compactedGroup)
+  let write!: (isKept: boolean) => void
+  useGraph.setState({ keepTranscriptMessage: () => new Promise((resolve) => { write = resolve }) })
+  void send()
+  await request(1)
+  let hasStopped = false
+  const stopped = begin().then(() => { hasStopped = true })
+  await new Promise((resolve) => { setTimeout(resolve, 50) })
+  expect(hasStopped).toBe(false)
+  write(true)
+  await stopped
+})
+
+it('closes and saves the rest when a message cannot be written', async () => {
+  const closing = eidoThatCanClose()
+  const { send, returned } = await sendsInConversation(compactedGroup)
+  useGraph.setState({ keepTranscriptMessage: async () => { throw new Error('Made-up failure') } })
+  const ended = send()
+  await request(1)
+  const note = add('note', 'Written during the Send')
+  await begin()
+  await lastSave(closing)
+  await ended
+  expect(returned()).toBe('Typed words')
+  await restart()
+  expect([textOf(note), transcript()]).toEqual(['Written during the Send', ['First answer']])
+})
+
+it('keeps a message in a Conversation whose Board was left while its Group is compacted', async () => {
+  const closing = eidoThatCanClose()
+  const { send, returned } = await sendsInConversation(compactedGroup)
+  const ended = send()
+  await request(1)
+  await store().loadIdea('second')
+  const changedAt = () => store().ideas.find(({ id }) => id === 'first')!.updatedAt
+  const changedBefore = changedAt()
+  await begin()
+  expect(closedBoard('first')!.outputs[0]!.versions[0]!.text).toContain('Typed words')
+  expect(changedAt() > changedBefore).toBe(true)
+  await lastSave(closing)
+  await ended
+  expect(requests).toHaveLength(2)
+  await expectKeptOnce(returned)
+})
+
+it.each([
+  ['open', () => undefined],
+  ['left', () => void store().loadIdea('second')],
+].flatMap(([board, leave]) => [1, 2, 3, 4, 5, 6, 7, 8].map((step) => [step, board, leave] as const)))(
+  'keeps a message once when Eido closes at step %i of a Send on a Board that is %s',
+  async (closeAt, _board, leave) => {
+    const closing = eidoThatCanClose()
+    const { send, returned } = await sendsInConversation()
+    let step = 0
+    let closed: Promise<unknown> | undefined
+    onEachProfileMessage(() => {
+      step += 1
+      if (step === closeAt) closed = begin().then(() => lastSave(closing))
+    })
+    const ended = send()
+    ;(leave as () => void)()
+    await vi.waitFor(() => expect(closed ?? requests[1]).toBeDefined())
+    closed ??= begin().then(() => lastSave(closing))
+    await closed
+    await ended
+    onEachProfileMessage(() => undefined)
+    await restart()
+    if (store().currentIdeaId !== 'first') await store().loadIdea('first')
+    expect(refusedSaves).toEqual([])
+    expect(transcript()?.filter(Boolean)).toEqual(['First answer', 'Typed words'])
+    expect(returned()).toBeUndefined()
+  },
+)
+
+it('gives a message back once when the person stops a Conversation while its Group is compacted', async () => {
+  const { send, returned } = await sendsInConversation(compactedGroup)
+  const ended = send()
+  await request(1)
+  cancelConversation(store().cards.find(({ kind }) => kind === 'conversation')!.id)
+  await ended
+  expect([transcript(), returned()]).toEqual([['First answer'], 'Typed words'])
+})
+
+it('keeps a message in a Conversation when the AI that compacts its Group does not stop', async () => {
+  const closing = eidoThatCanClose()
+  const { send, returned } = await sendsInConversation(compactedGroup)
+  let isAsked = false
+  vi.stubGlobal('fetch', () => {
+    isAsked = true
+    return new Promise(() => undefined)
+  })
+  void send()
+  await vi.waitFor(() => expect(isAsked).toBe(true))
+  await begin()
+  await lastSave(closing)
+  await expectKeptOnce(returned)
+})
+
+it.each([
+  ['its version is gone', () => useGraph.setState({ outputs: [] })],
+  ['its Board takes no change', () => freezeProfileRendererMutationAdmissionForUpdate()],
+])('gives a message back and never says that it is saved when %s', async (_what, prevent) => {
   eidoThatCanClose()
   const id = await finishedConversation()
-  const continueInVersionId = store().outputs[0]!.versions[0]!.id
+  const { resultCardId, versions } = store().outputs[0]!
   await save()
   await begin()
-  const onMessageSaved = vi.fn()
-  const send = () => runConversation(id, {
-    ideaId: 'first', continueInVersionId, leadingUserMessage: 'Typed words', rounds: 1, onMessageSaved,
+  prevent()
+  await startConversation(id, resultCardId, {
+    continueInVersionId: versions[0]!.id, leadingUserMessage: 'Typed words', rounds: 1,
   })
-  const boardExport = Symbol('synthetic-export')
-  packagedTransferFreezeTokens.add(boardExport)
-  await expect(send()).resolves.toMatchObject({ status: 'canceled' })
-  packagedTransferFreezeTokens.delete(boardExport)
-  await store().loadIdea('second')
-  await expect(send()).resolves.toMatchObject({ status: 'canceled' })
-  expect(onMessageSaved).not.toHaveBeenCalled()
+  expect(returnedConversationMessage('first', resultCardId)).toBe('Typed words')
 })
 
 it.each([
