@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { researchJobOf } from '../src/brain/researchJobMeta'
+import { createSourceContextSnapshot, sourceChangeStatus } from '../src/brain/sourceContext'
 import { useGraph } from '../src/graph/store'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { ConversationProvenance, OutputVersion } from '../src/graph/types'
@@ -17,6 +18,7 @@ import {
 const { refusedSaves } = useLiveEido()
 
 const BOARD = 'first'
+const BOARD_NOTE = 'first-note'
 
 const talk: ConversationProvenance = {
   settings: { topic: 'Fruit', style: 'debate', turnsPerParticipant: 1 },
@@ -427,6 +429,60 @@ it.each([
   expect(output!.versions).toHaveLength(count)
   expect(output!.chosenVersionId).toBe(output!.versions[0]!.id)
   expect(store().runs.map(({ status }) => status)).toEqual(['done', keptText ? 'failed' : 'canceled'])
+})
+
+const copies = [
+  ['a duplicated Board', () => store().duplicateCurrentIdea()],
+  ['an imported Board', async () => {
+    whenChoosingAnExportFile(async () => boardFile())
+    expect(await store().exportIdea(BOARD)).toBe(true)
+    expect(await store().importIdeaFromNative()).toBe(true)
+  }],
+] as const
+
+it.each(copies)('makes %s while a Group summary has no text yet', async (_name, copy) => {
+  const groupId = store().createGroupFromSelection([BOARD_NOTE, store().addCard('note', { x: 900, y: 0 })])!
+  const { runId } = store().beginGroupDigestRun(groupId, {
+    text: 'Made-up summary', model: 'made-up-model', provider: store().settings.provider,
+    usedCardIds: [BOARD_NOTE], usedConnectionIds: [], digestKey: 'made-up-key',
+  })
+  await copy()
+
+  expect(store().currentIdeaId).not.toBe(BOARD)
+  expect(store().cards.filter(({ kind }) => kind === 'group')).toHaveLength(1)
+  expect(store().runs).toMatchObject([{ status: 'canceled' }])
+  expect(store().outputs.flatMap(({ versions }) => versions)).toEqual([])
+  await store().loadIdea(BOARD)
+  expect(run(runId)?.status).toBe('running')
+  expect(refusedSaves).toEqual([])
+})
+
+it.each(copies)('keeps an answer up to date in %s when a variation of its source has no text yet', async (_name, copy) => {
+  await answered()
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const sourceId = store().outputs[0]!.resultCardId
+  const nextId = store().addCard('askAi', { x: 1800, y: 0 })
+  const next = store().beginRun(nextId, {
+    text: 'Made-up follow-up', model: 'made-up-model',
+    usedCardIds: [sourceId], usedConnectionIds: [], modIds: [], appliedMods: [],
+    sourceContext: createSourceContextSnapshot(store().snapshot(), [{ cardId: sourceId }], { ownerCardId: nextId }),
+  })
+  await store().finishRun(next.runId, BOARD, { finalText: 'Pear' })
+  const isUpToDate = () => {
+    const pear = store().outputs.flatMap(({ versions }) => versions).find(({ text }) => text === 'Pear')!
+    return sourceChangeStatus(store().snapshot(), pear) === null
+  }
+  expect(isUpToDate()).toBe(true)
+  store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  expect(isUpToDate()).toBe(false)
+  await copy()
+
+  expect(store().currentIdeaId).not.toBe(BOARD)
+  expect(isUpToDate()).toBe(true)
+  expect(refusedSaves).toEqual([])
 })
 
 it('says in an imported Board why a Conversation failed', async () => {
