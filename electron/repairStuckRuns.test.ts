@@ -1,0 +1,278 @@
+import { expect, it } from 'vitest'
+import { useGraph } from '../src/graph/store'
+import { packagedProfilePersistence } from '../src/graph/store/profileSession'
+import type { ConversationProvenance, OutputVersion } from '../src/graph/types'
+import { agentAddsNote, restart, save, store, useLiveEido } from './fixtures/liveEido'
+
+const { refusedSaves } = useLiveEido()
+
+const BOARD = 'first'
+
+function start() {
+  const askId = store().addCard('askAi', { x: 900, y: 0 })
+  return store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+}
+
+const run = (id: string) => store().runs.find((item) => item.id === id)
+const version = (id: string) => store().outputs.flatMap(({ versions }) => versions).find((item) => item.id === id)
+
+async function leaveRunning(runId: string, change: (version: OutputVersion) => OutputVersion = (item) => item) {
+  useGraph.setState(({ runs, outputs }) => ({
+    runs: runs.map((item) => {
+      if (item.id !== runId) return item
+      const { finishedAt: _finishedAt, errorMessage: _errorMessage, ...left } = item
+      return { ...left, status: 'running' }
+    }),
+    outputs: outputs.map((output) => ({ ...output, versions: output.versions.map(change) })),
+  }))
+  store().setCardText('first-note', `Typed while ${runId} was left running`)
+  await save()
+}
+
+async function answered(text = 'Apple, pear') {
+  const begun = start()
+  store().appendVersionText(begun.versionId, text, BOARD)
+  await store().finishRun(begun.runId, BOARD)
+  return begun
+}
+
+it('gives a run that was left running its recorded end when Eido starts, and saves it', async () => {
+  const { runId, versionId } = await answered()
+  const [ended, answer] = [run(runId), version(versionId)]
+  await leaveRunning(runId)
+  await restart()
+
+  expect(run(runId)).toEqual(ended)
+  expect(version(versionId)).toEqual(answer)
+  expect(store().undoStack).toEqual([])
+
+  const events = store().intentLog.length
+  store().setCardText('first-note', 'Typed after the repair')
+  await save()
+  await restart()
+  expect(run(runId)).toEqual(ended)
+  expect(store().intentLog.filter(({ type }) => type === 'run.completed')).toHaveLength(1)
+  expect(store().intentLog.length).toBeGreaterThanOrEqual(events)
+  expect(refusedSaves).toEqual([])
+})
+
+it('marks a stopped answer as stopped and keeps its text', async () => {
+  const { runId, versionId } = start()
+  store().appendVersionText(versionId, 'Half', BOARD)
+  await store().cancelRun(runId, BOARD)
+  const ended = run(runId)
+  await leaveRunning(runId, ({ provisional: _provisional, provisionalReason: _reason, ...item }) => item)
+  await restart()
+
+  expect(run(runId)).toEqual(ended)
+  expect(version(versionId)).toMatchObject({ text: 'Half', provisional: true, provisionalReason: 'canceled' })
+})
+
+it('gives a failed run its message back', async () => {
+  const { runId } = start()
+  await store().failRun(runId, 'Made-up failure', BOARD)
+  const ended = run(runId)
+  expect(ended?.errorMessage).toBeTruthy()
+  await leaveRunning(runId)
+  await restart()
+
+  expect(run(runId)).toEqual(ended)
+})
+
+it('gives each of two stuck runs its own end', async () => {
+  const done = await answered()
+  const stopped = start()
+  store().appendVersionText(stopped.versionId, 'Half', BOARD)
+  await store().cancelRun(stopped.runId, BOARD)
+  const ended = store().runs
+  await leaveRunning(done.runId)
+  await leaveRunning(stopped.runId)
+  await restart()
+
+  expect(store().runs).toEqual(ended)
+  expect(version(done.versionId)?.provisional).toBeUndefined()
+  expect(version(stopped.versionId)?.provisionalReason).toBe('canceled')
+})
+
+it.each([
+  ['goes back to the whole answer', false], ['stays with a broken-off answer that is kept', true],
+] as const)('%s when a variation broke off', async (_name, accepted) => {
+  const whole = await answered()
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const { runId, versionId } = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  await store().failRun(runId, 'errConnectionLost', BOARD, { keptText: 'Half' })
+  const broken = version(versionId)
+  expect(store().outputs[0]!.chosenVersionId).toBe(whole.versionId)
+  useGraph.setState(({ outputs }) => ({ outputs: outputs.map((output) => ({ ...output, chosenVersionId: versionId })) }))
+  await leaveRunning(runId, ({ provisional: _provisional, provisionalReason: _reason, ...item }) => (
+    accepted && item.id === versionId ? { ...item, accepted } : item
+  ))
+  await restart()
+
+  expect(version(versionId)).toEqual(accepted ? { ...broken, accepted } : broken)
+  expect(store().outputs[0]!.chosenVersionId).toBe(accepted ? versionId : whole.versionId)
+})
+
+it.each([
+  ['a stopped answer', async (runId: string) => { await store().cancelRun(runId, BOARD, { finalText: 'Half' }) }, 0],
+  ['another broken-off answer', async (runId: string) => { await store().failRun(runId, 'errConnectionLost', BOARD, { keptText: 'Half' }) }, 1],
+] as const)('keeps %s chosen that the person chose before', async (_name, end, stuck) => {
+  const first = start()
+  await end(first.runId)
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const second = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  store().appendVersionText(second.versionId, 'Whole', BOARD)
+  await store().finishRun(second.runId, BOARD)
+  const third = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  await store().cancelRun(third.runId, BOARD, { finalText: 'Third' })
+  store().chooseVersion(store().outputs[0]!.id, first.versionId)
+  await leaveRunning([first, third][stuck]!.runId)
+  await restart()
+
+  expect(run([first, third][stuck]!.runId)?.status).not.toBe('running')
+  expect(store().outputs[0]!.chosenVersionId).toBe(first.versionId)
+})
+
+it('says again why a Conversation failed', async () => {
+  const conversation: ConversationProvenance = {
+    settings: { topic: 'Fruit', style: 'debate', turnsPerParticipant: 1 },
+    participants: [], sharedContext: [], topLevelMods: [], turns: [],
+  }
+  const cardId = store().addCard('askAi', { x: 900, y: 0 })
+  const { runId, versionId } = store().beginConversationRun(cardId, {
+    model: store().settings.model, provider: store().settings.provider, usedCardIds: [], usedConnectionIds: [], conversation,
+  })
+  store().appendTranscriptMessage(versionId, {
+    id: 'message-1', speakerKind: 'participant', speakerName: 'One', text: 'First turn', streaming: true,
+  })
+  store().finishTranscriptMessage(versionId, 'message-1')
+  await store().failRun(runId, 'errConnectionLost', BOARD)
+  const failed = version(versionId)
+  expect(failed?.provisionalMessage).toBe('errConnectionLost')
+  await leaveRunning(runId, ({ provisional: _provisional, provisionalReason: _reason, provisionalMessage: _message, ...item }) => item)
+  await restart()
+
+  expect(version(versionId)).toEqual(failed)
+})
+
+it.each<[string, () => Promise<string>]>([
+  ['never ended', async () => {
+    const { runId, versionId } = start()
+    store().appendVersionText(versionId, 'Half', BOARD)
+    return runId
+  }],
+  ['finished, but its text is gone', async () => {
+    const { runId } = await answered()
+    await leaveRunning(runId, (item) => ({ ...item, text: ' ' }))
+    return runId
+  }],
+  ['finished, but its Result is gone', async () => {
+    const { runId } = await answered()
+    store().deleteCard(store().outputs[0]!.resultCardId)
+    await leaveRunning(runId)
+    return runId
+  }],
+])('leaves a run alone that %s, and Stop still ends it', async (_name, prepare) => {
+  const runId = await prepare()
+  await save()
+  const shown = store().outputs
+  await restart()
+
+  expect(run(runId)?.status).toBe('running')
+  expect(store().outputs).toEqual(shown)
+  await store().cancelRun(runId, BOARD)
+  expect(run(runId)?.status).toBe('canceled')
+})
+
+it('repairs another Board when the person opens it', async () => {
+  const { runId } = await answered()
+  const ended = run(runId)
+  await leaveRunning(runId)
+  await save()
+  await store().loadIdea('second')
+  await restart()
+  expect(store().currentIdeaId).toBe('second')
+
+  await store().loadIdea(BOARD)
+  expect(run(runId)).toEqual(ended)
+})
+
+it('leaves a run alone that was continued after its end and then cut off', async () => {
+  const conversation: ConversationProvenance = {
+    settings: { topic: 'Fruit', style: 'debate', turnsPerParticipant: 1 },
+    participants: [], sharedContext: [], topLevelMods: [], turns: [],
+  }
+  const cardId = store().addCard('askAi', { x: 900, y: 0 })
+  const { runId, versionId } = store().beginConversationRun(cardId, {
+    model: store().settings.model, provider: store().settings.provider, usedCardIds: [], usedConnectionIds: [], conversation,
+  })
+  store().appendTranscriptMessage(versionId, {
+    id: 'message-1', speakerKind: 'participant', speakerName: 'One', text: 'First turn', streaming: true,
+  })
+  store().finishTranscriptMessage(versionId, 'message-1')
+  store().finishConversationRun(runId)
+  store().continueConversationRun(cardId, versionId, conversation)
+  await save()
+  await restart()
+
+  expect(run(runId)?.status).toBe('running')
+})
+
+it('leaves a later end alone when the person opens the Board again', async () => {
+  const { runId } = await answered()
+  await leaveRunning(runId)
+  await restart()
+  useGraph.setState(({ runs }) => ({ runs: runs.map((item) => ({ ...item, status: 'canceled' as const })) }))
+  store().setCardText('first-note', 'Typed later')
+  await save()
+
+  await store().loadIdea('second')
+  await store().loadIdea(BOARD)
+
+  expect(run(runId)?.status).toBe('canceled')
+})
+
+it('changes no run after the start of Eido', async () => {
+  await leaveRunning((await answered()).runId)
+  await restart()
+  const { runId } = await answered()
+  await leaveRunning(runId)
+  await save()
+
+  await packagedProfilePersistence()!.hydrate()
+  await store().loadIdea('second')
+  await store().loadIdea(BOARD)
+  await agentAddsNote(BOARD)
+
+  expect(run(runId)?.status).toBe('running')
+})
+
+it('keeps the repaired end when an agent edits the Board before it is saved', async () => {
+  const { runId } = await answered()
+  const ended = run(runId)
+  await leaveRunning(runId)
+  await restart()
+  const cards = store().cards.length
+
+  await expect(agentAddsNote(BOARD)).rejects.toThrow('conflict')
+  await agentAddsNote(BOARD)
+
+  expect(store().cards).toHaveLength(cards + 1)
+  expect(run(runId)).toEqual(ended)
+  await save()
+  await restart()
+  expect(run(runId)).toEqual(ended)
+  expect(refusedSaves).toEqual([])
+})
