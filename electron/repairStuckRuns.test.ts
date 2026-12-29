@@ -549,3 +549,20 @@ it('shows no empty answer for a run without text in a restored backup', async ()
   expect(store().outputs[0]).toMatchObject({ chosenVersionId: whole.versionId, versions: [{ id: whole.versionId }] })
   expect(store().outputs[0]!.versions).toHaveLength(1)
 })
+
+it('goes back to a kept broken-off answer when the later variation is half written and none is whole', async () => {
+  const first = start()
+  await store().failRun(first.runId, 'errConnectionLost', BOARD, { keptText: 'Kept half' })
+  store().setVersionAccepted(store().outputs[0]!.id, first.versionId, true)
+  const askId = store().cards.find(({ kind }) => kind === 'askAi')!.id
+  const { versionId } = store().beginRun(askId, {
+    text: 'Made-up question', model: 'made-up-model',
+    usedCardIds: [askId], usedConnectionIds: [], modIds: [], appliedMods: [],
+  })
+  store().appendVersionText(versionId, 'Broken', BOARD)
+  await save()
+  await restart()
+
+  expect(store().outputs[0]!.versions.map(({ text }) => text)).toEqual(['Kept half', 'Broken'])
+  expect(store().outputs[0]!.chosenVersionId).toBe(first.versionId)
+})

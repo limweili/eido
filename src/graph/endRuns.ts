@@ -52,7 +52,8 @@ export function withRunsEnded(
     const staysChosen = versionsLeft.some(({ id }) => id === chosenVersionId && !brokenOff.has(id))
     if (staysChosen) return { ...marked, chosenVersionId }
     const whole = versionsLeft.filter((version) => !brokenOff.has(version.id) && !isCutOffVersion(version))
-    const nextChosenId = (whole[whole.length - 1] ?? versionsLeft[versionsLeft.length - 1])?.id
+    const kept = versionsLeft.filter(({ accepted }) => accepted)
+    const nextChosenId = (whole[whole.length - 1] ?? kept[kept.length - 1] ?? versionsLeft[versionsLeft.length - 1])?.id
     return nextChosenId === undefined ? marked : { ...marked, chosenVersionId: nextChosenId }
   }
   return {
