@@ -47,6 +47,15 @@ let agentWaitMs: number | undefined
 let chooseExportFile: () => Promise<string | undefined> = async () => undefined
 let eachMessage: () => void | Promise<void> = () => undefined
 
+export function oneAfterTheOther(step: () => void | Promise<void>) {
+  let last = Promise.resolve()
+  return () => {
+    const turn = last.then(step)
+    last = turn.catch(() => undefined)
+    return turn
+  }
+}
+
 export function onEachProfileMessage(step: typeof eachMessage) {
   eachMessage = step
 }
@@ -154,13 +163,15 @@ async function startEido() {
     chooseIdeaExportPath: () => chooseExportFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
   })
+  const beforeRequest = oneAfterTheOther(() => eachMessage())
+  const beforeResponse = oneAfterTheOther(() => eachMessage())
   const bridge = createInstalledProfileBridge(async (_channel, request) => {
-    await eachMessage()
+    await beforeRequest()
     const { operation, requestId } = request as ProfileBridgeRequest
     if (operation === 'commit-gui-projection') submittedSaves.push(requestId)
     const response = await host.route(request as ProfileBridgeRequest)
     if (!response.ok && response.operation === 'commit-gui-projection') refusedSaves.push(response.error.code)
-    await eachMessage()
+    await beforeResponse()
     return response
   })
   resetGraphPersistenceForTests()
