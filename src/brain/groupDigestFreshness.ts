@@ -148,7 +148,7 @@ export function imagesNotInSummaryLine(board: SavedBoard, group: Card, members: 
   const images = groupContentMembers(members).flatMap(sendableAssets).filter((asset) => asset.kind === 'image')
   if (!images.length) return ''
   const summary = chosenDigestVersion(board.outputs.find((output) => output.resultCardId === group.id))
-  const run = summary?.digestKey ? board.runs.find((candidate) => candidate.id === summary.fromRunId) : undefined
+  const run = summary ? board.runs.find((candidate) => candidate.id === summary.fromRunId) : undefined
   const { provider, model } = cardAiSettingsForBoard(board, group)
   const missing = run
     ? images.filter((image) => saysImagesNotSent(run.compiledInstruction, [image]))

@@ -810,6 +810,20 @@ describe('Debate mode', () => {
     expectNoAiWork()
   })
 
+  it('gives no reason about pictures when a Compacted Group is sent in full because it holds a private Card', async () => {
+    const user = userEvent.setup()
+    seed([ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'growth'), seat('seat-b', 'openai/gpt-5', 'quality')] }),
+      note('growth', 'Growth note', 'Position.', { groupId: 'crew' }), note('quality', 'Quality note', 'Doubts.'),
+      card('crew', 'group', '', { title: 'Launch crew' }), note('fact', 'Crew fact', 'Crew fact text.', { groupId: 'crew' })],
+    [feed('w-growth', 'growth', 'ask'), feed('w-quality', 'quality', 'ask'), feed('w-crew', 'crew', 'ask', { meta: { groupMode: 'compress' } })])
+    openAsk()
+    const crew = row('wire:w-crew')
+    await user.click(disclosure(crew))
+    expect(crew).toHaveTextContent('Crew fact text.')
+    expect(crew).not.toHaveTextContent(words.groupOnlyImages)
+    closeAll()
+  })
+
   it('lists an image on a Mod inside a shared Group', async () => {
     const user = userEvent.setup()
     const picture = { id: 'pic', kind: 'image' as const, name: 'tone.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }

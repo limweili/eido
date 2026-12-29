@@ -21,9 +21,11 @@ vi.mock('../../brain/openRouterCatalog', async (importOriginal) => ({
   ensureOpenRouterCatalogFresh: vi.fn(async () => {}),
 }))
 
+import { followUpModel } from '../../brain/cardAiSettings'
 import { runConversation } from '../../brain/conversationRunner'
 import { planAiExecution } from '../../brain/executionPlan'
 import { materializeFollowUpInput } from '../../brain/followUpInputs'
+import { groupModeToSend } from '../../brain/groupDigestFreshness'
 import { streamCompletionWithAccess } from '../../brain/openRouter'
 import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from '../../brain/openRouterCatalog'
 import { runCard, runGroupCompression } from '../../brain/runEngine'
@@ -144,6 +146,14 @@ describe('a follow-up on a Result', () => {
     expect([preview, composer, receipt()].join()).not.toContain('Not sent')
   })
 
+  it('uses the model of the Card when the Card has one, and else the model of the run', () => {
+    const settings = { ...useGraph.getState().settings, provider: 'openrouter' as const, model: 'maker/board' }
+    const run = { provider: 'openrouter' as const, model: BLIND }
+    expect(followUpModel(run, { model: SEES }, settings)).toBe(SEES)
+    expect(followUpModel(run, {}, settings)).toBe(BLIND)
+    expect(followUpModel({ ...run, provider: 'codex' }, {}, settings)).toBe('maker/board')
+  })
+
   it('judges the receipt by the day of the message', async () => {
     const { receipt } = await followUp()
     const age = (days: number) => act(() => useGraph.setState((state) => ({
@@ -187,6 +197,28 @@ describe('a Compacted Group whose own model reads only text', () => {
       .toMatchObject({ ok: true, input: { assets: [{ name: 'one.png' }, { name: 'two.png' }] } })
   })
 
+  it.each<[string, Card[], string]>([
+    ['only images', [card('a', 'note', '', { assets: [picture('a.png')] }), card('b', 'note', '')], 'full'],
+    ['only images and a damaged Card', [card('a', 'note', '', { assets: [picture('a.png')] }),
+      card('b', 'note', 'Old text.', { meta: { unreadable: { reason: 'damaged', records: [] } } })], 'full'],
+    ['an image and text', [card('a', 'note', 'Text.', { assets: [picture('a.png')] })], 'compress'],
+    ['an image and a file', [card('a', 'note', '', { assets: [picture('a.png'), { ...picture('b.pdf'), kind: 'file' }] })], 'compress'],
+    ['an image and an answer', [card('a', 'note', '', { assets: [picture('a.png')] }), card('b', 'result', '')], 'compress'],
+    ['nothing', [card('a', 'note', '')], 'compress'],
+  ])('is sent as it should be when it holds %s', (_name, members, mode) => {
+    const crew = card('crew', 'group', '', { model: BLIND })
+    board([crew, ...members], [])
+    expect(groupModeToSend(useGraph.getState().snapshot(), crew, members, 'compress')).toBe(mode)
+  })
+
+  it('has no note about its summary when it is sent in full', async () => {
+    group(SEES, ['Ship on Friday.', ''])
+    useGraph.setState((state) => ({ connections: state.connections.map((wire) => ({ ...wire, meta: { groupMode: 'full' } })) }))
+    expect(await runCard('ask')).toMatchObject({ ok: true })
+    expect(sent.map(({ images }) => images)).toEqual([['one.png', 'two.png']])
+    expect(sent[0]!.instruction).not.toContain('cannot read pictures')
+  })
+
   it('tells an answering AI that reads only text which images there are', async () => {
     group(BLIND)
     expect(openContext()).toContain('Not sent, because Blind can’t read pictures: one.png, two.png')
@@ -219,6 +251,8 @@ describe('a Compacted Group whose own model reads only text', () => {
     expect(sent[2]!.instruction).toBe(sent[1]!.instruction)
     expect(sent[1]!.instruction).toContain('summarized="true"')
     expect(sent[1]!.instruction).not.toContain('cannot read pictures')
+    expect(await runGroupCompression('crew')).toMatchObject({ ok: false, message: 'groupOnlyImages' })
+    expect(sent).toHaveLength(3)
   })
 
   it('offers no summary in the Group details', async () => {

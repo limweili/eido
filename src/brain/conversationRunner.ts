@@ -928,6 +928,16 @@ async function runConversationVariation(
         turnNumber: turn.currentTurn,
       })
       useGraph.getState().appendTranscriptMessage(versionId, message)
+      let unwrittenText = ''
+      let restarted = false
+      const writeAnswer = () => {
+        if (!mayWrite() || !isProfileMutationAdmitted()) return
+        if (restarted) useGraph.getState().resetTranscriptMessage(versionId, message.id)
+        if (unwrittenText) useGraph.getState().appendTranscriptChunk(versionId, message.id, unwrittenText)
+        restarted = false
+        unwrittenText = ''
+      }
+
       const providerModelId = resolveProfileReviewModel(
         participant.model || defaultModel,
       )
@@ -941,16 +951,6 @@ async function runConversationVariation(
         totalTurns: turn.totalTurns,
         instruction: sent.instruction,
       })
-
-      let unwrittenText = ''
-      let restarted = false
-      const writeAnswer = () => {
-        if (!mayWrite() || !isProfileMutationAdmitted()) return
-        if (restarted) useGraph.getState().resetTranscriptMessage(versionId, message.id)
-        if (unwrittenText) useGraph.getState().appendTranscriptChunk(versionId, message.id, unwrittenText)
-        restarted = false
-        unwrittenText = ''
-      }
 
       try {
         await executionBatch.runProvider(
