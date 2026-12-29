@@ -32,6 +32,11 @@ export function unmarkPackagedBoardDeleting(id: string): void {
   notifyPackagedDeletingWaiters(id)
 }
 
+export function endWaitingBoardDeletes(): void {
+  for (const id of packagedInFlightDeleteIds) unmarkPackagedBoardDeleting(id)
+  packagedInFlightDeleteIds.clear()
+}
+
 export function isBoardDeletingForCatalogOp(id: string, opSeq: number): boolean {
   if (!packagedDeletingIds.has(id)) return false
   const deleteSeq = packagedDeletingAdmissionSeq.get(id)

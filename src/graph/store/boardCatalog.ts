@@ -577,15 +577,13 @@ export function createBoardCatalogActions(
         const wasAlreadyDeleting = packagedDeletingIds.has(id)
         const wasActiveAtCall = id === get().currentIdeaId
         const replacedCountAtCall = shared.allBoardsReplacedCount
+        const boardsWereReplaced = () => replacedCountAtCall !== shared.allBoardsReplacedCount
         if (wasActiveAtCall) stopCurrentBoardFollowUps()
         flushLiveText()
         markPackagedBoardDeleting(id, opSeq)
         packagedInFlightDeleteIds.add(id)
         const executePackagedDelete = async (handoffToTransition?: () => void) => {
-          if (replacedCountAtCall !== shared.allBoardsReplacedCount) {
-            unmarkPackagedBoardDeleting(id)
-            return
-          }
+          if (boardsWereReplaced()) return
           await withIdeaLock(id, async () => {
             set({ saveState: 'saving' })
             let deleteSubmitted = false
@@ -671,8 +669,10 @@ export function createBoardCatalogActions(
             }
           })
         } finally {
-          packagedInFlightDeleteIds.delete(id)
-          notifyPackagedDeletingWaiters(id)
+          if (!boardsWereReplaced()) {
+            packagedInFlightDeleteIds.delete(id)
+            notifyPackagedDeletingWaiters(id)
+          }
         }
         return
       }

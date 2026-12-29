@@ -23,7 +23,7 @@ import {
   stagedModOrigins,
   shared,
 } from './sharedState'
-import { enqueueStoreCatalogOp } from './catalogQueue'
+import { endWaitingBoardDeletes, enqueueStoreCatalogOp } from './catalogQueue'
 import type { FollowUpDestinations } from './followUps'
 import type { ProfileAuthority } from './profileAuthority'
 import type { ProfileRoomChecks } from './profileRoom'
@@ -107,6 +107,7 @@ export function createBoardTransferActions(
                 return false
               }
               shared.allBoardsReplacedCount += 1
+              endWaitingBoardDeletes()
               get().undoStagedIdeaDelete()
               if (shared.packagedHydrationApplySeq === hydrationSeqBefore) {
                 cancelDeferredPackagedProfileCapture()

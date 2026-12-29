@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { isBoardDeletionInFlight } from '../src/graph/store/catalogQueue'
 import {
   expectSavedAndKeptAfterRestart,
   onEachProfileMessage,
@@ -66,6 +67,45 @@ it('lets the user open and delete a Board again after the restore brought it bac
   expect(store().currentIdeaId).toBe('second')
   await store().deleteIdea('second')
 
+  expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it.each<[string, () => Promise<unknown>, () => void]>([
+  ['delete', () => store().deleteIdea('second'), () => expect(hasBoard('second')).toBe(false)],
+  ['rename', () => store().renameIdea('second', 'Renamed'), () => expect(boardNames()).toContain('Renamed')],
+  ['copy', () => store().duplicateIdea('second', 'Copy'), () => expect(boardNames()).toContain('Copy')],
+  ['open', () => store().loadIdea('second'), () => expect(store().currentIdeaId).toBe('second')],
+])('lets the user %s a Board that the restore just brought back, while an earlier delete of it still waits', async (_name, change, expectResult) => {
+  const copyId = await earlierCopy()
+  let earlierChanges: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => {
+    earlierChanges = Promise.all([store().createIdea('Added'), store().deleteIdea('second')])
+  })
+  expect(hasBoard('second')).toBe(true)
+
+  await change()
+  await earlierChanges
+
+  expectResult()
+  await expectSavedAndKeptAfterRestart()
+  expectResult()
+})
+
+it('still knows that a restored Board is being deleted when its earlier delete ends', async () => {
+  const copyId = await earlierCopy()
+  let earlierDelete: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => {
+    void store().createIdea('Added')
+    earlierDelete = store().deleteIdea('second')
+  })
+
+  const laterDelete = store().deleteIdea('second')
+  await earlierDelete
+  expect(isBoardDeletionInFlight('second')).toBe(true)
+
+  await laterDelete
+  expect(isBoardDeletionInFlight('second')).toBe(false)
   expect(hasBoard('second')).toBe(false)
   await expectSavedAndKeptAfterRestart()
 })
