@@ -1,9 +1,9 @@
-import { getActorId, stampIntentEvents, type BoardCommitState } from '../commitFunnel'
-import { newId } from '../../shared/ids'
+import type { BoardCommitState } from '../commitFunnel'
 import type { IntentLogEventDraft, SavedBoard } from '../types'
 import { settingsWithResolvedBoardAiSettings } from './aiSettings'
 import type { BackgroundWrites } from './backgroundWrites'
-import { closedBoard, packagedProfilePersistence, requirePackagedIntentActorId } from './profileSession'
+import { latestTimeOnBoard, withEventsOnClosedBoard } from './closedBoardHistory'
+import { closedBoard } from './profileSession'
 import { versionChosenBeforeRun } from './runSettlement'
 import type { GetGraph, Settings } from './types'
 
@@ -18,24 +18,6 @@ export function createRunStartsOnBoard(
   get: GetGraph,
   { mutateTargetIdeaBoard, monotonicIsoTimestamp }: BackgroundWrites,
 ) {
-  const writeToClosedBoard = (
-    board: SavedBoard,
-    ideaId: string,
-    { apply, events }: Pick<PlannedRun<unknown>, 'apply' | 'events'>,
-  ): void => {
-    apply(board as BoardCommitState)
-    const intentLog = board.intentLog ?? []
-    board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
-    board.intentLog = [...intentLog, ...stampIntentEvents(events, {
-      commitId: newId('commit'),
-      actorId: packagedProfilePersistence() ? requirePackagedIntentActorId() : getActorId(),
-      clientTxnId: newId('txn'),
-      at: board.updatedAt,
-      ideaId,
-      retainedEvents: intentLog,
-    })]
-  }
-
   const startRunOnBoard = async <Started extends Readonly<{ runId: string }>>(
     ideaId: string,
     mayStart: () => boolean,
@@ -55,10 +37,12 @@ export function createRunStartsOnBoard(
           )
           editable.runs = structuredClone(board.runs)
           editable.outputs = structuredClone(board.outputs)
-          writeToClosedBoard(editable, ideaId, planned)
+          planned.apply(editable as BoardCommitState)
           started = planned.started
           if (planned.chosenVersionBefore) versionChosenBeforeRun.set(started.runId, planned.chosenVersionBefore)
-          return editable
+          return withEventsOnClosedBoard(
+            editable, planned.events, monotonicIsoTimestamp(latestTimeOnBoard(editable)), ideaId,
+          )
         },
         true,
       )

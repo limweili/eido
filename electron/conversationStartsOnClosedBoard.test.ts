@@ -564,6 +564,48 @@ it.each([['before', 0], ['during', 1]])('compacts no further Group for a single 
   expect(savedStatuses()).toHaveLength(summariesPaid)
 })
 
+it('writes the same history for a Conversation on a closed Board as on the open Board', async () => {
+  const historyOf = async (isClosed: boolean) => {
+    const { conversation } = addConversation()
+    await save()
+    const before = store().intentLog
+    const ended = runConversation(conversation, { rounds: 1, stream: answers().stream })
+    if (isClosed) await open('second')
+    expect(await ended).toMatchObject({ ok: true, status: 'done' })
+    if (isClosed) await openAfterRestart('first')
+    const added = store().intentLog.slice(before.length)
+    const last = Math.max(...before.map(({ seq }) => seq ?? 0))
+    expect(added.map(({ seq }) => seq)).toEqual(added.map((_event, index) => last + index + 1))
+    expect(added.every(({ at, ideaId, actorId, clientTxnId }) => (
+      at >= before[before.length - 1]!.at && ideaId === 'first' && actorId === added[0]!.actorId && Boolean(clientTxnId)
+    ))).toBe(true)
+    const commits = [...new Set(added.map(({ commitId }) => commitId))]
+    return added.map(({ type, commitId }) => [type, commits.indexOf(commitId)])
+  }
+  const onOpenBoard = await historyOf(false)
+  expect(onOpenBoard.length).toBeGreaterThan(1)
+  expect(await historyOf(true)).toEqual(onOpenBoard)
+})
+
+it('never puts the time of a closed Board before its last event', async () => {
+  const { conversation } = addConversation()
+  const ahead = new Date(Date.now() + 60_000).toISOString()
+  useGraph.setState(({ intentLog }) => ({
+    intentLog: intentLog.map((event, index) => index === intentLog.length - 1 ? { ...event, at: ahead } : event),
+  }))
+  let timeAtStart = ''
+  const ended = runConversation(conversation, {
+    rounds: 1,
+    stream: async (...asked) => {
+      timeAtStart = closedBoard('first')!.updatedAt
+      return answers().stream(...asked)
+    },
+  })
+  await open('second')
+  expect(await ended).toMatchObject({ ok: true, status: 'done' })
+  expect(timeAtStart >= ahead).toBe(true)
+})
+
 it('starts nothing on a closed Board after Eido asked to stop', async () => {
   const { conversation } = addConversation()
   useGraph.setState({
