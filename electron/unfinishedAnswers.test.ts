@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { readAskV3State } from '../src/brain/askMode'
 import { cancelAskV3Run, runInlineAnswer } from '../src/brain/askV3Runner'
 import { runGroupCompression } from '../src/brain/runEngine'
-import { agentEdits, hasCard, restart, save, store, useLiveEido } from './fixtures/liveEido'
+import { agentEdits, hasCard, restart, save, store, useLiveEido, whenChoosingABackup } from './fixtures/liveEido'
 import { request, requests, useStreamedAnswers, writing } from './fixtures/streamedAnswers'
 
 const { refusedSaves } = useLiveEido()
@@ -98,6 +98,45 @@ it('ends an answer when the user opens another Board and turns back at once', as
   await Promise.all([leaving, outcome])
   expect(store().currentIdeaId).toBe('first')
   await vi.waitFor(() => expect(answers(askId)).toEqual([{ text: '', streaming: false, provisional: true }]))
+  await sameAfterRestart()
+})
+
+async function openRestoreBackup() {
+  let cancel!: () => void
+  const opened = new Promise<void>((resolve) => {
+    whenChoosingABackup(() => new Promise((choose) => {
+      cancel = () => choose(undefined)
+      resolve()
+    }))
+  })
+  const restored = store().restoreFullBackupFromNative()
+  await opened
+  return async () => {
+    cancel()
+    expect(await restored).toBe(false)
+  }
+}
+
+it.each([
+  ['before the AI was asked', false, 0],
+  ['before the AI was asked, and stays open', false, 100],
+  ['while the AI writes', true, 0],
+  ['while the AI writes, and stays open', true, 100],
+] as const)('ends an answer when "Restore backup" opens %s and is cancelled', async (_name, isAsked, openMs) => {
+  const askId = addAsk()
+  await save()
+  const outcome = runInlineAnswer(askId, 'Name three fruits', MODEL)
+  await vi.waitFor(() => expect(answers(askId)).toMatchObject([{ streaming: true }]))
+  if (isAsked) {
+    const { send } = await request(0)
+    send('Half')
+    await vi.waitFor(() => expect(answers(askId)).toMatchObject([{ text: 'Half' }]))
+  }
+  const cancelRestore = await openRestoreBackup()
+  await new Promise((resolve) => setTimeout(resolve, openMs))
+  await cancelRestore()
+  await outcome
+  await vi.waitFor(() => expect(answers(askId)).toEqual([{ text: isAsked ? 'Half' : '', streaming: false, provisional: true }]))
   await sameAfterRestart()
 })
 
