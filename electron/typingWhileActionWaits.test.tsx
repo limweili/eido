@@ -11,6 +11,7 @@ import { useGraph } from '../src/graph/store'
 import { OverlayProvider } from '../src/ui/overlays'
 import {
   agentAddsNote,
+  agentEditEnds,
   backupFile,
   boardFile,
   onEachProfileMessage,
@@ -106,19 +107,25 @@ const boardNamed = (name: string) => store().ideas.find((idea) => idea.name === 
 async function typeWhile(request: () => Promise<unknown>, leaves = false) {
   let requested: Promise<unknown> | undefined
   let typed = ''
+  let typedInNote = ''
   let kept = { title: '', note: '' }
   let refused = 0
+  let refusedDuringWait = 0
+  let agentEditRuns = true
   const type = () => {
     if (store().currentIdeaId !== 'first' || !titleField.isConnected) return
     const letter = String.fromCharCode(97 + typed.length % 26)
     const before = textOf(titleId)
+    const noteOpen = noteField.isConnected
     typeLetter(letter)
     if (textOf(titleId) === before) {
+      if (agentEditRuns) refusedDuringWait += 1
       refused += 1
       return
     }
     expect(refused, 'letters refused before a letter was taken').toBe(0)
     typed += letter
+    if (noteOpen) typedInNote += letter
     kept = { title: textOf(titleId)!, note: textOf('first-note')! }
   }
   const typeInSmallSteps = async () => {
@@ -130,7 +137,10 @@ async function typeWhile(request: () => Promise<unknown>, leaves = false) {
   const failures: unknown[] = []
   let steps = 0
   onEachProfileMessage(async () => {
-    requested ??= request()
+    if (!requested) {
+      agentEditEnds()!.then(() => { agentEditRuns = false }, (error) => failures.push(error))
+      requested = request()
+    }
     steps += 1
     try {
       type()
@@ -147,7 +157,7 @@ async function typeWhile(request: () => Promise<unknown>, leaves = false) {
   onEachProfileMessage(() => undefined)
   await pause()
   expect(failures).toEqual([])
-  return { typed, kept }
+  return { typed, typedInNote, refusedDuringWait, kept }
 }
 
 const REQUESTS: [string, () => Promise<unknown>][] = [
@@ -166,13 +176,15 @@ it.each(REQUESTS.flatMap(([name, request]) => (
 )))(
   'keeps what the user types while the request to %s waits for an agent edit, when the user %s the fields',
   async (name, end, request) => {
-    const { typed, kept } = await typeWhile(request, end === 'leaves')
+    const { typed, typedInNote, refusedDuringWait, kept } = await typeWhile(request, end === 'leaves')
 
     expect(typed.length).toBeGreaterThan(20)
+    expect(refusedDuringWait).toBe(0)
     if (store().currentIdeaId !== 'first') await store().loadIdea('first')
     expect(shown()).toEqual(kept)
     expect(kept.title).toBe(`Title${typed}`)
-    if (end === 'stays in') expect(kept.note).toBe(`Synthetic first-note${typed}`)
+    expect(kept.note).toBe(`Synthetic first-note${typedInNote}`)
+    expect(typedInNote.length === typed.length).toBe(end === 'stays in')
     await save()
     await restart()
     expect(shown()).toEqual(kept)
@@ -188,8 +200,11 @@ it.each([
   ['restore a backup', () => store().restoreFullBackupFromNative(), 'first'],
   ['delete the open Board', () => store().deleteIdea('first'), 'second'],
 ] as const)('puts nothing that the user types while the request to %s waits into the Board that opens', async (_name, request, opens) => {
-  const { typed } = await typeWhile(request)
-  if (opens === 'first') expect(typed.length).toBeGreaterThan(20)
+  const { typed, refusedDuringWait } = await typeWhile(request)
+  if (opens === 'first') {
+    expect(typed.length).toBeGreaterThan(20)
+    expect(refusedDuringWait).toBe(0)
+  }
 
   const texts = () => store().cards.map(({ blocks }) => blocks[0]?.text)
   expect(store().currentIdeaId).toBe(opens)

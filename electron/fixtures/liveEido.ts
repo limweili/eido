@@ -271,6 +271,8 @@ export async function agentEditsWhile(edit: () => void, ...argv: string[]) {
   }
 }
 
+export const agentEditEnds = () => persistence.waitForProfileOperation()
+
 export const agentAddsNote = (ideaId: string) => agentEdits(
   'card', 'create', '--idea', ideaId, '--kind', 'note', '--x', '4000', '--y', '0', '--body', 'Synthetic agent Note',
 )
