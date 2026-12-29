@@ -1,7 +1,7 @@
 import type { RendererProfileProjection } from '../../electron/profileBridgeContract'
 import { captureProfileGuiInertJson } from '../persistence/profileGuiSaveScheduler'
 import { versionToGoBackTo } from './graphHelpers'
-import type { Output, SavedBoard } from './types'
+import type { Card, Output, SavedBoard } from './types'
 
 export type ProfileRendererAuthorityState = Readonly<{
   projection: RendererProfileProjection
@@ -118,10 +118,80 @@ function mergeBoardMap(
     if (merged !== ABSENT) {
       result[key] = merged === heldBoard || merged === authoritativeBoard
         ? merged as SavedBoard
-        : withoutBrokenLinks(merged as SavedBoard, [heldBoard, authoritativeBoard])
+        : withoutBrokenLinks(
+            withTextsOfBothSides(merged as SavedBoard, baseBoard, heldBoard, authoritativeBoard),
+            [heldBoard, authoritativeBoard],
+          )
     }
   }
   return result
+}
+
+const wholeCharacters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const charactersOf = (text: string) => Array.from(wholeCharacters.segment(text), ({ segment }) => segment)
+
+function changedPart(before: readonly string[], after: readonly string[]) {
+  const shortest = Math.min(before.length, after.length)
+  let from = 0
+  while (from < shortest && before[from] === after[from]) from += 1
+  let sameAtEnd = 0
+  while (sameAtEnd < shortest - from
+    && before[before.length - 1 - sameAtEnd] === after[after.length - 1 - sameAtEnd]) sameAtEnd += 1
+  const end = after.length - sameAtEnd
+  return {
+    from,
+    to: before.length - sameAtEnd,
+    textBefore: after.slice(0, from).join(''),
+    text: after.slice(from, end).join(''),
+    textAfter: after.slice(end).join(''),
+  }
+}
+
+function textOfBothSides(separator: string, base = '', held = '', authoritative = ''): string {
+  if (held === base) return authoritative
+  if (authoritative === base || held === authoritative) return held
+  const before = charactersOf(base)
+  const typed = changedPart(before, charactersOf(held))
+  const written = changedPart(before, charactersOf(authoritative))
+  const overlap = typed.to > written.from && written.to > typed.from
+  const newWordsAtSamePlace = typed.from === written.to && written.from === typed.to
+    && !/\s$/.test(typed.text) && !/^\s/.test(written.text)
+  if (overlap || newWordsAtSamePlace) {
+    const typedParagraph = typed.textBefore.split(separator).pop()! + typed.text + typed.textAfter.split(separator)[0]
+    return [authoritative, typedParagraph].filter(Boolean).join(separator)
+  }
+  const [first, second] = typed.to <= written.from ? [typed, written] : [written, typed]
+  return first.textBefore + first.text + before.slice(first.to, second.from).join('') + second.text + second.textAfter
+}
+
+function withTextsOfBothSides(
+  board: SavedBoard,
+  ...sides: readonly [base: MergeValue, held: MergeValue, authoritative: MergeValue]
+): SavedBoard {
+  const cardsOfSides = sides.map((side) => new Map(
+    side === ABSENT ? [] : (side as SavedBoard).cards.map((card) => [card.id, card] as const),
+  ))
+  return {
+    ...board,
+    cards: board.cards.map((card) => {
+      const [base, held, authoritative] = cardsOfSides.map((cards) => cards.get(card.id))
+      if (!base || !held || !authoritative || card.kind === 'result' || card.kind === 'mod') return card
+      const textOfField = (separator: string, read: (side: Card) => string | undefined) => (
+        textOfBothSides(separator, read(base), read(held), read(authoritative))
+      )
+      const title = textOfField(' ', (side) => side.title)
+      const compressionPrompt = textOfField('\n\n', (side) => side.compressionPrompt)
+      return {
+        ...card,
+        ...(title ? { title } : {}),
+        ...(compressionPrompt ? { compressionPrompt } : {}),
+        blocks: card.blocks.map((block) => ({
+          ...block,
+          text: textOfField('\n\n', (side) => side.blocks.find(({ id }) => id === block.id)?.text),
+        })),
+      }
+    }),
+  }
 }
 
 function withoutBrokenLinks(board: SavedBoard, sides: readonly (SavedBoard | typeof ABSENT)[]): SavedBoard {
