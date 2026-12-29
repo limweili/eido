@@ -411,7 +411,63 @@ describe('live Profile authority merge', () => {
     )
     expect(mirrored.boards.a!.outputs[0].chosenVersionId).toBe(expected)
   })
+
+  it.each([
+    ['both changes in one text when the user typed before the change of the Agent', 'One two three', 'One x two three', 'One two four', 'One x two four'],
+    ['both changes in one text when the user typed after the change of the Agent', 'One two three', 'One two three x', 'Zero two three', 'Zero two three x'],
+    ['the typed text first when both added to the end', 'Old', 'Old x', 'Old\n\nAgent', 'Old x\n\nAgent'],
+    ['both texts when both filled an empty field', '', 'Typed', 'Agent', 'Agent\n\nTyped'],
+    ['both words when both added one at the same place', 'Buy ', 'Buy milk', 'Buy eggs', 'Buy eggs\n\nBuy milk'],
+    ['both words on one line when the typed word ends with a space', 'Buy ', 'Buy milk ', 'Buy eggs', 'Buy milk eggs'],
+    ['the letters typed after a text that the Agent replaced', 'Old', 'Old x', 'Agent', 'Agent x'],
+    ['the letters typed after a text that the Agent emptied', 'Old', 'Old x', '', ' x'],
+    ['what the Agent added to a text that the user replaced', 'Old', 'x', 'Old Agent', 'x Agent'],
+    ['only the typed paragraph when both changed the same words', 'A\n\nOld text here\n\nB', 'A\n\nOld typed here\n\nB', 'A\n\nOld words here\n\nB', 'A\n\nOld words here\n\nB\n\nOld typed here'],
+    ['both texts when both replaced it', 'Old', 'Not done yet', 'done', 'done\n\nNot done yet'],
+    ['both texts when the typed text begins like the text of the Agent by chance', 'Old', 'Agenda today', 'Agen', 'Agen\n\nAgenda today'],
+    ['a whole emoji when both changed it', '\u{1F44D}', '\u{1F44D}\u{1F3FD}', '\u{1F44D}\u{1F3FB}', '\u{1F44D}\u{1F3FB}\n\n\u{1F44D}\u{1F3FD}'],
+    ['a whole flag when both changed it', '\u{1F1F0}\u{1F1F7}', '\u{1F1F0}\u{1F1F5}', '\u{1F1EF}\u{1F1F7}', '\u{1F1EF}\u{1F1F7}\n\n\u{1F1F0}\u{1F1F5}'],
+    ['a whole Hindi letter when both changed it', '\u0915', '\u0915\u093F', '\u0915\u0940', '\u0915\u0940\n\n\u0915\u093F'],
+    ['Korean, Chinese and Arabic changes in one text', '\uD55C\uAE00 \u4E2D\u6587 \u0633\u0644\u0627\u0645', '\uD55C\uAE00\uC774 \u4E2D\u6587 \u0633\u0644\u0627\u0645', '\uD55C\uAE00 \u4E2D\u6587 \u0633\u0644\u0627\u0645\u064C', '\uD55C\uAE00\uC774 \u4E2D\u6587 \u0633\u0644\u0627\u0645\u064C'],
+    ['the text of the Agent when the user emptied the field', 'Old', '', 'Agent', 'Agent'],
+    ['the typed text when the Agent emptied the field and the user replaced it', 'Old', 'x', '', 'x'],
+    ['the text of the Agent when the user did not type', 'Old text', 'Old text', 'Agent', 'Agent'],
+    ['what the Agent added when the user did not type', 'Old', 'Old', 'Old.', 'Old.'],
+    ['a text that the Agent cut when the user did not type', 'Old text', 'Old text', 'Old', 'Old'],
+    ['an empty text of the Agent when the user did not type', 'Old text', 'Old text', '', ''],
+    ['the typed text when the Agent did not change it', 'Old', 'Old x', 'Old', 'Old x'],
+    ['the text once when both sides wrote the same', 'Old', 'Same', 'Same', 'Same'],
+  ])('keeps %s', (_name, before, typed, written, expected) => {
+    const merged = mergeLiveProfileAuthority(textState(before, 0), textState(typed, 1), textState(written, 2))
+    expect(merged.boards.a!.cards[0]!.blocks).toEqual([{ id: 'body', text: expected }])
+
+    const again = mergeLiveProfileAuthority(textState(written, 2), merged, textState(written, 2))
+    expect(again.boards.a!.cards[0]!.blocks).toEqual([{ id: 'body', text: expected }])
+  })
+
+  it('puts a space between two names and keeps only the typed word when both changed the same word', () => {
+    const named = (title: string) => {
+      const { projection, boards } = textState('', 0)
+      return { projection, boards: { a: { ...boards.a, cards: boards.a.cards.map((card) => ({ ...card, title })) } } }
+    }
+    const merged = mergeLiveProfileAuthority(named('Old text here'), named('Old typed here'), named('Old words here'))
+    expect(merged.boards.a!.cards[0]!.title).toBe('Old words here typed')
+  })
+
+  it.each(['result', 'mod'] as const)('does not join two texts of a %s Card', (kind) => {
+    const merged = mergeLiveProfileAuthority(
+      textState('Old', 0, kind), textState('Old x', 1, kind), textState('Agent', 2, kind),
+    )
+    expect(merged.boards.a!.cards[0]!.blocks).toEqual([{ id: 'body', text: 'Old x' }])
+  })
 })
+
+function textState(text: string, x: number, kind: Card['kind'] = 'note') {
+  return {
+    projection: projection([idea('a')]),
+    boards: { a: { ...board, cards: [{ id: 'card', kind, blocks: [{ id: 'body', text }], position: { x, y: 0 } }] } },
+  }
+}
 
 function idea(id: string): IdeaSummary {
   return {
