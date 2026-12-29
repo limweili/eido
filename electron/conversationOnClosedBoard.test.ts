@@ -11,7 +11,16 @@ import { userMessage } from '../src/brain/transcript'
 import { useGraph } from '../src/graph/store'
 import type { Connection } from '../src/graph/types'
 import { words } from '../src/shared/words'
-import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './fixtures/liveEido'
+import {
+  agentAddsNote,
+  agentEdits,
+  expectSavedAndKeptAfterRestart,
+  onEachProfileMessage,
+  restart,
+  save,
+  store,
+  useLiveEido,
+} from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
 
@@ -186,6 +195,60 @@ it.each(['first', 'second'])('asks for no more answers when its Board is deleted
   await save()
   await restart()
   expect(store().ideas.map(({ id }) => id)).toEqual(['second'])
+})
+
+it('goes on until its own Board is deleted when the person deletes several Boards quickly', async () => {
+  let stoppedBeforeItsDelete: boolean | undefined
+  const { ended, instructions, signals } = startConversation({
+    2: async () => {
+      await store().createIdea('Third')
+      await Promise.all(['second', 'first'].map((id) => store().stageIdeaDelete(id)))
+      stoppedBeforeItsDelete = signals[1]?.aborted
+      await store().commitStagedIdeaDelete()
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(stoppedBeforeItsDelete).toBe(false)
+  expect(instructions).toHaveLength(2)
+  expect(signals[1]?.aborted).toBe(true)
+  await save()
+  await restart()
+  expect(store().ideas.map(({ name }) => name)).toEqual(['Third'])
+})
+
+it('stops and leaves the restored Board alone when deletes still wait during a restore', async () => {
+  const third = (await store().createIdea('Third'))!
+  await open('first')
+  store().addCard('note', { x: 0, y: 900 })
+  await expectSavedAndKeptAfterRestart()
+  await save()
+  const [earlier] = await store().listEarlierCopies()
+  const cardsBefore = store().cards.map(({ id }) => id).sort()
+  let restored: unknown
+  const { ended, instructions, signals } = startConversation({
+    2: async () => {
+      await open('second')
+      let deletes: Promise<unknown> | undefined
+      let messages = 0
+      onEachProfileMessage(async () => {
+        messages += 1
+        if (messages === 3) deletes = Promise.all([third, 'first'].map((id) => store().deleteIdea(id)))
+        await new Promise((resolve) => { setImmediate(resolve) })
+      })
+      restored = await store().restoreEarlierCopy(earlier!.id)
+      onEachProfileMessage(() => undefined)
+      expect(deletes).toBeDefined()
+      await deletes
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(restored).toBe(true)
+  expect(instructions).toHaveLength(2)
+  expect(signals[1]?.aborted).toBe(true)
+  expect(store().ideas.map(({ id }) => id).sort()).toEqual(['first', 'second', third].sort())
+  await openAfterRestart('first')
+  expect(store()).toMatchObject({ outputs: [], runs: [] })
+  expect(store().cards.map(({ id }) => id).sort()).toEqual(cardsBefore)
 })
 
 it('stops when the person deletes the Conversation Card', async () => {
