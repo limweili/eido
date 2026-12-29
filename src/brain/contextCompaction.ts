@@ -138,7 +138,7 @@ export async function ensureCompactionSummaries(
         },
       })
       if (opts.signal?.aborted) break
-      if (await isBoardLost() || opts.signal?.aborted) break
+      if (await isBoardLost()) break
       if (opts.shouldContinue && !opts.shouldContinue(cardId)) break
       const summary = text.trim()
       if (!summary) continue

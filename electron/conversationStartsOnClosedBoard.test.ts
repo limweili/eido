@@ -129,6 +129,21 @@ async function cutOffWhile(work: (whenAsked: () => Promise<void>) => Promise<unk
   expect(store().runs.map(({ status }) => status)).not.toContain('running')
 }
 
+it('makes all answers when the person leaves during the first one after a Conversation was cut off and continued', async () => {
+  const { conversation } = addConversation()
+  await cutOffWhile((whenAsked) => runConversation(conversation, {
+    rounds: 2, stream: answers((answer) => answer === 2 ? whenAsked() : undefined).stream,
+  }))
+  useModel('synthetic-model')
+  const { stream, instructions } = answers((answer) => answer === 1 ? open('second') : undefined)
+  expect(await runConversation(conversation, {
+    rounds: 2, continueInVersionId: store().runs[0]!.producedVersionId!, stream,
+  })).toMatchObject({ ok: true, status: 'done' })
+  expect(instructions).toHaveLength(2)
+  await openAfterRestart('first')
+  expect(statuses('conversation')).toEqual(['done'])
+})
+
 it('goes on with a Conversation that was cut off when Eido closed, when the person leaves before the next answer', async () => {
   const { conversation } = addConversation()
   await cutOffWhile((whenAsked) => runConversation(conversation, {
