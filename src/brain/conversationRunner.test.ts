@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Card, Connection } from '../graph/types'
 import { useGraph } from '../graph/store'
+import { cutRunsAtRestore } from '../graph/store/restoredRuns'
 import { createSeedMod } from '../mods/seeds'
 import { snapshotModValues } from '../mods/snapshot'
 import { PROFILE_REVIEW_MODEL } from '../shared/profileReviewPolicy'
@@ -833,6 +834,19 @@ describe('runConversation - failure and cancel keep a Provisional Version', () =
       expect(answerEnded).toBe(true)
     })
 
+    it('leaves the message of a restored Board as it is', async () => {
+      board('Solo')
+      const stream: ConversationStream = async (_instruction, options) => {
+        options.onChunk('partial')
+        const { outputs, runs } = useGraph.getState()
+        cutRunsAtRestore([])
+        useGraph.setState({ outputs, runs })
+        return 'partial'
+      }
+      expect(await runConversation('conv', { stream })).toMatchObject({ status: 'canceled' })
+      expect(useGraph.getState().outputs[0]!.versions[0]!.transcript).toMatchObject([{ text: 'partial', streaming: true }])
+    })
+
     it('goes on when another Result is deleted', async () => {
       board('Solo')
       useGraph.setState((state) => ({
@@ -1322,6 +1336,69 @@ describe('runConversation with a changed Group', () => {
     const text = instruction.includes('PRIVATE-FACT') ? 'SUMMARY with PRIVATE-FACT' : 'SHORT'
     options.onChunk(text)
     return text
+  })
+
+  it.each([
+    ['changed Groups are compacted', () => {
+      editKept()
+      useGraph.getState().setCardText('extra', 'EDITED-FACT')
+    }, 'EDITED-FACT'],
+    ['a long Card is shortened', () => ['one', 'two'].forEach((id) => (
+      useGraph.getState().setCardText(id, `NEW-${id} `.repeat(4_000))
+    )), 'NEW-'],
+  ])('asks for no more variations when the Result is deleted while %s for the next one', async (_when, change, waitFor) => {
+    changedGroup()
+    useGraph.setState((state) => ({ settings: { ...state.settings, compactionMode: 'eager' } }))
+    useGraph.setState((state) => ({
+      cards: [
+        ...state.cards,
+        card('more', 'group', { title: 'More' }),
+        card('extra', 'note', { groupId: 'more', blocks: [{ id: 'e', text: 'PRIVATE-FACT' }] }),
+      ],
+      connections: [...state.connections, { ...feed('c-more', 'more', 'conv'), meta: { groupMode: 'compress' } }],
+    }))
+    longCard('one', 'LONG-ONE')
+    longCard('two', 'LONG-TWO')
+    const fake = fakeStream()
+    let deleted = false
+    let requestsAfterDelete = 0
+    const compactionStream = vi.fn<CompletionStream>(async (instruction, options) => {
+      if (deleted) requestsAfterDelete += 1
+      if (fake.replies.length && !deleted && new RegExp(waitFor).test(instruction)) {
+        deleteResult()
+        deleted = true
+      }
+      const text = /PRIVATE-FACT|EDITED-FACT/.test(instruction) ? 'SUMMARY with PRIVATE-FACT' : 'SHORT'
+      options.onChunk(text)
+      return text
+    })
+    const stream: ConversationStream = async (instruction, options) => {
+      const reply = await fake.stream(instruction, options)
+      if (fake.replies.length === 1) change()
+      return reply
+    }
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: true, status: 'canceled' })
+    expect(deleted).toBe(true)
+    expect(requestsAfterDelete).toBe(0)
+    expect(fake.instructions).toHaveLength(1)
+    expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
+  })
+
+  it('says why it ends when another Board is opened while a Group is compacted for the next variation', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
+      if (fake.replies.length) queueMicrotask(() => useGraph.setState({ currentIdeaId: 'other-board', cards: [], connections: [], outputs: [], runs: [] }))
+      options.onChunk('SUMMARY')
+      return 'SUMMARY'
+    })
+    const stream: ConversationStream = async (instruction, options) => {
+      const reply = await fake.stream(instruction, options)
+      editKept()
+      return reply
+    }
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(fake.instructions).toHaveLength(1)
   })
 
   it('does not shorten the old summary of a Group that changed while another Card was shortened', async () => {

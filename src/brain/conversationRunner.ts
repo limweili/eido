@@ -422,12 +422,12 @@ function notCompacted(
   }
 }
 
-function isGone(conversationCardId: string, opts: ConversationRunOptions, ideaId: string | null): boolean {
+function isGone(conversationCardId: string, resultVersionId: string | undefined, ideaId: string | null): boolean {
   const store = useGraph.getState()
   const graph = store.graph()
   return store.currentIdeaId !== ideaId
     || !graph.cardById(conversationCardId)
-    || Boolean(opts.continueInVersionId && !graph.versionById(opts.continueInVersionId))
+    || Boolean(resultVersionId && !graph.versionById(resultVersionId))
 }
 
 function willContinueWithOtherAi(conversationCardId: string, opts: ConversationRunOptions): boolean {
@@ -442,6 +442,7 @@ async function compactLinkedGroups(
   opts: ConversationRunOptions,
   signal: AbortSignal,
   ideaId: string | null,
+  resultVersionId: string | undefined,
   admittedSettings?: BoardAiSettings,
 ): Promise<ConversationOutcome | undefined> {
   const attempted = new Set<string>()
@@ -459,7 +460,7 @@ async function compactLinkedGroups(
     attempted.add(groupId)
     const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal })
     if (signal.aborted) return CANCELED
-    if (isGone(conversationCardId, opts, ideaId)) return PLAN_CHANGED
+    if (isGone(conversationCardId, resultVersionId, ideaId)) return PLAN_CHANGED
     if (!outcome.ok && outcome.reason === 'no-key') {
       return { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
     }
@@ -494,7 +495,7 @@ async function runAdmittedConversation(
   if (!admission.admitted) return admission.outcome
   if (groupsToCompact(conversationCardId, admission.settings).length && !willContinueWithOtherAi(conversationCardId, opts)) {
     await admission.executionBatch.finish()
-    const stopped = await compactLinkedGroups(conversationCardId, opts, signal, ideaId)
+    const stopped = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, opts.continueInVersionId)
     if (stopped) return stopped
     admission = await admitConversationBatch(conversationCardId, opts, variations.length)
     if (signal.aborted) return CANCELED
@@ -508,11 +509,18 @@ async function runAdmittedConversation(
   }
   try {
     for (const [index, variation] of variations.entries()) {
-      if (isGone(conversationCardId, opts, ideaId)) return PLAN_CHANGED
+      const resultVersionId = last.ok ? last.versionId : opts.continueInVersionId
+      const quietAfterDelete = (outcome: ConversationOutcome): ConversationOutcome => (
+        index && !outcome.ok && outcome.reason === 'plan-changed'
+        && isGone(conversationCardId, resultVersionId, ideaId) && !isGone(conversationCardId, undefined, ideaId)
+          ? CANCELED
+          : outcome
+      )
+      if (isGone(conversationCardId, resultVersionId, ideaId)) return quietAfterDelete(PLAN_CHANGED)
       if (index) {
         if (plannedReplies(conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
-        const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, admission.settings)
-        if (stoppedVariation) return stoppedVariation
+        const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, resultVersionId, admission.settings)
+        if (stoppedVariation) return quietAfterDelete(stoppedVariation)
       }
       try {
         last = await runConversationVariation(
@@ -522,6 +530,7 @@ async function runAdmittedConversation(
             executionBatch: admission.executionBatch,
             visibleTurnsPerVariation: admission.visibleTurnsPerVariation,
             settings: admission.settings,
+            resultVersionId,
           },
         )
       } catch (error) {
@@ -533,7 +542,7 @@ async function runAdmittedConversation(
           artifacts: Object.freeze([]),
         }
       }
-      if (!last.ok || last.status === 'canceled') return last
+      if (!last.ok || last.status === 'canceled') return quietAfterDelete(last)
     }
     return last
   } finally {
@@ -548,6 +557,7 @@ async function runConversationVariation(
     executionBatch: AiExecutionBatch
     visibleTurnsPerVariation: number
     settings: BoardAiSettings
+    resultVersionId: string | undefined
   }>,
 ): Promise<ConversationOutcome> {
   const store = useGraph.getState()
@@ -637,7 +647,7 @@ async function runConversationVariation(
         stream: compactionStream,
         signal: controller.signal,
         settings: batch.settings,
-        shouldContinue: () => !isGone(conversationCardId, opts, startedOn),
+        shouldContinue: () => !isGone(conversationCardId, batch.resultVersionId, startedOn),
       },
     ).catch((error: unknown) => {
       if (!(error instanceof ContextChangedMeanwhile)) throw error
@@ -647,7 +657,7 @@ async function runConversationVariation(
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
     }
-    if (isGone(conversationCardId, opts, startedOn)) throw new ConversationGone()
+    if (isGone(conversationCardId, batch.resultVersionId, startedOn)) throw new ConversationGone()
     const [changedGroup] = groupsToCompact(conversationCardId, batch.settings)
     if (changedGroup) throw new LinkedGroupChanged(changedGroup)
   } catch (error) {
