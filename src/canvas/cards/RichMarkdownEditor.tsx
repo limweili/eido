@@ -43,6 +43,7 @@ import {
   findMarkdownEditor,
   focusEditorForFirstIntent,
 } from './markdownEditorReadiness'
+import { keepCursorWhile } from './editorCursor'
 import { markdownLinkDialogPlugin } from './MarkdownLinkDialog'
 import { proseRoleClass } from './proseRoles'
 
@@ -403,7 +404,7 @@ export function RichMarkdownEditor({
       markdown: normalizedMarkdown,
       revision: sourceRevision,
     }
-    editor.setMarkdown(normalizedMarkdown)
+    keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
   }, [normalizedMarkdown, sourceRevision])
 
   useLayoutEffect(() => {
