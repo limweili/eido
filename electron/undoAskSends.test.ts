@@ -3,6 +3,7 @@ import { readAskV3State } from '../src/brain/askMode'
 import { cancelAskV3Run, runInlineAnswer, runInlineChain, runInlineChat } from '../src/brain/askV3Runner'
 import { runGroupCompression } from '../src/brain/runEngine'
 import { UNDO_RING_LIMIT } from '../src/graph/commitFunnel'
+import { chosenVersion } from '../src/graph/graphHelpers'
 import { useGraph } from '../src/graph/store'
 import { newSend } from '../src/graph/store/askSends'
 import { agentAddsNote, expectSavedAndKeptAfterRestart, hasCard, save, store, useLiveEido } from './fixtures/liveEido'
@@ -699,6 +700,70 @@ it('keeps the summary of a Send when Undo takes back an older Compact that faile
     redoAll()
     await expectSavable()
     expect(summaries()).toEqual([{ texts: ['Short fruit note'], chosen: 'Short fruit note' }])
+  }
+})
+
+const groupOf = () => store().cards.find(({ kind }) => kind === 'group')!.id
+
+it('brings a paid summary back with Redo when the summary of a Send before it failed', async () => {
+  const askId = askWithGroup()
+  const outcome = runInlineAnswer(askId, 'Name three fruits', MODEL)
+  ;(await request(0)).breakOff()
+  await outcome
+  await answerNext(runGroupCompression(groupOf()), 'Paid summary')
+  const paid = [{ texts: ['Paid summary'], chosen: 'Paid summary' }]
+  expect(summaries()).toEqual(paid)
+  for (let round = 0; round < 2; round += 1) {
+    await eachStep('undo')
+    expect(store().outputs).toEqual([])
+    await eachStep('redo')
+    expect(summaries()).toEqual(paid)
+    expect(store().runs.at(-1)!.status).toBe('done')
+  }
+  expect(requests).toHaveLength(2)
+})
+
+it('brings two paid summaries of another Group back with Redo after Undo stopped the summary of a Send before them', async () => {
+  const askId = askWithGroup()
+  const inOther = store().addCard('note', { x: 3000, y: 0 })
+  const other = store().createGroupFromSelection([inOther, store().addCard('note', { x: 3000, y: 300 })])!
+  const outcome = runInlineAnswer(askId, 'Name three fruits', MODEL)
+  ;(await request(0)).send('Half')
+  await writing('Half')
+  await answerNext(runGroupCompression(other), 'First')
+  store().setCardText(inOther, 'A changed made-up note')
+  await answerNext(runGroupCompression(other), 'Second')
+  await eachStep('undo')
+  await outcome
+  await eachStep('redo')
+  expect(summaries()).toEqual([{ texts: ['First', 'Second'], chosen: 'Second' }])
+})
+
+it.each(['before', 'after'] as const)('brings a paid summary back with Redo when Undo removes the Group while a summary that began %s it is still made', async (when) => {
+  askWithGroup()
+  const groupId = groupOf()
+  const compact = async () => {
+    await answerNext(runGroupCompression(groupId), 'Paid summary')
+    store().setCardText(NOTE, 'A changed made-up note')
+  }
+  if (when === 'after') await compact()
+  const index = requests.length
+  const waitedFor = runGroupCompression(groupId, { partOfSend: true })
+  const { signal, send } = await request(index)
+  send('Half')
+  await writing('Half')
+  if (when === 'before') {
+    store().setCardText(NOTE, 'Another made-up note')
+    await compact()
+  }
+  await eachStep('undo')
+  await waitedFor
+  expect(signal.aborted).toBe(true)
+  for (let round = 0; round < 2; round += 1) {
+    await eachStep('redo')
+    expect(store().outputs.map((output) => [output.versions.length, chosenVersion(output)?.text])).toEqual([[1, 'Paid summary']])
+    await eachStep('undo')
+    expect(store().outputs).toEqual([])
   }
 })
 

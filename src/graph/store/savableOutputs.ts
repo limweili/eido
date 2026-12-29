@@ -92,9 +92,9 @@ export function withSavableOutputs(
         ? runs.filter(({ producedVersionId }) => producedVersionId === undefined || !unfinished.has(producedVersionId))
         : runs,
     }),
-    removed: orphans.flatMap(({ index, output }) => {
+    removed: orphans.map(({ index, output }) => {
       const versions = output.versions.filter(({ id }) => !unfinished.has(id))
-      return versions.length ? [{ index, output: withVersionThatExists({ ...output, versions }, undefined) }] : []
+      return { index, output: withVersionThatExists({ ...output, versions }, undefined) }
     }),
   }
 }
