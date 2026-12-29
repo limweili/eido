@@ -16849,6 +16849,26 @@ describe('a full backup restore that the user cancels in the file picker', () =>
     expect(useGraph.getState().saveState).toBe('failed')
   })
 
+  it('shows a failed save, but a finished backup, when text typed during the backup cannot be saved', async () => {
+    const schedule = vi.fn(() => 1)
+    configure(fakePersistence({
+      schedule,
+      exportPortable: vi.fn(async () => {
+        useGraph.getState().setCardText('note', 'Typed')
+        schedule.mockImplementation(() => { throw new Error('This text cannot be saved') })
+        return { missingFiles: 0 } as never
+      }),
+    }))
+    useGraph.setState({
+      ideas: [IDEA],
+      cards: [{ id: 'note', kind: 'note', blocks: [{ id: 'line', text: '' }], position: { x: 0, y: 0 } }],
+    })
+
+    expect(await useGraph.getState().exportFullBackup()).toBe(true)
+    expect(schedule).toHaveBeenCalled()
+    expect(useGraph.getState().saveState).toBe('failed')
+  })
+
   it('starts no restore during a backup, also not later', async () => {
     let cancelBackup!: () => void
     const restorePortableBackup = vi.fn(async () => ({ cancelled: true as const }))
