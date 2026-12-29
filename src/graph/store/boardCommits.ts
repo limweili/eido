@@ -10,6 +10,7 @@ import {
   getActorId,
   stampIntentEvents,
   type BoardCommitState,
+  type CommitHistory,
   type CommitResult,
 } from '../commitFunnel'
 import { deriveBoardChange, type BoardChangeEmission, type BoardChangeSource } from '../boardChange'
@@ -29,6 +30,7 @@ import {
   requirePackagedIntentActorId,
   rendererUserCardAuthorship,
 } from './profileSession'
+import { undoStacksAfterEnding } from './runEndings'
 import { rebaseUndoStackForAuthoritativeUpdate } from './undoRebase'
 
 export function createBoardCommits(
@@ -207,7 +209,7 @@ export function createBoardCommits(
     label: string,
     updater: (draft: BoardCommitState, base: Readonly<BoardCommitState>) => void,
     events: IntentLogEventDraft[],
-    history: 'user' | 'external' = 'user',
+    history: CommitHistory = 'user',
     options: {
       skipPersist?: boolean
       commitId?: string
@@ -236,12 +238,13 @@ export function createBoardCommits(
         { commitId, label },
       )
       : null
+    const ended = changed && history === 'ending' ? undoStacksAfterEnding(get(), base, next) : null
     set((s) => ({
       ...(changed ? next : null),
       ...appendStampedEvents(s, stamped, options.insertIntentAt),
       ...boardChangePatch(s, emission),
       ...(changed
-        ? history === 'user'
+        ? ended ?? (history !== 'external'
           ? {
             undoStack: [
               ...s.undoStack,
@@ -260,7 +263,7 @@ export function createBoardCommits(
           : {
               undoStack: rebaseUndoStackForAuthoritativeUpdate(s.undoStack, 'undo', base, next),
               redoStack: rebaseUndoStackForAuthoritativeUpdate(s.redoStack, 'redo', base, next),
-            }
+            })
         : null),
     }))
     if (!options.skipPersist) persist()

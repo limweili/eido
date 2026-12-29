@@ -1,7 +1,7 @@
 import { newId } from '../../shared/ids'
 import { currentStorageStatus, makeSavedBoard, saveIdeaBoard } from '../save'
 import type { IntentLogEvent, IntentLogEventDraft, SavedBoard } from '../types'
-import { captureCommitPatches, type BoardCommitState, type CommitResult } from '../commitFunnel'
+import { captureCommitPatches, type BoardCommitState, type CommitHistory, type CommitResult } from '../commitFunnel'
 import type { ProfileRendererCommitState } from '../profileRendererPersistence'
 import type { SetGraph, GetGraph, GraphCore } from './types'
 import { stagedModOrigins, shared } from './sharedState'
@@ -37,7 +37,7 @@ export function createDurableCommits(
     label: string,
     updater: (draft: BoardCommitState) => void,
     buildEvents: () => IntentLogEventDraft[],
-    history: 'user' | 'external' = 'user',
+    history: CommitHistory = 'user',
     options: {
       validate?: () => void
       afterCommit?: () => void

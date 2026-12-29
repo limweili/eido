@@ -214,7 +214,7 @@ export function createFollowUpActions(
                       versionId,
                       data: followUpEventData(versionId, finishedMessage),
                     }],
-                    'user',
+                    'ending',
                     { skipPersist: true, bypassDeletingGuard: true },
                   )
                   const afterStop = locateVersion(versionId)?.version.followUpThread?.messages.find(
@@ -438,6 +438,7 @@ export function createFollowUpActions(
           })
         },
         [{ type: 'followup.message.finished', versionId, data: followUpEventData(versionId, finishedMessage) }],
+        'ending',
       )
     },
 
@@ -462,7 +463,7 @@ export function createFollowUpActions(
       }, [{
         type: 'followup.message.finished', versionId,
         data: followUpEventData(versionId, { ...pending, status: 'stopped' }),
-      }])
+      }], 'ending')
     },
   }
 }

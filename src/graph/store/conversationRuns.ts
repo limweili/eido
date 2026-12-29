@@ -1,3 +1,4 @@
+import { original } from 'immer'
 import type { AiProvider } from '../../brain/aiProviderTypes'
 import { flattenTranscript } from '../../brain/transcript'
 import { newId } from '../../shared/ids'
@@ -156,31 +157,24 @@ export function createConversationRunActions(
         'Continue conversation',
         (draft) => {
           for (const output of draft.outputs) {
-            const version = output.versions.find((v) => v.id === versionId)
-            if (!version) continue
-            version.provisional = false
-            delete version.provisionalReason
-            delete version.provisionalMessage
-            if (sourceContext !== undefined) version.sourceContext = sourceContext
-            delete version.sourceChangeDismissedSignature
+            const versionIndex = output.versions.findIndex((v) => v.id === versionId)
+            if (versionIndex === -1) continue
+            const {
+              provisionalReason: _provisionalReason,
+              provisionalMessage: _provisionalMessage,
+              sourceChangeDismissedSignature: _sourceChangeDismissedSignature,
+              ...version
+            } = original(output)!.versions[versionIndex]!
+            output.versions[versionIndex] = {
+              ...version,
+              provisional: false,
+              ...(sourceContext === undefined ? {} : { sourceContext }),
+            }
             output.chosenVersionId = versionId
           }
-          const target = findDraftItem(draft.runs, (r) => r.id === runId)
-          if (target) {
-            target.status = 'running'
-            delete target.finishedAt
-            delete target.errorMessage
-            target.model = continued.model
-            target.provider = continued.provider
-            target.modIds = continued.modIds
-            target.appliedMods = continued.appliedMods
-            if (continued.aiAccessPhases !== undefined) {
-              target.aiAccessPhases = continued.aiAccessPhases
-            }
-            target.conversation = continued.conversation
-          } else {
-            draft.runs.push(continued)
-          }
+          const runIndex = draft.runs.findIndex((r) => r.id === runId)
+          if (runIndex === -1) draft.runs.push(continued)
+          else draft.runs[runIndex] = continued
         },
         [
           existing

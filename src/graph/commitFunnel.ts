@@ -30,6 +30,8 @@ export type BoardCommitState = {
 
 export type CommitResult = { commitId: string | null; changed: boolean }
 
+export type CommitHistory = 'user' | 'external' | 'ending'
+
 export type BoardPatch = Patch & { itemId?: string }
 
 export type PatchUndoEntry = {

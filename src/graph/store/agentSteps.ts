@@ -11,6 +11,7 @@ import {
   type StepSide,
 } from '../commitFunnel'
 import type { Card, Connection, Output } from '../types'
+import { withoutRevivedAnswers } from './runEndings'
 import { withoutMissingGroups } from './stepReplay'
 
 type Direction = 'undo' | 'redo'
@@ -77,6 +78,17 @@ function sameContent(left: unknown, right: unknown): boolean {
   if (left === right) return true
   const content = (value: unknown) => isFields(value) ? omitFields(value, AUTHORSHIP) : value
   return sameValue(content(left), content(right))
+}
+
+const ENDING: ReadonlySet<string> = new Set(['provisional', 'provisionalReason'])
+
+function sameAnswer(left: unknown, right: unknown): boolean {
+  const content = (value: unknown): unknown => {
+    if (!isFields(value)) return value
+    const { versions, ...rest } = omitFields(value, ENDING)
+    return Array.isArray(versions) ? { ...rest, versions: versions.map(content) } : rest
+  }
+  return sameContent(content(left), content(right))
 }
 
 function sameWork(left: Card, right: Card): boolean {
@@ -242,7 +254,7 @@ function cardsWithLaterWork(board: BoardCommitState, step: BoardStep, direction:
   }
   const isLater = (collection: 'connections' | 'outputs' | 'highlights', item: Item) => {
     const change = step[collection]
-    return !change || !sameContent(sidesOf(change, direction).from.items.get(item.id!), item)
+    return !change || !sameAnswer(sidesOf(change, direction).from.items.get(item.id!), item)
   }
   const keep = (...ids: (string | undefined)[]) => {
     for (const id of ids) if (id !== undefined && removed.has(id)) kept.add(id)
@@ -322,7 +334,7 @@ export function replayAgentEntry(
   entry: AgentUndoEntry,
   direction: Direction,
 ): { next: BoardCommitState; expected: BoardCommitState; entry: AgentUndoEntry | null } {
-  const next = replayBoardStep(board, entry.step, direction)
+  const next = withoutRevivedAnswers(board, replayBoardStep(board, entry.step, direction))
   const expected = replayBoardStep(board, entry.step, direction, { keepLaterWork: false })
   const step = direction === 'undo' ? boardStepBetween(next, board) : boardStepBetween(board, next)
   return { next, expected, entry: step && { ...entry, step } }
