@@ -22,6 +22,7 @@ import type {
 import type { GuiUserModTemplate } from '../../persistence/profileGuiProjection'
 import type { ResultPlacementContext } from '../resultCardPlacement'
 import type { GraphState } from '../store'
+import type { ConversationProgress } from './conversationProgress'
 
 export type SaveState = 'saving' | 'saved' | 'failed'
 
@@ -130,6 +131,7 @@ export type SettleRunOptions = Readonly<{
   keptText?: string
   appendToolSteps?: readonly RunToolStep[]
   clearResearchJob?: Readonly<{ cardId: string; expectedJobId?: string }>
+  conversation?: ConversationProgress
 }>
 
 export type BrowserDevelopmentSaveRequest = Readonly<{

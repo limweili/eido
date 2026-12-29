@@ -7,6 +7,8 @@ import {
   type AgentRunAttribution,
   type Card,
   type ConversationProvenance,
+  type ConversationTurnRecord,
+  type TranscriptMessage,
 } from '../graph/types'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
 import {
@@ -38,7 +40,7 @@ import { runGroupCompression, type CompletionStream } from './runEngine'
 import { editedCard } from './editedCard'
 import { compileUnderBudget, ContextChangedMeanwhile, createAbortRegistry, isRunCanceled, plainError } from './runLifecycle'
 import { createSourceContextSnapshot, sourceRefsForConversation } from './sourceContext'
-import { INCOMPLETE_TURN_NOTE, participantTurnCount, startParticipantMessage, userMessage } from './transcript'
+import { INCOMPLETE_TURN_NOTE, participantTurnCount, startParticipantMessage, userMessage, withRoundMessages } from './transcript'
 import {
   aiAccessFailure,
   resolveEngineAiAccess,
@@ -131,32 +133,79 @@ class LinkedGroupChanged extends Error {
 }
 
 const activeRuns = createAbortRegistry()
-const writingRuns = new Map<AbortController, Readonly<{ versionId: string; end: () => void }>>()
+const writingRuns = new Map<AbortController, Readonly<{
+  versionId: string
+  key: string
+  showAll: () => void
+  end: () => Promise<void>
+}>>()
 
-function stopWriting(controller: AbortController): void {
+const runKeyOf = (ideaId: string | null, conversationCardId: string) => JSON.stringify([ideaId, conversationCardId])
+
+function stopWriting(controller: AbortController): Promise<void> {
   const run = writingRuns.get(controller)
   writingRuns.delete(controller)
   controller.abort()
-  run?.end()
+  return run?.end() ?? Promise.resolve()
+}
+
+export async function stopAllConversations(): Promise<void> {
+  activeRuns.abortAll()
+  await Promise.all([...writingRuns.keys()].map(stopWriting))
 }
 
 registerConversationStopper((versionIds) => {
   for (const [controller, { versionId }] of [...writingRuns]) {
-    if (!versionIds || versionIds.includes(versionId)) stopWriting(controller)
+    if (!versionIds || versionIds.includes(versionId)) void stopWriting(controller)
   }
 })
 
-function abortWhenRunIsGone(controller: AbortController, runId: string, versionId: string, ideaId: string | null): () => void {
+type BoardWatch = Readonly<{
+  runId: string
+  versionId: string
+  conversationCardId: string
+  ideaId: string | null
+  isSavedOnClosedBoard: () => boolean
+  onSeen: (transcript: readonly TranscriptMessage[]) => void
+  onClosed: () => void
+  onOpened: () => void
+}>
+
+function watchBoard(controller: AbortController, watch: BoardWatch): () => void {
+  const { runId, versionId, conversationCardId, ideaId } = watch
   return useGraph.subscribe((state, previous) => {
-    if (state.currentIdeaId !== ideaId || (state.outputs === previous.outputs && state.runs === previous.runs)) return
-    const goesOn = state.runs.some(({ id, status }) => id === runId && status === 'running')
-      && state.outputs.some(({ versions }) => versions.some(({ id }) => id === versionId))
+    const isListed = ({ ideas }: typeof state) => ideas.some(({ id }) => id === ideaId)
+    if (state.ideas !== previous.ideas && isListed(previous) && !isListed(state)) {
+      controller.abort()
+      return
+    }
+    const wasOpen = previous.currentIdeaId === ideaId
+    if (state.currentIdeaId !== ideaId) {
+      if (wasOpen) watch.onClosed()
+      else if (
+        ideaId !== null && state.ideas !== previous.ideas && watch.isSavedOnClosedBoard()
+        && !state.closedConversationGoesOn(runId, ideaId)
+      ) controller.abort()
+      return
+    }
+    if (!wasOpen) watch.onOpened()
+    else if (state.outputs === previous.outputs && state.runs === previous.runs && state.cards === previous.cards) return
+    const version = state.graph().versionById(versionId)?.version
+    if (version) watch.onSeen(version.transcript ?? [])
+    const goesOn = version && state.graph().cardById(conversationCardId)
+      && state.runs.some(({ id, status }) => id === runId && status === 'running')
     if (!goesOn) controller.abort()
   })
 }
 
-export function cancelConversation(conversationCardId: string): void {
-  activeRuns.abort(conversationCardId)
+export function cancelConversation(
+  conversationCardId: string,
+  ideaId: string | null = useGraph.getState().currentIdeaId,
+): void {
+  const key = runKeyOf(ideaId, conversationCardId)
+  for (const run of writingRuns.values()) if (run.key === key) run.showAll()
+  activeRuns.abort(key)
+  if (useGraph.getState().currentIdeaId !== ideaId) return
   for (const run of runningConversationRuns(conversationCardId)) {
     useGraph.getState().cancelConversationRun(run.id)
   }
@@ -477,11 +526,12 @@ async function runConversationBatch(
   variations: readonly ConversationVariation[],
 ): Promise<ConversationOutcome> {
   const controller = new AbortController()
-  activeRuns.add(conversationCardId, controller)
+  const runKey = runKeyOf(useGraph.getState().currentIdeaId, conversationCardId)
+  activeRuns.add(runKey, controller)
   try {
     return await runAdmittedConversation(conversationCardId, opts, variations, controller.signal)
   } finally {
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
   }
 }
 
@@ -627,8 +677,9 @@ async function runConversationVariation(
   )
 
   const controller = new AbortController()
+  const runKey = runKeyOf(startedOn, conversationCardId)
   let stopWatching = () => {}
-  activeRuns.add(conversationCardId, controller)
+  activeRuns.add(runKey, controller)
   try {
   let resolved: ResolvedConversation
   try {
@@ -665,7 +716,7 @@ async function runConversationVariation(
   } catch (error) {
     const cancelled = controller.signal.aborted
     await executionBatch.release(cancelled ? 'cancelled' : 'failed')
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
     if (cancelled) return CANCELED
     if (error instanceof ConversationGone) return PLAN_CHANGED
     if (error instanceof ConversationPlanChanged) {
@@ -677,7 +728,7 @@ async function runConversationVariation(
   }
   if (resolved.participants.length === 0) {
     await executionBatch.release('failed')
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
     return {
       ok: false,
       reason: 'no-participants',
@@ -687,7 +738,7 @@ async function runConversationVariation(
   }
   if (resolved.participants.length * rounds !== batch.visibleTurnsPerVariation) {
     await executionBatch.release('failed')
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
     return {
       ok: false,
       reason: 'plan-changed',
@@ -705,7 +756,7 @@ async function runConversationVariation(
     planConversationRun(useGraph.getState().snapshot(), conversationCardId),
   )) {
     await executionBatch.release('failed')
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
     return {
       ok: false,
       reason: 'plan-changed',
@@ -807,21 +858,88 @@ async function runConversationVariation(
     resultCardId = begun.resultCardId
   }
 
-  const ideaId = useGraph.getState().currentIdeaId
+  const ideaId = startedOn
+  const round: TranscriptMessage[] = []
+  const turns: ConversationTurnRecord[] = []
+  const turnsBefore = useGraph.getState().graph().runById(runId)?.conversation?.turns.length ?? 0
+  const unsavedTitles = new Map<string, string>()
+  let seenTranscript: readonly TranscriptMessage[] = currentTranscript(versionId)
+  let isBehind = false
+  let isSavedOnClosedBoard = false
+  const progress = () => ({
+    messages: round.map((message) => ({ ...message })),
+    turns: turns.map((turn) => ({ ...turn })),
+    turnsBefore,
+    titles: unsavedTitles,
+    ...(unsavedTitles.size ? { participants: buildProvenance().participants } : {}),
+  })
+  const isOpen = () => useGraph.getState().currentIdeaId === ideaId && isProfileMutationAdmitted()
+  const transcriptNow = () => withRoundMessages(isOpen() ? currentTranscript(versionId) : seenTranscript, round)
+  const mayWrite = () => writingRuns.has(controller)
+  const showAll = () => {
+    if (!isBehind || !isOpen()) return
+    isBehind = false
+    useGraph.getState().showConversationProgress(runId, progress())
+    unsavedTitles.clear()
+  }
+  const saveOnClosedBoard = async () => {
+    isBehind = true
+    if (useGraph.getState().currentIdeaId === ideaId) return
+    const outcome = await useGraph.getState().saveConversationProgress(runId, progress, ideaId).catch(() => 'waiting' as const)
+    if (outcome === 'saved') isSavedOnClosedBoard = true
+    if (outcome === 'gone') controller.abort()
+  }
+  const write = async (toOpenBoard: () => void) => {
+    if (!mayWrite()) return
+    if (!isOpen()) await saveOnClosedBoard()
+    else if (isBehind) showAll()
+    else toOpenBoard()
+  }
+  const settle = async (status: 'done' | 'failed' | 'canceled', message = ''): Promise<void> => {
+    const store = useGraph.getState()
+    if (isOpen() || ideaId === null) {
+      showAll()
+      if (status === 'done') store.finishConversationRun(runId)
+      else if (status === 'failed') store.failConversationRun(runId, message)
+      else store.cancelConversationRun(runId)
+      return
+    }
+    const written = { conversation: progress() }
+    if (status === 'done') await store.finishRun(runId, ideaId, written)
+    else if (status === 'failed') await store.failRun(runId, message, ideaId, written)
+    else await store.cancelRun(runId, ideaId, written)
+  }
   writingRuns.set(controller, {
     versionId,
-    end: () => void useGraph.getState().cancelRun(runId, ideaId).catch(() => {}),
+    key: runKey,
+    showAll,
+    end: () => settle('canceled').catch(() => {}),
   })
-  stopWatching = abortWhenRunIsGone(controller, runId, versionId, ideaId)
-  const mayWrite = () => writingRuns.has(controller)
-  const cancelRun = () => {
-    if (mayWrite()) useGraph.getState().cancelConversationRun(runId)
+  const cancelRun = async () => {
+    if (mayWrite()) await settle('canceled').catch(() => {})
+  }
+  const failRun = async (message: string) => {
+    stopWatching()
+    if (mayWrite()) await settle('failed', message).catch(() => {})
   }
   const waitForBoard = async () => {
     if (isProfileMutationAdmitted()) return
     await useGraph.getState().waitForConversationBoard(ideaId)
-    if (mayWrite() && useGraph.getState().currentIdeaId !== ideaId) stopWriting(controller)
+    if (ideaId === null && mayWrite() && useGraph.getState().currentIdeaId !== null) void stopWriting(controller)
   }
+  stopWatching = watchBoard(controller, {
+    runId,
+    versionId,
+    conversationCardId,
+    ideaId,
+    isSavedOnClosedBoard: () => isSavedOnClosedBoard,
+    onSeen: (transcript) => { seenTranscript = transcript },
+    onClosed: () => {
+      isSavedOnClosedBoard = false
+      if (mayWrite()) void saveOnClosedBoard()
+    },
+    onOpened: () => void waitForBoard().then(() => { if (mayWrite()) showAll() }),
+  })
 
   const artifacts: readonly AgentRunArtifactReference[] = Object.freeze([
     Object.freeze({ kind: 'run-record' as const, recordId: runId, cardId: conversationCardId }),
@@ -837,11 +955,13 @@ async function runConversationVariation(
   ])
 
   if (opts.leadingUserMessage?.trim()) {
-    useGraph.getState().appendTranscriptMessage(versionId, userMessage(opts.leadingUserMessage))
+    const message = userMessage(opts.leadingUserMessage)
+    round.push(message)
+    await write(() => useGraph.getState().appendTranscriptMessage(versionId, message))
     opts.onMessageSaved?.()
   }
 
-  const newTitles = new Map<string, string>()
+  const generatedNames = new Map<string, string>()
   const groupKeys = opts.triggeredBy ? new Map<string, string>() : compactedGroupKeys(conversationCardId, batch.settings)
   const generateName = opts.generateSpeakerName
     ?? ((participant: ResolvedParticipant) => defaultGenerateSpeakerName(
@@ -869,48 +989,53 @@ async function runConversationVariation(
         name = fallback
       }
       await waitForBoard()
-      if (!mayWrite() || isRunCanceled(runId, controller.signal)) {
-        cancelRun()
+      if (!mayWrite() || isRunCanceled(runId, controller.signal, ideaId)) {
+        await cancelRun()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
       const keysNow = compactedGroupKeys(conversationCardId, batch.settings)
-      const changedGroup = [...groupKeys].find(([groupId, key]) => key && key !== keysNow.get(groupId))?.[0]
+      const changedGroup = isOpen()
+        ? [...groupKeys].find(([groupId, key]) => key && key !== keysNow.get(groupId))?.[0]
+        : undefined
       if (changedGroup) {
         const stillLinked = keysNow.has(changedGroup)
-        useGraph.getState().failConversationRun(runId, stillLinked ? 'errGroupNotCompacted' : 'chainPlanChanged')
+        await failRun(stillLinked ? 'errGroupNotCompacted' : 'chainPlanChanged')
         await executionBatch.release('failed')
         return stillLinked
           ? notCompacted(changedGroup, words.groupChangedMeanwhile, artifacts)
           : { ...PLAN_CHANGED, artifacts }
       }
       nameByCard.set(participant.cardId, name)
-      newTitles.set(participant.cardId, name)
+      generatedNames.set(participant.cardId, name)
     }
   }
-  if (newTitles.size) {
-    for (const [cardId, title] of newTitles) {
+  if (generatedNames.size) {
+    for (const [cardId, title] of generatedNames) {
       const store = useGraph.getState()
+      if (!isOpen()) {
+        unsavedTitles.set(cardId, title)
+        continue
+      }
       const ownTitle = store.graph().cardById(cardId)?.title?.trim()
       if (ownTitle) nameByCard.set(cardId, ownTitle)
       else store.setCardTitle(cardId, title)
     }
-    useGraph.getState().updateConversationProvenance(runId, {
+    await write(() => useGraph.getState().updateConversationProvenance(runId, {
       participants: buildProvenance().participants,
-    })
+    }))
   }
 
-  const wasCanceledBeforeTurns =
-    useGraph.getState().runs.find((run) => run.id === runId)?.status === 'canceled'
-  if (wasCanceledBeforeTurns) {
+  if (isRunCanceled(runId, controller.signal, ideaId)) {
+    await cancelRun()
     await executionBatch.release('cancelled')
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
     return { ok: true, versionId, status: 'canceled', artifacts }
   }
 
   const priorTurns: Record<string, number> = {}
   for (const p of resolved.participants) {
-    priorTurns[p.cardId] = participantTurnCount(currentTranscript(versionId), p.cardId)
+    priorTurns[p.cardId] = participantTurnCount(transcriptNow(), p.cardId)
   }
   const plan = planConversationTurns(
     resolved.participants.map((p) => p.cardId),
@@ -918,14 +1043,14 @@ async function runConversationVariation(
   )
 
     for (const turn of plan) {
-      if (isRunCanceled(runId, controller.signal)) {
-        cancelRun()
+      if (isRunCanceled(runId, controller.signal, ideaId)) {
+        await cancelRun()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
 
       if (opts.admissionGuard && !opts.admissionGuard(artifacts)) {
-        useGraph.getState().failConversationRun(runId, 'chainPlanChanged')
+        await failRun('chainPlanChanged')
         await executionBatch.release('failed')
         return {
           ok: false,
@@ -945,7 +1070,7 @@ async function runConversationVariation(
         sharedContext: resolved.sharedContext,
         alreadyExplored: resolved.alreadyExplored,
         topLevelModContexts: resolved.topLevelModContexts,
-        transcript: currentTranscript(versionId),
+        transcript: transcriptNow(),
         turn,
       })
 
@@ -954,11 +1079,20 @@ async function runConversationVariation(
         speakerName,
         turnNumber: turn.currentTurn,
       })
-      useGraph.getState().appendTranscriptMessage(versionId, message)
+      const place = round.length
+      round.push(message)
       let unwrittenText = ''
       let restarted = false
+      const rewrite = (partial: Partial<TranscriptMessage>) => { round[place] = { ...round[place]!, ...partial } }
       const writeAnswer = () => {
-        if (!mayWrite() || !isProfileMutationAdmitted()) return
+        if (!mayWrite()) return
+        if (!isOpen() || isBehind) {
+          restarted = false
+          unwrittenText = ''
+          isBehind = true
+          showAll()
+          return
+        }
         if (restarted) useGraph.getState().resetTranscriptMessage(versionId, message.id)
         if (unwrittenText) useGraph.getState().appendTranscriptChunk(versionId, message.id, unwrittenText)
         restarted = false
@@ -966,7 +1100,7 @@ async function runConversationVariation(
       }
 
       const endMessage = () => {
-        const unfinished = currentTranscript(versionId).some(({ id, streaming }) => id === message.id && streaming)
+        const unfinished = isOpen() && currentTranscript(versionId).some(({ id, streaming }) => id === message.id && streaming)
         if (unfinished && mayWrite()) useGraph.getState().finishTranscriptMessage(versionId, message.id)
       }
 
@@ -976,15 +1110,21 @@ async function runConversationVariation(
       const sent = withoutImagesNotSent({
         instruction, assets: conversationAssets(resolved, participant),
       }, participant.provider ?? currentProvider, providerModelId)
-      useGraph.getState().recordConversationTurn(runId, {
+      const turnRecord: ConversationTurnRecord = {
         speakerName,
         participantCardId: participant.cardId,
         currentTurn: turn.currentTurn,
         totalTurns: turn.totalTurns,
         instruction: sent.instruction,
+      }
+      turns.push(turnRecord)
+      await write(() => {
+        useGraph.getState().appendTranscriptMessage(versionId, message)
+        useGraph.getState().recordConversationTurn(runId, turnRecord)
       })
 
       try {
+        controller.signal.throwIfAborted()
         await executionBatch.runProvider(
           {
             callClass: 'visible-reply', providerModelId,
@@ -998,12 +1138,15 @@ async function runConversationVariation(
             temperature: opts.temperature,
             signal: controller.signal,
             onAnswerRestart: () => {
-              if (isRunCanceled(runId, controller.signal)) return
+              if (isRunCanceled(runId, controller.signal, ideaId)) return
+              rewrite({ text: '' })
               unwrittenText = ''
               restarted = true
               writeAnswer()
             },
             onChunk: (chunk) => {
+              if (controller.signal.aborted) return
+              rewrite({ text: round[place]!.text + chunk })
               unwrittenText += chunk
               writeAnswer()
             },
@@ -1013,16 +1156,18 @@ async function runConversationVariation(
           writeAnswer()
         })
       } catch (err) {
-        if (isRunCanceled(runId, controller.signal)) {
-          cancelRun()
+        if (isRunCanceled(runId, controller.signal, ideaId)) {
+          await cancelRun()
           endMessage()
           await executionBatch.release('cancelled')
           return { ok: true, versionId, status: 'canceled', artifacts }
         }
-        if (currentTranscript(versionId).find((entry) => entry.id === message.id)?.text.trim()) {
-          useGraph.getState().appendTranscriptChunk(versionId, message.id, INCOMPLETE_TURN_NOTE)
+        if (round[place]!.text.trim()) {
+          rewrite({ text: round[place]!.text + INCOMPLETE_TURN_NOTE })
+          unwrittenText += INCOMPLETE_TURN_NOTE
+          writeAnswer()
         }
-        useGraph.getState().failConversationRun(runId, plainError(err))
+        await failRun(plainError(err))
         await executionBatch.release('failed')
         return {
           ok: false,
@@ -1032,32 +1177,40 @@ async function runConversationVariation(
         }
       }
 
-      if (isRunCanceled(runId, controller.signal)) {
-        cancelRun()
+      if (isRunCanceled(runId, controller.signal, ideaId)) {
+        await cancelRun()
         endMessage()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
 
-      useGraph.getState().finishTranscriptMessage(versionId, message.id)
+      rewrite({ streaming: false })
+      await write(() => useGraph.getState().finishTranscriptMessage(versionId, message.id))
       const completed = await executionBatch.completeOutput()
       if (!completed) {
-        useGraph.getState().failConversationRun(
-          runId,
-          'errGeneric',
-        )
+        await failRun('errGeneric')
         await executionBatch.release('failed')
         return { ok: false, reason: 'failed', message: 'errGeneric', artifacts }
       }
     }
 
+    await waitForBoard()
+    if (isRunCanceled(runId, controller.signal, ideaId)) {
+      await cancelRun()
+      return { ok: true, versionId, status: 'canceled', artifacts }
+    }
     stopWatching()
-    useGraph.getState().finishConversationRun(runId)
+    try {
+      await settle('done')
+    } catch (error) {
+      await failRun(plainError(error))
+      return { ok: false, reason: 'failed', message: plainError(error), artifacts }
+    }
     return { ok: true, versionId, status: 'done', artifacts }
   } finally {
     stopWatching()
     writingRuns.delete(controller)
-    activeRuns.remove(conversationCardId, controller)
+    activeRuns.remove(runKey, controller)
   }
 }
 

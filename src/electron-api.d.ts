@@ -4,6 +4,7 @@ import type { InstalledLinkPreviewBridge } from '../electron/linkPreviewContract
 import type { InstalledAiHarnessBridge } from '../electron/aiHarnessBridgeContract'
 import type { InstalledWorkspacesBridge } from '../electron/workspaceBridgeContract'
 import type { InstalledCliSetupBridge } from '../electron/cliSetupBridgeContract'
+import type { ConversationStopBridge } from '../electron/conversationStopBridgeContract'
 import type { InstalledUpdateBridge } from '../electron/updateBridgeContract'
 
 declare global {
@@ -17,6 +18,7 @@ declare global {
     readonly eidoWorkspaces?: InstalledWorkspacesBridge
     readonly eidoCliSetup?: InstalledCliSetupBridge
     readonly eidoUpdates?: InstalledUpdateBridge
+    readonly eidoClosing?: ConversationStopBridge
   }
 }
 

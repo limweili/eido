@@ -13,6 +13,7 @@ type OpenOptions = Parameters<ReturnType<typeof createInstalledProfileSessionFac
 
 const eido = vi.hoisted(() => ({
   steps: [] as string[],
+  closing: [] as string[],
   shown: undefined as MessageBoxOptions | undefined,
   press: '',
   packaged: true,
@@ -39,9 +40,16 @@ vi.mock('electron', async () => {
       mainFrame: { url: 'eido://app/', processId: 1, routingId: 1 },
       session: { enableNetworkEmulation: nothing },
       isDestroyed: () => this.gone,
-      send: (channel: string, { version, kind, token }: Record<string, unknown>) => {
-        if (kind !== 'checkpoint-request') return
+      send: (channel: string, message: string | Record<string, unknown>) => {
         const { webContents } = this
+        if (typeof message === 'string') {
+          eido.closing.push('Conversations')
+          eido.ipc.emit(channel, { sender: webContents, senderFrame: webContents.mainFrame }, message)
+          return
+        }
+        const { version, kind, token, phase } = message
+        if (phase) eido.closing.push('window held')
+        if (kind !== 'checkpoint-request') return
         eido.ipc.emit(channel, { sender: webContents, senderFrame: webContents.mainFrame }, {
           version, kind: 'checkpoint-ack', token, ok: false, failureShown: eido.failureShown,
         })
@@ -149,7 +157,10 @@ vi.mock('./installedProfileMainSession', async (original) => {
 vi.mock('./boardToolsServer', () => ({
   createBoardToolsServer: () => ({
     open: () => undefined,
-    async close() { if (eido.failToStopTools) throw new Error('Synthetic AI tool failure') },
+    async close() {
+      eido.closing.push('AI tools')
+      if (eido.failToStopTools) throw new Error('Synthetic AI tool failure')
+    },
   }),
 }))
 vi.mock('./profileLiveGatewayServer', () => ({
@@ -168,6 +179,7 @@ const argv = process.argv
 beforeEach(() => {
   Object.assign(eido, {
     steps: [],
+    closing: [],
     shown: undefined,
     press: 'Close',
     packaged: true,
@@ -306,6 +318,42 @@ describe('when Eido has to close', () => {
     await ended()
 
     expect(eido.shown!.detail).toContain('Eido could not close normally.')
+  })
+})
+
+describe('stops the Conversations first', () => {
+  it('when the user closes Eido', async () => {
+    await startAndOpenBoards()
+    eido.window.close()
+    await ended()
+
+    expect(eido.closing.slice(0, 2)).toEqual(['Conversations', 'AI tools'])
+  })
+
+  it('when Eido closes for an update', async () => {
+    await startAndOpenBoards()
+    await eido.updater.saveAndCloseProfile().catch(() => undefined)
+
+    expect(eido.closing.slice(0, 2)).toEqual(['Conversations', 'AI tools'])
+    eido.window.close()
+    await ended()
+  })
+
+  it('when Eido closes for an update on a Mac', async () => {
+    await startAndOpenBoards()
+    void eido.updater.macosProfile.holdRendererChanges().catch(() => undefined)
+
+    await vi.waitFor(() => expect(eido.closing).toEqual(['Conversations', 'window held']))
+    eido.window.close()
+    await ended()
+  })
+
+  it('but asks nothing of a window that never opened the Boards', async () => {
+    await start()
+    eido.window.close()
+    await vi.waitFor(() => expect(eido.closing).toContain('AI tools'))
+
+    expect(eido.closing).not.toContain('Conversations')
   })
 })
 

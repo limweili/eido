@@ -73,7 +73,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     execute,
     cancelActive(): void {
       if (!active) return
-      if (active.kind === 'conversation') cancelConversation(active.cardId)
+      if (active.kind === 'conversation') cancelConversation(active.cardId, active.ideaId)
       else cancelAiRun(active.cardId, active.ideaId)
     },
   })

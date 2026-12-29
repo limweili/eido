@@ -1,0 +1,260 @@
+import { expect, it } from 'vitest'
+import {
+  cancelConversation,
+  runConversation,
+  stopAllConversations,
+  type ConversationRunOptions,
+  type ConversationStream,
+} from '../src/brain/conversationRunner'
+import { userMessage } from '../src/brain/transcript'
+import { useGraph } from '../src/graph/store'
+import type { Connection } from '../src/graph/types'
+import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './fixtures/liveEido'
+
+const { refusedSaves } = useLiveEido()
+
+type Step = (options: Parameters<ConversationStream>[1]) => void | Promise<void>
+
+const open = async (ideaId: string) => {
+  await store().loadIdea(ideaId)
+  expect(store().currentIdeaId).toBe(ideaId)
+}
+const result = () => store().outputs[0]?.versions[0]
+const texts = () => result()?.transcript?.map(({ text }) => text)
+const statuses = () => store().runs.map(({ status }) => status)
+
+function startConversation(steps: Partial<Record<number, Step>>, { title = 'One', ...opts }: ConversationRunOptions & { title?: string } = {}) {
+  useGraph.setState(({ settings }) => ({
+    settings: { ...settings, apiKey: 'synthetic-key', model: 'synthetic-model', models: ['synthetic-model'] },
+  }))
+  const conversation = store().addCard('conversation', { x: 0, y: 500 })
+  const speaker = store().addCard('askAi', { x: 500, y: 500 })
+  if (title) store().setCardTitle(speaker, title)
+  useGraph.setState({
+    connections: [{
+      id: 'speaks', from: { cardId: speaker }, to: { cardId: conversation }, strength: 'strong', polarity: 'helps', role: 'feeds',
+    } satisfies Connection],
+  })
+  const instructions: string[] = []
+  const signals: (AbortSignal | undefined)[] = []
+  const stream: ConversationStream = async (instruction, options) => {
+    const answer = instructions.push(instruction)
+    signals.push(options.signal)
+    options.onChunk(`Start ${answer}`)
+    await steps[answer]?.(options)
+    options.onChunk(` end ${answer}`)
+    return ''
+  }
+  return { conversation, speaker, instructions, signals, ended: runConversation(conversation, { rounds: 4, stream, ...opts }) }
+}
+
+async function openAfterRestart(ideaId: string) {
+  await save()
+  await restart()
+  expect(refusedSaves).toEqual([])
+  if (store().currentIdeaId !== ideaId) await open(ideaId)
+}
+
+const ALL_ANSWERS = [1, 2, 3, 4].map((answer) => `Start ${answer} end ${answer}`)
+
+it('goes on and saves every answer in its own Board when another Board is opened', async () => {
+  const { ended, instructions } = startConversation({ 2: () => open('second') })
+  expect(await ended).toMatchObject({ ok: true, status: 'done' })
+  expect(instructions[3]).toContain('Start 1 end 1')
+  expect(instructions[3]).toContain('Start 3 end 3')
+  expect(store()).toMatchObject({ currentIdeaId: 'second', outputs: [], runs: [] })
+  expect(store().cards.map(({ id }) => id)).toEqual(['second-note'])
+  await openAfterRestart('first')
+  expect(texts()).toEqual(ALL_ANSWERS)
+  expect(result()?.text).toContain('Start 4 end 4')
+  expect(statuses()).toEqual(['done'])
+  expect(store().runs[0]!.conversation!.turns.map(({ currentTurn }) => currentTurn)).toEqual([1, 2, 3, 4])
+})
+
+it('shows the whole answer so far when the person comes back during it, and goes on there', async () => {
+  let shown: string[] | undefined
+  const { ended } = startConversation({
+    1: () => open('second'),
+    3: async (options) => {
+      options.onChunk(' unseen')
+      await open('first')
+      await expect.poll(texts).toEqual(['Start 1 end 1', 'Start 2 end 2', 'Start 3 unseen'])
+      options.onChunk(' seen')
+      shown = texts()
+      await open('second')
+      await open('first')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(shown).toEqual(['Start 1 end 1', 'Start 2 end 2', 'Start 3 unseen seen'])
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2 end 2', 'Start 3 unseen seen end 3', 'Start 4 end 4'])
+  expect(statuses()).toEqual(['done'])
+})
+
+it('can be stopped after the person comes back, and keeps the text so far', async () => {
+  const { ended, instructions, signals } = startConversation({
+    1: () => open('second'),
+    2: async (options) => {
+      options.onChunk(' unseen')
+      await open('first')
+      cancelConversation(store().runs[0]!.askAiCardId)
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(instructions).toHaveLength(2)
+  expect(signals[1]?.aborted).toBe(true)
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2 unseen'])
+  expect(result()).toMatchObject({ provisional: true, provisionalReason: 'canceled' })
+  expect(statuses()).toEqual(['canceled'])
+})
+
+it.each([
+  ['its own Board is open', async () => undefined],
+  ['another Board is open', () => open('second')],
+])('stops when Eido closes while %s, and nothing runs after the next start', async (_where, leave) => {
+  const { ended, instructions, signals } = startConversation({
+    1: leave,
+    2: async (options) => {
+      options.onChunk(' so far')
+      await stopAllConversations()
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(signals[1]?.aborted).toBe(true)
+  await openAfterRestart('first')
+  expect(instructions).toHaveLength(2)
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2 so far'])
+  expect(result()?.transcript?.some(({ streaming }) => streaming)).toBe(false)
+  expect(result()).toMatchObject({ provisional: true, provisionalReason: 'canceled' })
+  expect(statuses()).toEqual(['canceled'])
+})
+
+it('ends as failed in its own Board when the AI fails while another Board is open', async () => {
+  const { ended } = startConversation({
+    1: () => open('second'),
+    2: () => { throw new Error('Synthetic failure') },
+  })
+  expect(await ended).toMatchObject({ ok: false, reason: 'failed' })
+  await openAfterRestart('first')
+  expect(texts()?.[0]).toBe('Start 1 end 1')
+  expect(texts()?.[1]).toContain('Start 2')
+  expect(statuses()).toEqual(['failed'])
+})
+
+it.each([
+  ['Result', () => store().cards.find(({ kind }) => kind === 'result')!.id],
+  ['Conversation Card', () => store().cards.find(({ kind }) => kind === 'conversation')!.id],
+])('asks for no more answers when an agent deletes the %s of a closed Board', async (_card, idOf) => {
+  let id = ''
+  const { ended, instructions, signals } = startConversation({
+    1: async () => { id = idOf(); await open('second') },
+    2: () => agentEdits('card', 'delete', id, '--idea', 'first'),
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(instructions).toHaveLength(2)
+  expect(signals[1]?.aborted).toBe(true)
+  await openAfterRestart('first')
+  expect(store().cards.some((card) => card.id === id)).toBe(false)
+  expect(statuses()).not.toContain('running')
+})
+
+it.each(['first', 'second'])('asks for no more answers when its Board is deleted while the %s Board is open', async (openBoard) => {
+  const { ended, instructions, signals } = startConversation({
+    2: async () => {
+      if (openBoard !== 'first') await open(openBoard)
+      await store().deleteIdea('first')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(instructions).toHaveLength(2)
+  expect(signals[1]?.aborted).toBe(true)
+  expect(store().ideas.map(({ id }) => id)).toEqual(['second'])
+  expect(store()).toMatchObject({ currentIdeaId: 'second', outputs: [], runs: [] })
+  await save()
+  await restart()
+  expect(store().ideas.map(({ id }) => id)).toEqual(['second'])
+})
+
+it('stops when the person deletes the Conversation Card', async () => {
+  const { ended, instructions } = startConversation({
+    2: () => store().deleteCard(store().cards.find(({ kind }) => kind === 'conversation')!.id),
+  })
+  expect(await ended).toMatchObject({ status: 'canceled' })
+  expect(instructions).toHaveLength(2)
+  await openAfterRestart('first')
+  expect(texts()).toEqual(['Start 1 end 1', 'Start 2'])
+  expect(statuses()).toEqual(['canceled'])
+})
+
+it('keeps what an agent adds to the closed Board, and its own answers', async () => {
+  const { ended } = startConversation({ 1: () => open('second'), 2: () => agentAddsNote('first') })
+  expect(await ended).toMatchObject({ status: 'done' })
+  await openAfterRestart('first')
+  expect(JSON.stringify(store().cards)).toContain('Synthetic agent Note')
+  expect(texts()).toEqual(ALL_ANSWERS)
+})
+
+it('goes on in the original when the person copies the Board and stops the copy', async () => {
+  let copyId = ''
+  const { ended } = startConversation({
+    2: async () => {
+      await store().duplicateIdea('first', 'Copy')
+      copyId = store().ideas.find(({ name }) => name === 'Copy')!.id
+      if (store().currentIdeaId !== copyId) await open(copyId)
+      expect(statuses()).toEqual(['canceled'])
+      cancelConversation(store().runs[0]!.askAiCardId)
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(texts()).toHaveLength(2)
+  await openAfterRestart('first')
+  expect(texts()).toEqual(ALL_ANSWERS)
+  await open(copyId)
+  expect(texts()).toHaveLength(2)
+  expect(statuses()).toEqual(['canceled'])
+})
+
+it('goes on when the person undoes something on the other Board', async () => {
+  const { ended } = startConversation({
+    1: async () => {
+      await open('second')
+      store().addCard('note', { x: 0, y: 900 })
+      store().undo()
+      store().undo()
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(store().cards.map(({ id }) => id)).toEqual(['second-note'])
+  await openAfterRestart('first')
+  expect(texts()).toEqual(ALL_ANSWERS)
+})
+
+it('keeps a message that the person writes after coming back, and tells the next AI', async () => {
+  const { ended, instructions } = startConversation({
+    1: () => open('second'),
+    2: async () => {
+      await open('first')
+      store().appendTranscriptMessage(result()!.id, userMessage('Synthetic remark'))
+      await open('second')
+    },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(instructions[2]).toContain('Synthetic remark')
+  await openAfterRestart('first')
+  expect(texts()).toEqual([ALL_ANSWERS[0], ALL_ANSWERS[1], 'Synthetic remark', ALL_ANSWERS[2], ALL_ANSWERS[3]])
+})
+
+it('gives the Cards of a closed Board their names', async () => {
+  const { ended, speaker, instructions } = startConversation({}, {
+    title: '',
+    generateSpeakerName: async () => { await open('second'); return 'Critic' },
+  })
+  expect(await ended).toMatchObject({ status: 'done' })
+  expect(instructions[0]).toContain('Critic')
+  await openAfterRestart('first')
+  expect(store().cards.find(({ id }) => id === speaker)?.title).toBe('Critic')
+  expect(store().runs[0]!.conversation!.participants[0]!.name).toBe('Critic')
+  expect(texts()).toEqual(ALL_ANSWERS)
+})

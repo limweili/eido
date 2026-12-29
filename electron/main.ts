@@ -109,6 +109,7 @@ import {
 } from './profileMcpLiveBridge'
 import { runProfileMcpStdio } from './profileMcpStdio'
 import { waitForProfileProofDriver } from './profileProofDriver'
+import { requestConversationStop } from './conversationStop'
 import { RendererFailureShownError, requestRendererProfileCheckpoint } from './profileRendererCheckpoint'
 import { requestRendererProfileAgentBarrier } from './profileRendererAgentBarrier'
 import {
@@ -621,11 +622,14 @@ function startUpdater(window: BrowserWindow): void {
         if (!installedHost) throw new Error('Installed Profile is unavailable for the update')
         return installedHost
       },
-      holdRendererChanges: () => requestRendererProfileAgentBarrier({
-        ipc: ipcMain,
-        target: window.webContents,
-        createToken: randomUUID,
-      }),
+      async holdRendererChanges() {
+        await stopConversations()
+        return requestRendererProfileAgentBarrier({
+          ipc: ipcMain,
+          target: window.webContents,
+          createToken: randomUUID,
+        })
+      },
       stopAgentWork,
     },
     nativeUpdater: autoUpdater,
@@ -645,6 +649,7 @@ function startUpdater(window: BrowserWindow): void {
 
 async function stopAgentWork(): Promise<void> {
   installedAgentRunBroker?.close()
+  await stopConversations()
   await shutdownAiHarnesses()
   await stopInstalledProfileLiveGateway(false)
 }
@@ -997,6 +1002,7 @@ function createProfileJsonCliWriter(stream: NodeJS.WriteStream): ProfileJsonCliW
 }
 
 const closeGatewayAndProfile = Effect.gen(function* () {
+  yield* shellCall(stopConversations)
   yield* shellCall(shutdownAiHarnesses)
   yield* shellCall(() => stopInstalledProfileLiveGateway(false))
   if (installedSession) {
@@ -1221,6 +1227,12 @@ function releaseRendererBridges(): void {
   ipcMain.removeHandler(AI_HARNESS_BRIDGE_CHANNEL)
   ipcMain.removeHandler(WORKSPACE_BRIDGE_CHANNEL)
   ipcMain.removeHandler(EIDO_CLI_MCP_BRIDGE_CHANNEL)
+}
+
+async function stopConversations(): Promise<void> {
+  const target = mainWindow?.webContents
+  if (!boardsWereOpened || !target || target.isDestroyed()) return
+  await requestConversationStop({ ipc: ipcMain, target, createToken: randomUUID })
 }
 
 async function shutdownAiHarnesses(): Promise<void> {

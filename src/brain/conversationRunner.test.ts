@@ -1428,6 +1428,39 @@ describe('runConversation with a changed Group', () => {
     expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
   })
 
+  it('ends quietly when the Result is deleted right after a variation finishes', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const stopWatching = useGraph.subscribe((state) => {
+      if (!state.runs.some(({ kind, status }) => kind === 'conversation' && status === 'done')) return
+      stopWatching()
+      queueMicrotask(deleteResult)
+    })
+    expect(await makeConversationVariations('conv', 3, { stream: fake.stream, compactionStream: shortening(() => {}) }))
+      .toMatchObject({ ok: true, status: 'canceled' })
+    expect(fake.instructions).toHaveLength(1)
+    expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
+  })
+
+  it('still says why a variation failed when the Result is deleted right after the failure', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const stream: ConversationStream = (instruction, options) => {
+      if (fake.instructions.length) throw new Error('Synthetic failure')
+      return fake.stream(instruction, options)
+    }
+    const deleted = vi.fn(deleteResult)
+    const stopWatching = useGraph.subscribe((state) => {
+      if (!state.runs.some(({ kind, status }) => kind === 'conversation' && status === 'failed')) return
+      stopWatching()
+      queueMicrotask(deleted)
+    })
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream: shortening(() => {}) }))
+      .toMatchObject({ ok: false, reason: 'failed' })
+    expect(deleted).toHaveBeenCalledOnce()
+    expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
+  })
+
   it('says why it ends when another Board is opened while a Group is compacted for the next variation', async () => {
     changedGroup()
     const fake = fakeStream()

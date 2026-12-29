@@ -541,11 +541,14 @@ it('names a speaker when the name arrives while the import dialog is open', asyn
   expect(conversationOn(board)).toEqual({ lines: ['Answer'], status: 'done' })
 })
 
-it('ends a conversation as canceled when a Board is imported before its answer is written', async () => {
+it('goes on with a conversation in its own Board when a Board is imported during an answer', async () => {
   const eido = await openConversation()
   expect(await store().exportIdea('other')).toBe(true)
   const answer = heldAnswer()
-  const talking = talk({ stream: answer.stream, rounds: 2 })
+  let turns = 0
+  const talking = talk({
+    stream: (...asked) => (turns++ ? answerWith('Second answer') : answer.stream)(...asked), rounds: 2,
+  })
   await answer.started
   answer.write('Half')
   eido.pick('board.zip', () => {
@@ -554,8 +557,10 @@ it('ends a conversation as canceled when a Board is imported before its answer i
   })
 
   expect(await store().importIdeaFromNative()).toBe(true)
-  expect(await talking).toMatchObject({ status: 'canceled' })
-  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half'], status: 'canceled' })
+  expect(await talking).toMatchObject({ status: 'done' })
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({
+    lines: ['Half and more', 'Second answer'], status: 'done',
+  })
   await expectSavingGoesOn(eido)
 })
 

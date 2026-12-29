@@ -16,8 +16,10 @@ import type { GetGraph, GraphCore } from './types'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
+import { applyConversationProgressTo, conversationGoesOn, type ConversationProgress } from './conversationProgress'
 import { cloneForLog } from './cardHelpers'
 import type { ProfileAuthority } from './profileAuthority'
+import { packagedProfilePersistence } from './profileSession'
 import { cloneAiAccessPhases } from './runs'
 import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
@@ -56,6 +58,13 @@ export type ConversationRunActions = {
   resetTranscriptMessage: (versionId: string, messageId: string) => void
   finishTranscriptMessage: (versionId: string, messageId: string) => void
   recordConversationTurn: (runId: string, turn: ConversationTurnRecord) => void
+  showConversationProgress: (runId: string, progress: ConversationProgress) => void
+  saveConversationProgress: (
+    runId: string,
+    progress: () => ConversationProgress,
+    ideaId: string | null,
+  ) => Promise<'saved' | 'waiting' | 'gone'>
+  closedConversationGoesOn: (runId: string, ideaId: string) => boolean
   finishConversationRun: (runId: string) => void
   failConversationRun: (runId: string, message: string) => void
   cancelConversationRun: (runId: string) => void
@@ -70,6 +79,8 @@ export function createConversationRunActions(
     writeBoardState,
     commit,
     visitOutputVersions,
+    monotonicIsoTimestamp,
+    mutateTargetIdeaBoard,
     startRun,
     settleRun,
   }: BoardSaving & ProfileAuthority & BoardCommits & BackgroundWrites & RunSettlement & Pick<GraphCore, 'startRun'>,
@@ -251,6 +262,34 @@ export function createConversationRunActions(
           run.conversation = { ...run.conversation, turns: [...run.conversation.turns, turn] }
         }
       })
+    },
+
+    showConversationProgress: (runId, progress) => {
+      writeBoardState((draft) => { applyConversationProgressTo(draft, runId, progress) })
+    },
+
+    saveConversationProgress: async (runId, progress, ideaId) => {
+      let outcome: 'saved' | 'waiting' | 'gone' = 'waiting'
+      const apply = (board: Parameters<typeof applyConversationProgressTo>[0]) => {
+        outcome = applyConversationProgressTo(board, runId, progress()) ? 'saved' : 'gone'
+        return outcome === 'saved'
+      }
+      await mutateTargetIdeaBoard(
+        ideaId,
+        () => { writeBoardState((draft) => { apply(draft) }) },
+        (board) => {
+          if (!apply(board)) return null
+          board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
+          return board
+        },
+        true,
+      )
+      return outcome
+    },
+
+    closedConversationGoesOn: (runId, ideaId) => {
+      const board = packagedProfilePersistence()?.getCachedBoards?.()[ideaId]
+      return !board || conversationGoesOn(board, runId)
     },
 
     finishConversationRun: (runId) => settleRun(runId, 'done'),

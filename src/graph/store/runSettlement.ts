@@ -23,6 +23,7 @@ import { pendingBackgroundVersionChunks } from './sharedState'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
+import { applyConversationProgress } from './conversationProgress'
 import { cloneForLog } from './cardHelpers'
 import type { DurableCommits } from './durableCommits'
 import type { ProfileAuthority } from './profileAuthority'
@@ -314,6 +315,7 @@ export function createRunSettlement(
     if (opts?.appendToolSteps?.length) {
       run.toolSteps = settledToolSteps
     }
+    if (opts?.conversation) applyConversationProgress(board, run, opts.conversation)
     if (status === 'done' && opts?.finalText !== undefined) {
       visitOutputVersions(board, run.producedVersionId, (version) => {
         version.text = opts.finalText!
@@ -439,6 +441,8 @@ export function createRunSettlement(
           })
 
           const applySettlementDraft = (draft: BoardCommitState) => {
+            const written = opts?.conversation && draft.runs.find((candidate) => candidate.id === runId)
+            if (written) applyConversationProgress(draft, written, opts!.conversation!)
             if (status === 'done' && opts?.finalText !== undefined) {
               visitOutputVersions(draft, run.producedVersionId, (version) => {
                 version.text = opts.finalText!

@@ -8,6 +8,7 @@ export type AbortRegistry = {
   add(key: string, controller: AbortController): void
   remove(key: string, controller: AbortController): void
   abort(key: string): void
+  abortAll(): void
   has(key: string): boolean
 }
 
@@ -27,6 +28,9 @@ export function createAbortRegistry(): AbortRegistry {
     },
     abort(key) {
       for (const controller of active.get(key) ?? []) controller.abort()
+    },
+    abortAll() {
+      for (const controllers of active.values()) for (const controller of controllers) controller.abort()
     },
     has(key) {
       return active.has(key)

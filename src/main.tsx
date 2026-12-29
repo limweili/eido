@@ -14,6 +14,7 @@ import { installWireRecordRuntime } from './shared/wireRecord'
 import { loadWireRecordPreference } from './ui/wireRecordPreference'
 import { words } from './shared/words'
 import { OverlayProvider } from './ui/overlays'
+import { stopAllConversations } from './brain/conversationRunner'
 import { registerProfileAgentMutationBarrierHandler } from './desktop/profileAgentMutationBarrier'
 import { registerProfileAgentRunRendererRuntime } from './desktop/profileAgentRunRendererRuntime'
 
@@ -88,6 +89,7 @@ async function bootstrap(): Promise<void> {
         () => store.captureCurrentProfileRendererCommitState(),
         {
           prepareForCheckpoint: async () => {
+            await stopAllConversations()
             await agentRunRuntime.drain()
             await store.waitForActiveProfileTransition()
             await store.useGraph.getState().flushBackgroundIdeaWrites()
@@ -109,6 +111,7 @@ async function bootstrap(): Promise<void> {
           onTerminalFailure: renderFailClosedStartup,
         },
       )
+      window.eidoClosing?.onStop(stopAllConversations)
       window.addEventListener('beforeunload', () => agentRunRuntime.close(), { once: true })
     }
 
