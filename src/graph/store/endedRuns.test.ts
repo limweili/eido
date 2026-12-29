@@ -40,7 +40,7 @@ it('takes the time of the last save for a run without a recorded end, at every s
 it('chooses no answer where none was chosen', () => {
   const left = { ...boardOf(run, 'run.completed', {}), intentLog: [] }
   const { chosenVersionId: _chosen, ...output } = left.outputs[0]!
-  const whole = { id: 'whole', number: 2, text: 'Whole', createdAt: AT }
+  const whole = { id: 'whole', number: 2, text: 'Whole', createdAt: AT, fromRunId: 'whole-run' }
   const board = { ...left, outputs: [{ ...output, versions: [...output.versions, whole] }] }
   rememberRunsLeftRunning([board])
 

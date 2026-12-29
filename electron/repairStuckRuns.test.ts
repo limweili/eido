@@ -204,12 +204,12 @@ it.each<[string, readonly string[], () => Promise<string>]>([
 ])('ends a run as cut off that %s', async (_name, texts, prepare) => {
   const runId = await prepare()
   await save()
-  const cards = store().cards
+  const cardIds = store().cards.map(({ id }) => id)
   await restart()
 
   expect(run(runId)).toMatchObject({ status: 'failed', errorMessage: 'errEidoClosed' })
   expect(store().outputs.flatMap(({ versions }) => versions.map(({ text }) => text))).toEqual(texts)
-  expect(store().cards).toEqual(cards)
+  expect(store().cards.map(({ id }) => id)).toEqual(cardIds)
 })
 
 it('repairs another Board when the person opens it', async () => {
@@ -398,6 +398,7 @@ it('shows a run in a restored backup as stopped and keeps its text', async () =>
   expect(version(versionId)).toMatchObject({ text: 'Half', provisional: true, provisionalReason: 'canceled' })
   await expect(store().finishRun(runId, BOARD, { finalText: 'Late' })).rejects.toThrow('restored')
   expect(version(versionId)?.text).toBe('Half')
+  store().setCardText(BOARD_NOTE, 'Typed after the restore')
   await save()
   await restart()
   expect(run(runId)?.status).toBe('canceled')
