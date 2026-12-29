@@ -214,6 +214,8 @@ describe('a Compacted Group whose own model reads only text', () => {
   it('has no note about its summary when it is sent in full', async () => {
     group(SEES, ['Ship on Friday.', ''])
     useGraph.setState((state) => ({ connections: state.connections.map((wire) => ({ ...wire, meta: { groupMode: 'full' } })) }))
+    expect(openContext()).not.toContain(words.partlyLeftOutOfContext)
+    cleanup()
     expect(await runCard('ask')).toMatchObject({ ok: true })
     expect(sent.map(({ images }) => images)).toEqual([['one.png', 'two.png']])
     expect(sent[0]!.instruction).not.toContain('cannot read pictures')
