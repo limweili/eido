@@ -23,6 +23,7 @@ import { buildIdeaVisualPreviewsFromBoards } from './ideaPreviews'
 import {
   advancePackagedBoardActivationEpoch,
   cancelDeferredPackagedProfileCapture,
+  deferPackagedProfileState,
   flushDeferredPackagedProfileState,
   isTextHeldForSave,
 } from './profileCapture'
@@ -30,6 +31,7 @@ import {
   packagedProfilePersistence,
   installPackagedIntentActorId,
   requirePackagedIntentActorId,
+  requirePackagedProfilePersistence,
 } from './profileSession'
 import { isActiveBoardReplacing } from './profileTransitions'
 import { rememberRunsLeftRunning, rememberRunsOfRestoredBoards } from './endedRuns'
@@ -204,11 +206,14 @@ export function createProfileAuthority(
 
   const restorePackagedSaveStateAfterPicker = () => {
     if (isTextHeldForSave()) return
-    set({
-      saveState: shared.packagedCatalogReconcileRequired || shared.deferredPackagedProfileCapturePending
-        ? 'failed'
-        : 'saved',
-    })
+    if (shared.packagedCatalogReconcileRequired) {
+      set({ saveState: 'failed' })
+    } else if (shared.deferredPackagedProfileCapturePending) {
+      set({ saveState: 'saving' })
+      deferPackagedProfileState(requirePackagedProfilePersistence(), () => set({ saveState: 'failed' }))
+    } else {
+      set({ saveState: 'saved' })
+    }
   }
 
   const reconcilePackagedProfileAuthority = (
