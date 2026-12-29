@@ -1,4 +1,4 @@
-import { isProfileMutationAdmitted, readBoard, registerConversationStopper, useGraph, type ReadBoard } from '../graph/store'
+import { isActiveBoardReplacing, isProfileMutationAdmitted, readBoard, registerConversationStopper, useGraph, type ReadBoard } from '../graph/store'
 import { cardLabel, incomingConnections, membersOf } from '../graph/graphHelpers'
 import {
   DEFAULT_COMPACTION_MODE,
@@ -541,6 +541,7 @@ async function compactLinkedGroups(
   const attempted = new Set<string>()
   for (;;) {
     await waitForConversationBoard(ideaId)
+    while (isActiveBoardReplacing()) await useGraph.getState().waitForConversationBoard(ideaId)
     if (signal.aborted) return CANCELED
     const read = readBoard(ideaId)
     if (!read) return whyGone(ideaId)
