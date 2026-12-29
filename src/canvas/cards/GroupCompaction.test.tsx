@@ -1242,6 +1242,23 @@ describe('Group Details compaction lifecycle', () => {
     expect(compactButton(dialog)).toHaveAccessibleName(words.groupCompress)
   })
 
+  it('says that Eido closed during the summary and offers Compact again', async () => {
+    const user = userEvent.setup()
+    const half: OutputVersion = { ...version('v1', 1, 'Half'), provisional: true, provisionalReason: 'failed' }
+    reset({
+      cards: [alpha, groupCard()],
+      outputs: [groupOutput([half], 'v1')],
+      runs: [{ ...doneRun('v1'), status: 'failed', errorMessage: 'errEidoClosed' }],
+    })
+    renderGroup()
+    const dialog = await openDetails(user)
+
+    expect(dialog).toHaveTextContent(`${words.incompleteText} ${words.errEidoClosed}`)
+    expect(dialog).toHaveTextContent('Half')
+    expect(compactButton(dialog)).toHaveAccessibleName(words.groupCompress)
+    expect(compactButton(dialog)).toBeEnabled()
+  })
+
   it('treats a store-driven automatic refresh as running and cancels it', async () => {
     const user = userEvent.setup()
     renderGroup()

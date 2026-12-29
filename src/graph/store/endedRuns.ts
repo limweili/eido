@@ -39,17 +39,25 @@ function recordedEnd(run: RunRecord, log: readonly IntentLogEvent[]): RunRecord 
   return null
 }
 
-export function withRecordedRunEnds(board: SavedBoard): SavedBoard {
+function endOfCutOffRun(run: RunRecord, board: SavedBoard): RunRecord {
+  return { ...run, status: 'failed', finishedAt: board.updatedAt, errorMessage: 'errEidoClosed' }
+}
+
+export function withRunsLeftRunningEnded(board: SavedBoard): SavedBoard {
   const stuck = runsLeftRunning.size
     ? board.runs.filter(({ id, status }) => status === 'running' && runsLeftRunning.has(id))
     : []
   if (!stuck.length) return board
   const versions = new Map(board.outputs.flatMap((output) => output.versions.map((version) => [version.id, version])))
   const ended = new Map<string, RunRecord>()
+  const emptyAnswers = new Set<string>()
   for (const run of stuck) {
-    const end = recordedEnd(run, board.intentLog ?? [])
+    const recorded = recordedEnd(run, board.intentLog ?? [])
     const answer = run.producedVersionId === undefined ? undefined : versions.get(run.producedVersionId)
-    if (end && (end.status !== 'done' || answer?.text.trim())) ended.set(run.id, end)
+    const hasText = Boolean(answer?.text.trim())
+    const end = recorded && (recorded.status !== 'done' || hasText) ? recorded : endOfCutOffRun(run, board)
+    ended.set(run.id, end)
+    if (end !== recorded && answer && !hasText && run.kind !== 'conversation') emptyAnswers.add(answer.id)
   }
   const cutShort = new Map([...ended.values()]
     .filter(({ status }) => status !== 'done')
@@ -64,11 +72,13 @@ export function withRecordedRunEnds(board: SavedBoard): SavedBoard {
   }
   const withEnds = (output: Output): Output => {
     if (!output.versions.some(({ id }) => cutShort.has(id))) return output
-    const marked = { ...output, versions: output.versions.map(withMark) }
-    const chosen = marked.versions.find(({ id }) => id === output.chosenVersionId && cutShort.has(id))
-    return isCutOffVersion(chosen) && !chosen?.accepted
-      ? { ...marked, chosenVersionId: versionToGoBackTo(marked, undefined)?.id }
-      : marked
+    const versionsLeft = output.versions.filter(({ id }) => !emptyAnswers.has(id)).map(withMark)
+    const { chosenVersionId, ...marked } = { ...output, versions: versionsLeft }
+    if (chosenVersionId === undefined) return marked
+    const chosen = versionsLeft.find(({ id }) => id === chosenVersionId)
+    const staysChosen = chosen && (!cutShort.has(chosen.id) || !isCutOffVersion(chosen) || chosen.accepted)
+    const nextChosenId = staysChosen ? chosenVersionId : versionToGoBackTo(marked, undefined)?.id
+    return nextChosenId === undefined ? marked : { ...marked, chosenVersionId: nextChosenId }
   }
   return {
     ...board,

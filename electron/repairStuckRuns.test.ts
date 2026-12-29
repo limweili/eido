@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { researchJobOf } from '../src/brain/researchJobMeta'
 import { useGraph } from '../src/graph/store'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { ConversationProvenance, OutputVersion } from '../src/graph/types'
@@ -167,33 +168,32 @@ it('says again why a Conversation failed', async () => {
   expect(version(versionId)).toEqual(failed)
 })
 
-it.each<[string, () => Promise<string>]>([
-  ['never ended', async () => {
+it.each<[string, readonly string[], () => Promise<string>]>([
+  ['never ended', ['Half'], async () => {
     const { runId, versionId } = start()
     store().appendVersionText(versionId, 'Half', BOARD)
     return runId
   }],
-  ['finished, but its text is gone', async () => {
+  ['finished, but its text is gone', [], async () => {
     const { runId } = await answered()
     await leaveRunning(runId, (item) => ({ ...item, text: ' ' }))
     return runId
   }],
-  ['finished, but its Result is gone', async () => {
+  ['finished, but its Result is gone', [], async () => {
     const { runId } = await answered()
     store().deleteCard(store().outputs[0]!.resultCardId)
     await leaveRunning(runId)
     return runId
   }],
-])('leaves a run alone that %s, and Stop still ends it', async (_name, prepare) => {
+])('ends a run as cut off that %s', async (_name, texts, prepare) => {
   const runId = await prepare()
   await save()
-  const shown = store().outputs
+  const cards = store().cards
   await restart()
 
-  expect(run(runId)?.status).toBe('running')
-  expect(store().outputs).toEqual(shown)
-  await store().cancelRun(runId, BOARD)
-  expect(run(runId)?.status).toBe('canceled')
+  expect(run(runId)).toMatchObject({ status: 'failed', errorMessage: 'errEidoClosed' })
+  expect(store().outputs.flatMap(({ versions }) => versions.map(({ text }) => text))).toEqual(texts)
+  expect(store().cards).toEqual(cards)
 })
 
 it('repairs another Board when the person opens it', async () => {
@@ -209,7 +209,7 @@ it('repairs another Board when the person opens it', async () => {
   expect(run(runId)).toEqual(ended)
 })
 
-it('leaves a run alone that was continued after its end and then cut off', async () => {
+it('ends a Conversation as cut off that was continued after its end', async () => {
   const conversation: ConversationProvenance = {
     settings: { topic: 'Fruit', style: 'debate', turnsPerParticipant: 1 },
     participants: [], sharedContext: [], topLevelMods: [], turns: [],
@@ -224,10 +224,47 @@ it('leaves a run alone that was continued after its end and then cut off', async
   store().finishTranscriptMessage(versionId, 'message-1')
   store().finishConversationRun(runId)
   store().continueConversationRun(cardId, versionId, conversation)
+  store().appendTranscriptMessage(versionId, {
+    id: 'message-2', speakerKind: 'participant', speakerName: 'Two', text: 'Half a turn', streaming: true,
+  })
+  const shown = version(versionId)!
   await save()
   await restart()
 
-  expect(run(runId)?.status).toBe('running')
+  expect(run(runId)).toMatchObject({ status: 'failed', errorMessage: 'errEidoClosed' })
+  expect(version(versionId)).toEqual({
+    ...shown, provisional: true, provisionalReason: 'failed', provisionalMessage: 'errEidoClosed',
+    transcript: shown.transcript!.map((message) => ({ ...message, streaming: false })),
+  })
+  expect(store().outputs[0]!.chosenVersionId).toBe(versionId)
+})
+
+it('keeps the turns of a Conversation that was cut off before its first word', async () => {
+  const cardId = store().addCard('askAi', { x: 900, y: 0 })
+  const { runId, versionId } = store().beginConversationRun(cardId, {
+    model: store().settings.model, provider: store().settings.provider, usedCardIds: [], usedConnectionIds: [],
+    conversation: {
+      settings: { topic: 'Fruit', style: 'debate', turnsPerParticipant: 1 },
+      participants: [], sharedContext: [], topLevelMods: [], turns: [],
+    },
+  })
+  await save()
+  await restart()
+
+  expect(run(runId)?.status).toBe('failed')
+  expect(version(versionId)).toMatchObject({ provisionalReason: 'failed', provisionalMessage: 'errEidoClosed' })
+  expect(store().outputs[0]!.chosenVersionId).toBe(versionId)
+})
+
+it('lets a Research answer that was cut off be resumed', async () => {
+  const { runId } = start()
+  const askId = run(runId)!.askAiCardId
+  await store().recordCardResearchJob(askId, 'made-up-job', BOARD)
+  await save()
+  await restart()
+
+  expect(run(runId)?.status).toBe('failed')
+  expect(researchJobOf(store().cards.find(({ id }) => id === askId))?.id).toBe('made-up-job')
 })
 
 it('leaves a later end alone when the person opens the Board again', async () => {
