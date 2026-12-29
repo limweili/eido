@@ -60,6 +60,8 @@ export function onEachProfileMessage(step: typeof eachMessage) {
   eachMessage = step
 }
 
+export const boardFile = () => path.join(root, 'board.eido')
+
 export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
   chooseExportFile = choose
 }
@@ -161,6 +163,7 @@ async function startEido() {
     }),
     choosePortableExportPath: () => chooseExportFile(),
     chooseIdeaExportPath: () => chooseExportFile(),
+    choosePortableImportPath: async () => boardFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
   })
   const beforeRequest = oneAfterTheOther(() => eachMessage())

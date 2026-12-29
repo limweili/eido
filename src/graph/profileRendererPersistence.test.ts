@@ -2261,6 +2261,76 @@ describe('Profile renderer persistence', () => {
     expect(Object.keys(submissions[0]!.newModOrigins)).toEqual([sourceCardId])
   })
 
+  it.each([
+    ['once', 1, [USER_MOD]],
+    ['twice', 2, []],
+  ])('keeps what the user and the Profile service changed on one Board when a copy reads the Profile %s', async (_name, times, library) => {
+    const note = (id: string, x: number): SavedBoard['cards'][number] => ({
+      id, kind: 'note', position: { x, y: 0 }, blocks: [{ id: `${id}-line`, kind: 'line', text: id }],
+    })
+    const boardAt = (userX: number, serviceX: number, minute: number): SavedBoard => ({
+      ...BOARD,
+      cards: [note('moved-by-user', userX), note('moved-by-service', serviceX), note('moved-by-both', userX || serviceX)],
+      updatedAt: `2026-07-19T00:0${minute}:00.000Z`,
+    })
+    const initial = { ...profileSnapshot(), boards: { 'idea-one': boardAt(0, 0, 0) } }
+    let revision = initial.revision
+    let generation = 0
+    const readAgain = () => ({
+      ...initial,
+      revision,
+      boards: { 'idea-one': boardAt(0, hydrate.mock.calls.length, 1) },
+      modTemplates: initial.modTemplates.filter(({ payload, recordId }) => (
+        payload.provenance.kind === 'built-in' || library.some(({ templateId }) => templateId === recordId)
+      )),
+    })
+    const schedule = (board: SavedBoard) => persistence.schedule({
+      activeIdeaId: 'idea-one', ideas: initial.ideas, board, userModTemplates: library, newModOrigins: {},
+    })
+    const hydrate = vi.fn(async () => ({
+      ok: true as const,
+      value: profileHydration(hydrate.mock.calls.length === 1 ? initial : readAgain()),
+    }))
+    const bridge = bridgeWith(initial, {
+      hydrate,
+      commitGuiProjection: vi.fn(async () => {
+        generation += 1
+        revision += 1
+        return { ok: true as const, value: { generation, revision, durable: true as const, dirty: false as const } }
+      }),
+      flush: vi.fn(async () => ({ ok: true as const, value: { generation, revision } })),
+      duplicateIdea: vi.fn(async ({ operationId }) => {
+        revision += 1
+        return {
+          ok: true as const,
+          value: {
+            kind: 'duplicate-idea' as const,
+            operationId,
+            previousRevision: revision - 1,
+            revision,
+            targetIdeaId: 'idea-one',
+            insertedRecordIds: [],
+            importedAssetIds: [],
+            replayed: false,
+          },
+        }
+      }),
+    })
+    const persistence = connectStateSink(selectProfileRendererPersistence({ eidoDesktop: true, eidoProfile: bridge }))
+    await persistence.hydrate()
+    schedule(boardAt(0, 0, 2))
+
+    const copied = persistence.duplicateCurrentIdea()
+    await vi.waitFor(() => expect(bridge.commitGuiProjection).toHaveBeenCalled())
+    schedule(boardAt(99, 0, 3))
+
+    const { hydration } = await copied
+    expect(hydrate).toHaveBeenCalledTimes(1 + times)
+    expect(hydration.board.cards).toEqual([
+      note('moved-by-user', 99), note('moved-by-service', 1 + times), note('moved-by-both', 99),
+    ])
+  })
+
   it('coalesces renderer schedules during Idea duplication and safely rebases the latest after rehydration', async () => {
     const base = profileSnapshot()
     const selectedIdea = {
