@@ -60,6 +60,7 @@ import { CliWork, OnceToolEnded } from '../CliWork'
 import { CliSkillComposer } from './CliSkillComposer'
 import { useBoardFolders } from '../useBoardFolders'
 import { ReplyInputs, ReplayReview, useReplyDraft, useReplyDrop, type ReplyDraft } from './ReplyInputs'
+import { replayedInputs } from '../../brain/followUpDelivery'
 import { FollowUpBubble, type RenderedFollowUpMessage } from './ResultFollowUpBubble'
 
 export const ResultCard = memo(function ResultCard(props: NodeProps) {
@@ -185,13 +186,15 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     const next = new Map<string, RenderedFollowUpMessage>()
     const rendered: RenderedFollowUpMessage[] = []
 
-    for (const message of followUpMessages) {
+    for (const [index, message] of followUpMessages.entries()) {
       const cached = previous.get(message.id)
       const row = cached?.message === message
         ? cached
         : {
             message,
             html: message.text.trim() ? renderMarkdown(message.text) : '',
+            ...(message.role === 'user'
+              ? { sentInputs: [...replayedInputs(followUpMessages.slice(0, index)), ...(message.inputs ?? [])] } : {}),
           }
       next.set(message.id, row)
       rendered.push(row)
@@ -200,6 +203,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     renderedFollowUpCacheRef.current = next
     return rendered
   }, [followUpMessages])
+  const earlierInputs = useMemo(() => replayedInputs(followUpMessages), [followUpMessages])
   const retainedFollowUpRunning = useMemo(
     () => followUpMessages.some((message) => message.status === 'streaming'),
     [followUpMessages],
@@ -602,7 +606,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
       {renderedVersion && canFollowUp && (selected || Boolean(followUpThread) || draft.inputs.length > 0 || drop.error) && (
         <div className={`followup-ask ${dragBlock}`}>
           <ReplyInputs key={renderedVersion.id} versionId={renderedVersion.id} inputs={draft.inputs}
-            provider={provider} model={replyModel} selected={!!selected} change={setInputs} error={drop.error} />
+            provider={provider} model={replyModel} earlier={earlierInputs} selected={!!selected} change={setInputs} error={drop.error} />
           <CliSkillComposer provider={provider} workspaceId={workspaceId} active={!!selected}
             text={followUpDraft} onChange={reply.setText}>
           <div className="followup-compose">

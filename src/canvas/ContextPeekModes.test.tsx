@@ -810,6 +810,24 @@ describe('Debate mode', () => {
     expectNoAiWork()
   })
 
+  it('names the images that a private summary will not hold before the summary exists', async () => {
+    const user = userEvent.setup()
+    seedOpenRouterCatalogForTests([{
+      id: 'maker/text', name: 'Texty', vendor: 'maker', created: 1, contextLength: 100_000, promptPerMillion: 1, completionPerMillion: 1,
+      supportsTools: true, supportsReasoning: true, supportsVision: false, isFree: false, isVariant: false, weeklyRank: 1, intelligenceIndex: null,
+    }])
+    const picture = { id: 'pic', kind: 'image' as const, name: 'plan.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }
+    seed([ask({ mode: 'debate', debateParticipants: [seat('wire:w-crew', 'openai/gpt-5', 'crew'), seat('seat-b', 'openai/gpt-5', 'quality')] }),
+      card('crew', 'group', '', { title: 'Launch crew', model: 'maker/text' }), note('fact', 'Crew fact', 'Crew fact text.', { groupId: 'crew', assets: [picture] }),
+      note('quality', 'Quality note', 'Doubts.')],
+    [feed('w-crew', 'crew', 'ask', { meta: { groupMode: 'compress' } }), feed('w-quality', 'quality', 'ask')])
+    openAsk()
+    for (const speaker of dialog().querySelectorAll('.context-item__disclosure[aria-expanded="false"]')) await user.click(speaker)
+    expect(dialog()).toHaveTextContent('(Not in this summary because the model that writes it cannot read pictures: "plan.png".)')
+    closeAll()
+    resetOpenRouterCatalogForTests()
+  })
+
   it('gives no reason about pictures when a Compacted Group is sent in full because it holds a private Card', async () => {
     const user = userEvent.setup()
     seed([ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'growth'), seat('seat-b', 'openai/gpt-5', 'quality')] }),
@@ -856,7 +874,7 @@ describe('Debate mode', () => {
     const picture = { id: 'pic', kind: 'image' as const, name: 'source.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }
     seed(
       [
-        ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'crew'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
+        ask({ mode: 'debate', debateParticipants: [seat('wire:w-crew', 'openai/gpt-5', 'crew'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
         card('crew', 'group', '', { title: 'Launch crew' }), card('fact', kind, 'Crew fact text.', { title: 'Crew fact', groupId: 'crew' }),
         note('source', 'Source note', 'Source text.', { assets: [picture] }), note('quality', 'Quality note', 'Doubts.'),
       ],

@@ -35,6 +35,10 @@ export function completedDiscussion(messages: FollowUpMessage[]): FollowUpMessag
   return result
 }
 
+export function replayedInputs(messages: FollowUpMessage[]): FollowUpInput[] {
+  return completedDiscussion(messages).flatMap(message => message.inputs ?? [])
+}
+
 export function discussionForReplay(messages: FollowUpMessage[]): FollowUpMessage[] {
   return messages.map(message => message.role === 'user' && message.inputs?.length
     ? { ...message, text: followUpContent(message.text, message.inputs) }

@@ -31,7 +31,7 @@ import {
   answerPrompt,
   type AskPrompt,
   chatPrompt,
-  debateChangedGroupIds, debateHeldBackCards, privateAssets, privateBriefText,
+  debateChangedGroupIds, debateHeldBackCards, privateAssets, privateBriefText, privateSummaryNote,
   debateSpeakerAssets,
   debateSpeakerMods,
   debateSpeakerSeat,
@@ -501,13 +501,14 @@ function EntryBody({ item, compiledOnly = false, inFull = false }: {
   )
 }
 
-type PrivateReading = Readonly<{ text: string; assets: readonly CardAsset[]; heldBack: readonly Card[] }>
+type PrivateReading = Readonly<{ text: string; note?: string; assets: readonly CardAsset[]; heldBack: readonly Card[] }>
 
 function PrivateBody({ read }: { read: () => PrivateReading }) {
-  const { text, assets, heldBack } = read()
+  const { text, note, assets, heldBack } = read()
   return (
     <>
-      <MarkdownPreview className="context-surface__card-markdown" text={text} emptyText={words.peekNoText} />
+      <MarkdownPreview className="context-surface__card-markdown" text={text} emptyText={note ? words.peekNoSummaryYet : words.peekNoText} />
+      {notSentLine(note)}
       <AssetList assets={assets} />
       {heldBack.length > 0 && (
         <p className="context-surface__pending t-hint">{contextHeldBackLine(heldBack.map(cardLabel))}</p>
@@ -915,6 +916,7 @@ function buildOverview(input: ProjectionInput): ContextOverview {
     const heldBack = debateHeldBackCards(participant, seatBoard, participants)
     const read = (card: Card): PrivateReading => ({
       text: privateBriefText(seatBoard, card, participants, participant),
+      note: privateSummaryNote(seatBoard, card, participants, participant),
       assets: privateAssets(seatBoard, card, participants, participant),
       heldBack: heldBack.get(card.id) ?? [],
     })

@@ -352,6 +352,7 @@ export const words = {
   groupPrompt: 'Compaction prompt',
   groupPromptPlaceholder: 'How should AI compact this group?',
   groupNoMembers: 'No cards in this group.',
+  groupKeepsSummary: 'This summary stays in use. The model for compaction can’t read pictures, so it can’t make a new one.',
   groupOnlyImages: 'Not compacted, because the model for compaction can’t read pictures and these Cards hold nothing else.',
   groupAutoCue: 'Compacts automatically when used. Run now to preview.',
   groupReset: 'Reset',

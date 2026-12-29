@@ -261,6 +261,17 @@ function privateEntry(board: SavedBoard, card: Card, participants: readonly Deba
   return contextEntryForCard(withoutUnsettledGroupDigests(safe), { card, groupMode })
 }
 
+export function privateSummaryNote(
+  board: Pick<SavedBoard, 'cards' | 'connections'>,
+  card: Card,
+  participants: readonly DebateParticipant[],
+  owner: DebateParticipant,
+): string | undefined {
+  if (!('outputs' in board) || card.kind !== 'group') return undefined
+  const { text, leftOut } = privateEntry(board as SavedBoard, card, participants, owner)
+  return text ? undefined : leftOut
+}
+
 export function privateAssets(
   board: Pick<SavedBoard, 'cards' | 'connections'>,
   card: Card,

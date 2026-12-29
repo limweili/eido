@@ -18,7 +18,7 @@ import { createAiExecutionBatch } from './aiExecutionBatch'
 import { planAiExecution } from './executionPlan'
 import { flattenFollowUpThread } from './followUpThread'
 import {
-  completedDiscussion, discussionForReplay, followUpContent, visibleCheckpoint, visibleHistory, type ReplayPreview,
+  completedDiscussion, discussionForReplay, followUpContent, replayedInputs, visibleCheckpoint, visibleHistory, type ReplayPreview,
 } from './followUpDelivery'
 import { agenticReachFor, type EidoToolSet } from './agenticRun'
 import { reachModeOf } from './reachMode'
@@ -434,7 +434,7 @@ export async function runFollowUp(
     return { ok: false, reason: 'failed', message: 'profileFull' }
   }
   const replayAssets = () => [
-    ...discussion.flatMap(message => message.inputs?.flatMap(input => input.assets ?? []) ?? []),
+    ...replayedInputs(discussion).flatMap(input => input.assets ?? []),
     ...newAssets,
   ]
   const selectedText = version.text

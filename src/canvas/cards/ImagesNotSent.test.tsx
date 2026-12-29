@@ -23,14 +23,16 @@ vi.mock('../../brain/openRouterCatalog', async (importOriginal) => ({
 
 import { followUpModel } from '../../brain/cardAiSettings'
 import { runConversation } from '../../brain/conversationRunner'
+import { gatherConnectedThought } from '../../brain/compiler'
 import { planAiExecution } from '../../brain/executionPlan'
-import { materializeFollowUpInput } from '../../brain/followUpInputs'
+import { listFollowUpInputCandidates, materializeFollowUpInput } from '../../brain/followUpInputs'
 import { groupModeToSend } from '../../brain/groupDigestFreshness'
 import { streamCompletionWithAccess } from '../../brain/openRouter'
 import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from '../../brain/openRouterCatalog'
 import { runCard, runGroupCompression } from '../../brain/runEngine'
 import { useGraph } from '../../graph/store'
 import type { Card, Connection } from '../../graph/types'
+import { createSeedMod } from '../../mods/seeds'
 import { words } from '../../shared/words'
 import { OverlayProvider } from '../../ui/overlays'
 import { AskContextPeek } from '../AskContextPeek'
@@ -122,11 +124,15 @@ describe('a follow-up on a Result', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add to next message' }))
     await waitFor(() => expect(document.querySelector('.reply-chip')).toBeInTheDocument())
     const composer = document.querySelector('.followup-ask')!.textContent
-    const field = document.querySelector('.followup-input')!
-    fireEvent.change(field, { target: { value: 'What does it say?' } })
-    await act(async () => { fireEvent.keyDown(field, { key: 'Enter' }) })
-    await waitFor(() => expect(sent).toHaveLength(2))
-    return { preview, composer, receipt: () => view.container.querySelector('.reply-receipts')!.textContent }
+    const ask = async () => {
+      const calls = sent.length
+      const field = document.querySelector('.followup-input')!
+      fireEvent.change(field, { target: { value: 'What does it say?' } })
+      await act(async () => { fireEvent.keyDown(field, { key: 'Enter' }) })
+      await waitFor(() => expect(sent).toHaveLength(calls + 1))
+    }
+    await ask()
+    return { preview, composer, receipt: () => view.container.querySelector('.followup-bubble.user')!.textContent, ask }
   }
 
   it('says before and after sending which image the model does not get', async () => {
@@ -137,6 +143,20 @@ describe('a follow-up on a Result', () => {
     expect(receipt()).toContain(LINE)
     fireEvent.click(screen.getByRole('button', { name: 'Photo Card' }))
     expect(document.querySelector('.reply-review')!.textContent).toContain(LINE)
+  })
+
+  it('also says it about an image of an earlier question, before and after sending the next one', async () => {
+    models(true)
+    const { ask, receipt } = await followUp()
+    act(() => models())
+    expect(document.querySelector('.followup-ask')).toHaveTextContent(LINE)
+    await ask()
+    expect(sent[2]!.images).toEqual([])
+    expect(sent[2]!.instruction).toContain('cannot read pictures: "photo.png"')
+    expect(document.querySelectorAll('.followup-bubble.user')[1]).toHaveTextContent(LINE)
+    act(() => models(true))
+    expect(receipt()).not.toContain('Not sent')
+    expect(document.querySelector('.followup-ask')).not.toHaveTextContent('Not sent')
   })
 
   it('says nothing when the image is sent', async () => {
@@ -192,7 +212,10 @@ describe('a Compacted Group whose own model reads only text', () => {
     expect(sent.map(({ model, images }) => [model, images])).toEqual([[SEES, ['one.png', 'two.png']]])
     expect(sent[0]!.instruction).toContain('[image: one.png] [image: two.png]')
     expect(sent[0]!.instruction).not.toContain('summarized="true"')
+    expect(useGraph.getState().runs[0]!.usedCardIds).toEqual(expect.arrayContaining(['crew', 'one', 'two']))
     const { versions } = useGraph.getState().outputs[0]!
+    expect(listFollowUpInputCandidates(useGraph.getState().snapshot(), versions[0]!.id)
+      .filter(({ sourceId }) => sourceId === 'one' || sourceId === 'two').map(({ state }) => state)).toEqual(['already-included', 'already-included'])
     expect(materializeFollowUpInput(useGraph.getState().snapshot(), versions[0]!.id, 'crew', { resend: true }))
       .toMatchObject({ ok: true, input: { assets: [{ name: 'one.png' }, { name: 'two.png' }] } })
   })
@@ -209,6 +232,37 @@ describe('a Compacted Group whose own model reads only text', () => {
     const crew = card('crew', 'group', '', { model: BLIND })
     board([crew, ...members], [])
     expect(groupModeToSend(useGraph.getState().snapshot(), crew, members, 'compress')).toBe(mode)
+  })
+
+  it('plans the same calls as a Full Group, and no summary from its own button', () => {
+    group(SEES)
+    const compacted = plannedCalls()
+    expect(planAiExecution(useGraph.getState().snapshot(), { kind: 'groupCompression', groupCardId: 'crew' })).toBeUndefined()
+    useGraph.setState((state) => ({ connections: state.connections.map((wire) => ({ ...wire, meta: { groupMode: 'full' } })) }))
+    expect(compacted).toEqual(plannedCalls())
+  })
+
+  it('keeps an open Context equal to the plan when the list of models changes', () => {
+    group(SEES)
+    expect(openContext()).toContain(words.groupOnlyImages)
+    act(() => models(true))
+    expect(plannedCalls()).toContain('group-digest')
+    expect(document.body).not.toHaveTextContent(words.groupOnlyImages)
+    expect(document.body).toHaveTextContent(words.peekNoSummaryYet)
+  })
+
+  it('keeps a Mod on one Card on that Card when the Group is sent in full', () => {
+    group(SEES)
+    useGraph.setState((state) => ({
+      cards: [...state.cards, card('tone', 'mod', '', { modV2: createSeedMod('switch') })],
+      connections: [...state.connections, feed('tone', 'one', { role: 'modifies' }), feed('crew', 'one')],
+    }))
+    const scope = () => gatherConnectedThought(useGraph.getState().snapshot(), 'ask').sections.mods.map((mod) => mod.scope)
+    const compacted = scope()
+    useGraph.setState((state) => ({ connections: state.connections.map((wire) => wire.id === 'crew-ask' ? { ...wire, meta: { groupMode: 'full' } } : wire) }))
+    expect(compacted).toHaveLength(1)
+    expect(compacted[0]).toContain('one')
+    expect(compacted).toEqual(scope())
   })
 
   it('has no note about its summary when it is sent in full', async () => {
@@ -255,6 +309,10 @@ describe('a Compacted Group whose own model reads only text', () => {
     expect(sent[1]!.instruction).not.toContain('cannot read pictures')
     expect(await runGroupCompression('crew')).toMatchObject({ ok: false, message: 'groupOnlyImages' })
     expect(sent).toHaveLength(3)
+    show(GroupCard, 'crew')
+    fireEvent.click(screen.getByRole('button', { name: words.groupDetails }))
+    expect(screen.getByText(words.groupKeepsSummary)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: words.groupCompress })).toBeDisabled()
   })
 
   it('offers no summary in the Group details', async () => {
@@ -293,12 +351,28 @@ describe('a Conversation', () => {
     expect(sent[1]!.images).toEqual(named)
   })
 
-  it('says on the Card, before the run, which images a model does not get', () => {
+  it('says on the Card, before the run, which images a model does not get', async () => {
     talk([feed('own', 'blind')])
     show(ConversationCard, 'talk')
     const line = () => screen.queryByText(/^Not sent, because/)?.textContent
-    expect(line()).toBe('Not sent, because Blind can’t read pictures: faint.png, strong.png, own.png')
+    await waitFor(() => expect(line()).toBe('Not sent, because Blind can’t read pictures: faint.png, strong.png, own.png'))
+    act(() => useGraph.setState((state) => ({ connections: state.connections.filter((wire) => wire.id !== 'strong-talk') })))
+    await waitFor(() => expect(line()).toBe('Not sent, because Blind can’t read pictures: faint.png, own.png'))
     act(() => models(true))
-    expect(line()).toBeUndefined()
+    await waitFor(() => expect(line()).toBeUndefined())
+  })
+
+  it('reads no image while a Card is dragged', async () => {
+    talk()
+    let reads = 0
+    const heavy = Object.defineProperty(picture('heavy.png'), 'dataUrl', { enumerable: true, get: () => { reads += 1; return 'data:image/png;base64,AAAA' } })
+    useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'faint' ? { ...item, assets: [heavy] } : item) }))
+    show(ConversationCard, 'talk')
+    await waitFor(() => expect(screen.getByText(/heavy\.png/)).toBeInTheDocument())
+    reads = 0
+    for (let step = 1; step <= 20; step += 1) {
+      act(() => useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'own' ? { ...item, position: { x: step, y: 0 } } : item) })))
+    }
+    expect(reads).toBe(0)
   })
 })

@@ -1,5 +1,5 @@
 import type { NodeProps } from '@xyflow/react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useGraph } from '../../graph/store'
 import { cardTextFromBlocks } from '../../graph/graphHelpers'
@@ -30,12 +30,35 @@ const STYLE_LABEL: Record<ConversationStyle, string> = {
   collaborate: words.conversationStyleCollaborate,
 }
 
+const READ_WHEN_QUIET_MS = 300
+
 function useConversationImagesNotSent(id: string): readonly string[] {
-  useOpenRouterCatalog()
-  return useGraph(useShallow((s) => conversationReadsNoImages(s, id) && s.cards.some((card) => card.assets?.some(({ kind }) => kind === 'image'))
-    ? conversationImagesNotSent(boardSnapshotNow(), id)
-      .map(({ provider, model, names }) => contextImagesNotSentLine(roomModelLabel(provider, model), names))
-    : []))
+  const catalog = useOpenRouterCatalog()
+  const [lines, setLines] = useState<readonly string[]>([])
+  useEffect(() => {
+    let timer: number | undefined
+    const read = () => {
+      const next = conversationReadsNoImages(useGraph.getState(), id)
+        ? conversationImagesNotSent(boardSnapshotNow(), id)
+          .map(({ provider, model, names }) => contextImagesNotSentLine(roomModelLabel(provider, model), names))
+        : []
+      setLines((current) => current.join('\n') === next.join('\n') ? current : next)
+    }
+    const readWhenQuiet = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(read, READ_WHEN_QUIET_MS)
+    }
+    readWhenQuiet()
+    const stop = useGraph.subscribe((state, before) => {
+      if (state.cards !== before.cards || state.connections !== before.connections
+        || state.outputs !== before.outputs || state.settings !== before.settings) readWhenQuiet()
+    })
+    return () => {
+      window.clearTimeout(timer)
+      stop()
+    }
+  }, [catalog, id])
+  return lines
 }
 
 export function ConversationCard({ id, selected, data }: NodeProps) {
@@ -244,7 +267,9 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
             />
           </div>
         </div>
-        {imagesNotSent.map((line) => <p key={line} className="t-hint">{line}</p>)}
+        {imagesNotSent.length > 0 && <div className="conversation-not-sent t-hint">
+          {imagesNotSent.map((line) => <p key={line}>{line}</p>)}
+        </div>}
         {error && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
       </div>
       <div className="card-foot">

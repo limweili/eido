@@ -128,12 +128,12 @@ function PreviewInput({ preview, receiver, close }: { preview: SourcePreview; re
   </ModalShell>
 }
 
-type Receiver = Readonly<{ provider: AiProvider; model: string; at?: number }>
+export type Receiver = Readonly<{ provider: AiProvider; model: string; at?: number }>
 
-function ImagesNotSent({ inputs, provider, model, at }: Receiver & { inputs: readonly FollowUpInput[] }) {
+export function ImagesNotSent({ inputs, provider, model, at }: Receiver & { inputs: readonly FollowUpInput[] }) {
   useOpenRouterCatalog()
   const images = imagesNotSent(inputs.flatMap(input => input.assets ?? []), provider, model, at)
-  return images.length > 0 && <p className="t-micro">
+  return images.length > 0 && <p className="reply-not-sent t-micro">
     {contextImagesNotSentLine(roomModelLabel(provider, model), [...new Set(images.map(image => image.name))])}
   </p>
 }
@@ -146,7 +146,6 @@ export function InputReceipts({ inputs, onResend, receiver }: {
     <span>Included</span>
     {inputs.map((input, index) => <Button key={index} size="inline" variant="quiet"
       title={input.title} onClick={() => setActive(input)}>{input.title}</Button>)}
-    {receiver && <ImagesNotSent inputs={inputs} {...receiver} />}
     {active && <PreviewInput preview={{ input: active, action: 'Send again', apply: onResend && (() => onResend(active)) }}
       receiver={receiver} close={() => setActive(undefined)} />}
   </div>
@@ -190,8 +189,8 @@ function SourcePicker({ versionId, inputs, inspect, close }: {
   </ModalShell>
 }
 
-export function ReplyInputs({ versionId, provider, model, inputs, change, selected, error }: {
-  versionId: string; provider: AiProvider; model: string; inputs: FollowUpInput[]
+export function ReplyInputs({ versionId, provider, model, earlier, inputs, change, selected, error }: {
+  versionId: string; provider: AiProvider; model: string; earlier: readonly FollowUpInput[]; inputs: FollowUpInput[]
   change: (next: FollowUpInput[]) => void; selected: boolean; error?: string
 }) {
   const [picker, setPicker] = useState(false)
@@ -247,7 +246,7 @@ export function ReplyInputs({ versionId, provider, model, inputs, change, select
         </div>
       })}
     </div>}
-    <ImagesNotSent inputs={inputs} provider={provider} model={model} />
+    <ImagesNotSent inputs={[...earlier, ...inputs]} provider={provider} model={model} />
     {(notice || error) && <div className="t-micro" role="status">{notice || error}</div>}
     {picker && <SourcePicker versionId={versionId} inputs={inputs} inspect={inspect} close={() => setPicker(false)} />}
     {preview && <PreviewInput preview={preview} receiver={{ provider, model }} close={() => setPreview(undefined)} />}

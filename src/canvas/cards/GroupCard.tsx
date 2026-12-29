@@ -10,6 +10,7 @@ import {
   DEFAULT_COMPRESSION_PROMPT,
   groupPromptForEditing,
   groupContentMembers,
+  groupModeToSend,
   groupRelationshipText,
   hasOnlyImagesTheSummaryCannotRead,
 } from '../../brain/groupDigestFreshness'
@@ -478,11 +479,13 @@ export function GroupCard({ id, selected, data }: NodeProps) {
   )
   const members = useGraph((state) => groupMemberSemanticProjection(state, id, memberProjectionCache))
   useOpenRouterCatalog()
-  const onlyImages = useGraph((s) => {
+  const notCompacted = useGraph((s) => {
     const card = detailsOpen ? s.graph().cardById(id) : undefined
-    return Boolean(card && hasOnlyImagesTheSummaryCannotRead(boardSnapshotNow(), card, s.graph().membersOf(id)))
+    const members = s.graph().membersOf(id)
+    if (!card || !hasOnlyImagesTheSummaryCannotRead(boardSnapshotNow(), card, members)) return undefined
+    return groupModeToSend(boardSnapshotNow(), card, members, 'compress') === 'full' ? words.groupOnlyImages : words.groupKeepsSummary
   })
-  const compactable = groupContentMembers(members).length > 0 && !onlyImages
+  const compactable = groupContentMembers(members).length > 0 && !notCompacted
   const output = useOutputForResultCard(id)
   const setCardTitle = useGraph((s) => s.setCardTitle)
   const recordCardContentEdited = useGraph((s) => s.recordCardContentEdited)
@@ -781,7 +784,7 @@ export function GroupCard({ id, selected, data }: NodeProps) {
                 </h3>
                 <Chip tone="scope">{words.compactionWhenNeeded}</Chip>
               </div>
-              <p className="group-compaction__cue">{onlyImages ? words.groupOnlyImages : words.groupAutoCue}</p>
+              <p className="group-compaction__cue">{notCompacted ?? words.groupAutoCue}</p>
               <div className="group-compaction-card">
                 {showPreviewStage && previewStage}
                 <div className="group-compaction-dock">

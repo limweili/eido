@@ -7,6 +7,7 @@ import {
   compileDebateSharedContext, resolveAnswerTask,
 } from '../brain/askV3Prompt'
 import { resolveCardAiSettings, resolveRoomAiSettings } from '../brain/cardAiSettings'
+import { useOpenRouterCatalog } from '../brain/openRouterCatalog'
 import { publicChatHistory } from '../brain/askOutput'
 import { cardText } from '../graph/graphHelpers'
 import type { SavedBoard } from '../graph/types'
@@ -25,6 +26,7 @@ export function AskContextPeek({ askAiCardId, activeDraft = '', replyTo, onClose
   const baseSettings = useGraph((state) => state.settings)
   const onReorder = useGraph((state) => state.reorderContextItems)
   const board = useBoardSnapshot()
+  const catalog = useOpenRouterCatalog()
   const card = board.cards.find((candidate) => candidate.id === askAiCardId)
   const settings = useMemo(() => resolveCardAiSettings(card, baseSettings), [card, baseSettings])
   const { model, provider } = settings
@@ -68,7 +70,7 @@ export function AskContextPeek({ askAiCardId, activeDraft = '', replyTo, onClose
     if (mode === 'chat') return compileChatContext(previewBoard, askAiCardId, budget)
     const task = resolveAnswerTask(askState, activeDraft, storedTask)
     return compileAnswerContext(previewBoard, askAiCardId, task, budget)
-  }, [previewBoard, askAiCardId, askState, participants, model, provider, mode, reach, settings.compactionMode, activeDraft, storedTask])
+  }, [catalog, previewBoard, askAiCardId, askState, participants, model, provider, mode, reach, settings.compactionMode, activeDraft, storedTask])
   const live = useMemo<LiveAskContext>(
     () => ({
       board: previewBoard,
