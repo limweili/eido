@@ -9,7 +9,7 @@ import type {
   TranscriptMessage,
 } from '../types'
 import { findDraftItem } from '../commitFunnel'
-import type { GetGraph, GraphCore } from './types'
+import type { GetGraph, GraphCore, StartRunFields } from './types'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
@@ -17,29 +17,57 @@ import { applyConversationProgressTo, conversationGoesOn, type ConversationProgr
 import type { ProfileAuthority } from './profileAuthority'
 import { closedBoard } from './profileSession'
 import { forgetRunLeftRunning } from './endedRuns'
-import { planConversationContinuation } from './runStarts'
+import {
+  planConversationContinuation,
+  planRunStart,
+  type ConversationContinuation,
+  type StartedRun,
+} from './runStarts'
+import type { RunStartsOnBoard } from './runStartsOnBoard'
 import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
 
+export type ConversationRunInit = {
+  model: string
+  provider?: AiProvider
+  usedCardIds: string[]
+  usedConnectionIds: string[]
+  modIds?: string[]
+  appliedMods?: RunRecord['appliedMods']
+  conversation: ConversationProvenance
+  participantProviders?: Readonly<Record<string, AiProvider>>
+  seedTranscript?: TranscriptMessage[]
+  sourceContext?: SourceContextSnapshot
+  contextBudget?: RunContextBudget
+  triggeredBy?: RunRecord['triggeredBy']
+  aiAccessPhases?: RunRecord['aiAccessPhases']
+}
+
+const conversationRunFields = (init: ConversationRunInit): StartRunFields => ({
+  model: init.model,
+  provider: init.provider,
+  usedCardIds: init.usedCardIds,
+  usedConnectionIds: init.usedConnectionIds,
+  modIds: init.modIds ?? init.conversation.topLevelMods.map((mod) => mod.cardId),
+  appliedMods: init.appliedMods ?? [],
+  compiledInstruction: '',
+  conversation: init.conversation,
+  participantProviders: init.participantProviders,
+  contextBudget: init.contextBudget,
+  triggeredBy: init.triggeredBy,
+  aiAccessPhases: init.aiAccessPhases,
+  seedTranscript: init.seedTranscript ?? [],
+  sourceContext: init.sourceContext,
+})
+
 export type ConversationRunActions = {
-  beginConversationRun: (
+  beginConversationRun: (conversationCardId: string, init: ConversationRunInit) => StartedRun
+  beginConversationRunOnBoard: (
+    ideaId: string,
     conversationCardId: string,
-    init: {
-      model: string
-      provider?: AiProvider
-      usedCardIds: string[]
-      usedConnectionIds: string[]
-      modIds?: string[]
-      appliedMods?: RunRecord['appliedMods']
-      conversation: ConversationProvenance
-      participantProviders?: Readonly<Record<string, AiProvider>>
-      seedTranscript?: TranscriptMessage[]
-      sourceContext?: SourceContextSnapshot
-      contextBudget?: RunContextBudget
-      triggeredBy?: RunRecord['triggeredBy']
-      aiAccessPhases?: RunRecord['aiAccessPhases']
-    },
-  ) => { runId: string; versionId: string; outputId: string; resultCardId: string }
+    init: ConversationRunInit,
+    mayStart: () => boolean,
+  ) => Promise<StartedRun | undefined>
   continueConversationRun: (
     conversationCardId: string,
     versionId: string,
@@ -48,6 +76,11 @@ export type ConversationRunActions = {
     mods?: Pick<RunRecord, 'modIds' | 'appliedMods'>,
     aiAccessPhase?: NonNullable<RunRecord['aiAccessPhases']>[number],
   ) => { runId: string; versionId: string }
+  continueConversationRunOnBoard: (
+    ideaId: string,
+    continuation: ConversationContinuation,
+    mayStart: () => boolean,
+  ) => Promise<{ runId: string; versionId: string } | undefined>
   waitForConversationBoard: (ideaId: string | null) => Promise<void>
   updateConversationProvenance: (runId: string, partial: Partial<ConversationProvenance>) => void
   appendTranscriptMessage: (versionId: string, message: TranscriptMessage) => void
@@ -79,27 +112,20 @@ export function createConversationRunActions(
     monotonicIsoTimestamp,
     mutateTargetIdeaBoard,
     startRun,
+    startRunOnBoard,
     settleRun,
-  }: BoardSaving & ProfileAuthority & BoardCommits & BackgroundWrites & RunSettlement & Pick<GraphCore, 'startRun'>,
+  }: BoardSaving & ProfileAuthority & BoardCommits & BackgroundWrites & RunSettlement & RunStartsOnBoard & Pick<GraphCore, 'startRun'>,
 ): ConversationRunActions {
   return {
     beginConversationRun: (conversationCardId, init) =>
-      startRun(conversationCardId, 'conversation', {
-        model: init.model,
-        provider: init.provider,
-        usedCardIds: init.usedCardIds,
-        usedConnectionIds: init.usedConnectionIds,
-        modIds: init.modIds ?? init.conversation.topLevelMods.map((mod) => mod.cardId),
-        appliedMods: init.appliedMods ?? [],
-        compiledInstruction: '',
-        conversation: init.conversation,
-        participantProviders: init.participantProviders,
-        contextBudget: init.contextBudget,
-        triggeredBy: init.triggeredBy,
-        aiAccessPhases: init.aiAccessPhases,
-        seedTranscript: init.seedTranscript ?? [],
-        sourceContext: init.sourceContext,
-      }),
+      startRun(conversationCardId, 'conversation', conversationRunFields(init)),
+
+    beginConversationRunOnBoard: (ideaId, conversationCardId, init, mayStart) => startRunOnBoard(
+      ideaId,
+      mayStart,
+      () => get().beginConversationRun(conversationCardId, init),
+      (board, settings) => planRunStart(board, settings, conversationCardId, 'conversation', conversationRunFields(init)),
+    ),
 
     continueConversationRun: (
       conversationCardId,
@@ -112,16 +138,35 @@ export function createConversationRunActions(
       if (!profileMutationAdmitted()) {
         throw new Error('Cannot continue a conversation while the active Board is changing')
       }
-      const { apply, events, runId } = planConversationContinuation(get(), get().settings, {
+      const { apply, events, started } = planConversationContinuation(get(), get().settings, {
         conversationCardId, versionId, provenance, sourceContext, mods, aiAccessPhase,
       })
-      forgetRestoredRunCut(runId)
-      forgetRunLeftRunning(runId)
+      forgetRestoredRunCut(started.runId)
+      forgetRunLeftRunning(started.runId)
 
       commit('Continue conversation', apply, events)
 
-      return { runId, versionId }
+      return started
     },
+
+    continueConversationRunOnBoard: (ideaId, continuation, mayStart) => startRunOnBoard(
+      ideaId,
+      mayStart,
+      () => get().continueConversationRun(
+        continuation.conversationCardId,
+        continuation.versionId,
+        continuation.provenance,
+        continuation.sourceContext,
+        continuation.mods,
+        continuation.aiAccessPhase,
+      ),
+      (board, settings) => {
+        const planned = planConversationContinuation(board, settings, continuation)
+        forgetRestoredRunCut(planned.started.runId)
+        forgetRunLeftRunning(planned.started.runId)
+        return planned
+      },
+    ),
 
     waitForConversationBoard: async (ideaId) => {
       await waitForBoardReplacementsToSettle(ideaId, false)

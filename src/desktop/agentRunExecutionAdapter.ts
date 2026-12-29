@@ -15,9 +15,6 @@ import type {
 export const AGENT_RUN_IDEA_NOT_LIVE_MESSAGE =
   'Open the requested Idea in Eido before running it from an agent.'
 
-export const AGENT_RUN_BOARD_LEFT_MESSAGE =
-  'Another Board was opened in Eido, so this run stopped. The steps listed as executed are done and saved. Open the Board again, then submit only what is missing.'
-
 export const AGENT_RUN_BOARD_DELETED_MESSAGE =
   'The Board was deleted in Eido, so this run stopped. Its results were deleted with the Board.'
 
@@ -118,7 +115,6 @@ function failureMessage(failure: AgentRunExecutorFailure): string {
   switch (failure) {
     case 'live-required': return AGENT_RUN_LIVE_REQUIRED_MESSAGE
     case 'idea-not-live': return AGENT_RUN_IDEA_NOT_LIVE_MESSAGE
-    case 'board-left': return AGENT_RUN_BOARD_LEFT_MESSAGE
     case 'board-deleted': return AGENT_RUN_BOARD_DELETED_MESSAGE
     case 'not-saved': return AGENT_RUN_NOT_SAVED_MESSAGE
     case 'plan-changed': return AGENT_RUN_PLAN_CHANGED_MESSAGE

@@ -1,4 +1,4 @@
-import { original } from 'immer'
+import { isDraft, original } from 'immer'
 import { cardAiProvider } from '../../brain/cardAiSettings'
 import { withConversationProviders } from '../../brain/conversationProviderIdentity'
 import { flattenTranscript } from '../../brain/transcript'
@@ -7,6 +7,7 @@ import { resolveProfileReviewModel } from '../../shared/profileReviewPolicy'
 import { findDraftItem, type BoardCommitState } from '../commitFunnel'
 import { chosenVersion } from '../graphHelpers'
 import { graphIndexForBoard, type GraphIndexBoard } from '../graphIndex'
+import { parseProviderRouteProvenance } from '../providerRouteProvenance'
 import { createResultCardFor } from '../resultRouting'
 import type {
   BoardAiSettings,
@@ -24,8 +25,21 @@ import {
   contextOrderNormalizationEvents,
   planConnectionContextOrders,
 } from './contextOrders'
-import { cloneAiAccessPhases } from './runs'
 import type { StartRunFields } from './types'
+
+function cloneAiAccessPhases(
+  phases: RunRecord['aiAccessPhases'],
+): NonNullable<RunRecord['aiAccessPhases']> | undefined {
+  if (phases === undefined) return undefined
+  if (phases.length < 1 || phases.length > 100) {
+    throw new Error('AI access provenance is invalid')
+  }
+  return Object.freeze(phases.map((phase) => {
+    const parsed = parseProviderRouteProvenance(phase)
+    if (!parsed) throw new Error('AI access provenance is invalid')
+    return parsed
+  }))
+}
 
 export type StartedRun = Readonly<{
   runId: string
@@ -205,7 +219,11 @@ export function planConversationContinuation(
   board: GraphIndexBoard,
   settings: BoardAiSettings,
   { conversationCardId, versionId, provenance, sourceContext, mods, aiAccessPhase }: ConversationContinuation,
-): Readonly<{ runId: string; events: IntentLogEventDraft[]; apply: (draft: BoardCommitState) => void }> {
+): Readonly<{
+  started: Readonly<{ runId: string; versionId: string }>
+  events: IntentLogEventDraft[]
+  apply: (draft: BoardCommitState) => void
+}> {
   const index = graphIndexForBoard(board)
   const producing = index.runForVersion(versionId)
   const existing = producing?.kind === 'conversation' ? producing : undefined
@@ -255,7 +273,7 @@ export function planConversationContinuation(
   const runId = continued.id
 
   return {
-    runId,
+    started: { runId, versionId },
     events: [
       existing
         ? { type: 'run.continued', runId, data: { run: cloneForLog(continued) } }
@@ -270,7 +288,7 @@ export function planConversationContinuation(
           provisionalMessage: _provisionalMessage,
           sourceChangeDismissedSignature: _sourceChangeDismissedSignature,
           ...version
-        } = original(output)!.versions[versionIndex]!
+        } = (isDraft(output) ? original(output)! : output).versions[versionIndex]!
         output.versions[versionIndex] = {
           ...version,
           provisional: false,

@@ -38,6 +38,7 @@ function resetStore() {
     saveState: 'saved',
     hydrated: false,
     currentIdeaId: null,
+    ideas: [],
     keyPromptOpen: false,
     settings: {
       apiKey: 'test-key',
@@ -1479,6 +1480,7 @@ describe('runConversation with a changed Group', () => {
 
   it('says why it ends when another Board is opened while a Group is compacted for the next variation', async () => {
     changedGroup()
+    useGraph.setState({ currentIdeaId: 'one', ideas: [{ id: 'one', name: 'One', createdAt: '', updatedAt: '', lastOpenedAt: '' }] })
     const fake = fakeStream()
     const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
       if (fake.replies.length) queueMicrotask(() => useGraph.setState({ currentIdeaId: 'other-board', cards: [], connections: [], outputs: [], runs: [] }))
@@ -1877,6 +1879,7 @@ describe('runConversation with a changed Group', () => {
 
   it('sends nothing on another Board that is opened before the first request', async () => {
     changedGroup()
+    useGraph.setState({ currentIdeaId: 'one', ideas: [{ id: 'one', name: 'One', createdAt: '', updatedAt: '', lastOpenedAt: '' }] })
     useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
     const fake = fakeStream()
     const run = runConversation('conv', { stream: fake.stream })
@@ -1922,6 +1925,7 @@ describe('runConversation with a changed Group', () => {
 
   it('sends nothing on another Board that is opened while the summary is made', async () => {
     changedGroup()
+    useGraph.setState({ currentIdeaId: 'one', ideas: [{ id: 'one', name: 'One', createdAt: '', updatedAt: '', lastOpenedAt: '' }] })
     const fake = fakeStream()
     const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
       options.onChunk('NEW SUMMARY')
@@ -1938,6 +1942,7 @@ describe('runConversation with a changed Group', () => {
     ['an unknown error', new Error('unknown'), { reason: 'board-left', message: 'conversationBoardLeft' }],
   ])('gives the true reason when the summary fails because of %s after another Board is opened', async (_what, error, reason) => {
     changedGroup()
+    useGraph.setState({ currentIdeaId: 'one', ideas: [{ id: 'one', name: 'One', createdAt: '', updatedAt: '', lastOpenedAt: '' }] })
     const fake = fakeStream()
     const compactionStream = vi.fn<CompletionStream>(async () => {
       useGraph.setState({ currentIdeaId: 'other-board', cards: [], connections: [], outputs: [], runs: [] })

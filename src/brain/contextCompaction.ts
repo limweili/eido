@@ -1,5 +1,5 @@
 import { boardAiSettingsOf } from '../graph/boardAiSettings'
-import { isActiveBoardReplacing, useGraph } from '../graph/store'
+import { isActiveBoardReplacing, isProfileMutationAdmitted, readBoard, useGraph } from '../graph/store'
 import type { BoardAiSettings, CompactionMode, CompactionSummary, SavedBoard } from '../graph/types'
 import { stableContentHash } from '../shared/stableHash'
 import { resolveProfileReviewModel } from '../shared/profileReviewPolicy'
@@ -10,14 +10,14 @@ import { askAiSettingsForBoard } from './cardAiSettings'
 
 const otherSummaries = new WeakMap<CompactionSummary, readonly CompactionSummary[]>()
 
-function rememberSummary(record: CompactionSummary): void {
+function rememberSummary(record: CompactionSummary, ideaId: string | null): Promise<void> {
   const state = useGraph.getState()
-  const previous = state.compactionSummaries.find((item) => item.cardId === record.cardId)
+  const previous = readBoard(ideaId)?.board.compactionSummaries?.find((item) => item.cardId === record.cardId)
   if (previous) {
     const others = [{ ...previous }, ...otherSummaries.get(previous) ?? []]
     otherSummaries.set(record, others.filter((item) => item.fingerprint !== record.fingerprint).slice(0, 3))
   }
-  state.recordCompactionSummary(record)
+  return state.recordCompactionSummary(record, state.currentIdeaId === ideaId ? undefined : ideaId)
 }
 
 export function compactionModelForBoard(board: Pick<SavedBoard, 'aiSettings'>): string {
@@ -99,20 +99,27 @@ export function buildCompactionInstruction(fullText: string): string {
 
 export async function ensureCompactionSummaries(
   inputs: Record<string, string>,
-  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: (cardId?: string) => boolean; isStillSent?: (cardId: string) => boolean; stopOnFailure?: boolean },
+  opts: { stream: CompletionStream; signal?: AbortSignal; settings?: BoardAiSettings; shouldContinue?: (cardId?: string) => boolean; isStillSent?: (cardId: string) => boolean; stopOnFailure?: boolean; ideaId?: string | null },
 ): Promise<Map<string, string>> {
-  const initialStore = useGraph.getState()
-  const originIdeaId = initialStore.currentIdeaId
-  const board = initialStore.snapshot()
-  const settings = opts.settings ?? initialStore.settings
+  const staysOnBoard = opts.ideaId !== undefined
+  const originIdeaId = opts.ideaId === undefined ? useGraph.getState().currentIdeaId : opts.ideaId
+  const origin = readBoard(originIdeaId)
+  if (!origin) return new Map()
+  const { board } = origin
+  const settings = opts.settings ?? origin.settings
   const model = compactionModelForSettings(settings)
   const provider = settings.provider ?? 'openrouter'
   const summaries = validCachedSummaries(board, inputs, model, provider)
+  const isBoardLost = async () => {
+    if (!staysOnBoard) return isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== originIdeaId
+    if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(originIdeaId)
+    return !readBoard(originIdeaId)
+  }
 
   for (const [cardId, fullText] of Object.entries(inputs)) {
     if (summaries.has(cardId)) continue
     if (opts.signal?.aborted) break
-    if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== originIdeaId) break
+    if (await isBoardLost()) break
     if (opts.shouldContinue && !opts.shouldContinue(cardId)) break
     if (opts.isStillSent && !opts.isStillSent(cardId)) continue
     try {
@@ -131,7 +138,7 @@ export async function ensureCompactionSummaries(
         },
       })
       if (opts.signal?.aborted) break
-      if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== originIdeaId) break
+      if (await isBoardLost() || opts.signal?.aborted) break
       if (opts.shouldContinue && !opts.shouldContinue(cardId)) break
       const summary = text.trim()
       if (!summary) continue
@@ -142,7 +149,7 @@ export async function ensureCompactionSummaries(
         model,
         createdAt: new Date().toISOString(),
       }
-      rememberSummary(record)
+      await rememberSummary(record, originIdeaId)
       summaries.set(cardId, summary)
     } catch (error) {
       if (opts.stopOnFailure) throw error

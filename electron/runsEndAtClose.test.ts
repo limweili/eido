@@ -8,7 +8,6 @@ import { InterruptedAnswerError } from '../src/brain/openRouter'
 import { runCard } from '../src/brain/runEngine'
 import {
   AGENT_RUN_BOARD_DELETED_MESSAGE,
-  AGENT_RUN_BOARD_LEFT_MESSAGE,
   AGENT_RUN_NOT_SAVED_MESSAGE,
   createAgentRunExecutionAdapter,
 } from '../src/desktop/agentRunExecutionAdapter'
@@ -173,7 +172,7 @@ it.each(['first', 'last'])('goes on with the Conversation of an agent when the p
   expect(store().outputs[0]!.versions[0]!.transcript).toHaveLength(planned)
 })
 
-it('tells an agent which variation is done when the person leaves during the first of three', async () => {
+it('makes all three variations of an agent when the person leaves during the first one', async () => {
   const target = addCards('askAi', 'conversation').at(-1)!
   const planned = resolveConversation(store().snapshot(), target).settings.turnsPerParticipant
   let requests = 0
@@ -185,18 +184,20 @@ it('tells an agent which variation is done when the person leaves during the fir
   }, 3)
 
   const outcome = await ended
-  expect(outcome).toMatchObject({ status: 'failed', error: AGENT_RUN_BOARD_LEFT_MESSAGE })
-  expect(outcome.executedStepIds).toHaveLength(1)
-  expect(outcome.artifacts.map(({ kind }) => kind)).toEqual(['run-record', 'output-version'])
-  expect(requests).toBe(planned)
+  expect(outcome).toMatchObject({ status: 'done' })
+  expect(outcome.executedStepIds).toHaveLength(3)
+  expect(outcome.artifacts.filter(({ kind }) => kind === 'output-version')).toHaveLength(3)
+  expect(requests).toBe(planned * 3)
   expect(store()).toMatchObject({ currentIdeaId: 'second', runs: [], outputs: [] })
   await save()
   await restart()
   await store().loadIdea('first')
-  expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
+  expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual(
+    outcome.artifacts.filter(({ kind }) => kind === 'run-record').map(({ recordId }) => ({ id: recordId, status: 'done' })),
+  )
 })
 
-it('tells an agent that nothing is done when the person leaves before the first answer', async () => {
+it('runs all variations of an agent when the person leaves before the first answer', async () => {
   const target = addCards('askAi', 'conversation').at(-1)!
   const { resolveEngineAiAccess } = aiAccess
   const access = vi.spyOn(aiAccess, 'resolveEngineAiAccess').mockImplementationOnce(async (...asked) => {
@@ -205,12 +206,17 @@ it('tells an agent that nothing is done when the person leaves before the first 
   })
   onTestFinished(() => access.mockRestore())
   let requests = 0
-  const { ended } = agentRuns(target, async () => { requests += 1; return '' }, 3)
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    requests += 1
+    onChunk(`Answer ${requests}`)
+    return ''
+  }, 3)
 
-  expect(await ended).toMatchObject({
-    status: 'failed', executedStepIds: [], artifacts: [], error: AGENT_RUN_BOARD_LEFT_MESSAGE,
-  })
-  expect(requests).toBe(0)
+  const outcome = await ended
+  expect(outcome).toMatchObject({ status: 'done' })
+  expect(outcome.executedStepIds).toHaveLength(3)
+  expect(requests).toBeGreaterThanOrEqual(3)
+  expect(store()).toMatchObject({ currentIdeaId: 'second', runs: [], outputs: [] })
 })
 
 it('tells an agent that the Board of its Conversation was deleted', async () => {

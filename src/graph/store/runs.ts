@@ -1,11 +1,10 @@
 import type { AiProvider } from '../../brain/aiProviderTypes'
 import { newId } from '../../shared/ids'
-import { parseProviderRouteProvenance } from '../providerRouteProvenance'
 import type { RunRecord, RunToolStep, SourceContextSnapshot } from '../types'
 import { findDraftItem, type CommitResult } from '../commitFunnel'
 import { placeCreatedCard } from '../cardPlacement'
 import type { ResultPlacementContext } from '../resultCardPlacement'
-import type { SettleRunOptions, GetGraph, GraphCore } from './types'
+import type { SettleRunOptions, GetGraph, GraphCore, StartRunFields } from './types'
 import { boardOperationLocks, pendingBackgroundVersionChunks, shared } from './sharedState'
 import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
@@ -14,20 +13,32 @@ import { cloneForLog } from './cardHelpers'
 import { isActiveBoardReplacing } from './profileTransitions'
 import { isRunWritable } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
+import { planRunStart, type StartedRun } from './runStarts'
+import type { RunStartsOnBoard } from './runStartsOnBoard'
 
-export function cloneAiAccessPhases(
-  phases: RunRecord['aiAccessPhases'],
-): NonNullable<RunRecord['aiAccessPhases']> | undefined {
-  if (phases === undefined) return undefined
-  if (phases.length < 1 || phases.length > 100) {
-    throw new Error('AI access provenance is invalid')
-  }
-  return Object.freeze(phases.map((phase) => {
-    const parsed = parseProviderRouteProvenance(phase)
-    if (!parsed) throw new Error('AI access provenance is invalid')
-    return parsed
-  }))
+export type GroupDigestInit = {
+  text: string
+  model: string
+  provider?: AiProvider
+  usedCardIds: string[]
+  usedConnectionIds: string[]
+  digestKey: string
+  triggeredBy?: RunRecord['triggeredBy']
+  sourceContext?: SourceContextSnapshot
 }
+
+const groupDigestFields = (compiled: GroupDigestInit): StartRunFields => ({
+  model: compiled.model,
+  provider: compiled.provider,
+  usedCardIds: compiled.usedCardIds,
+  usedConnectionIds: compiled.usedConnectionIds,
+  modIds: [],
+  appliedMods: [],
+  compiledInstruction: compiled.text,
+  digestKey: compiled.digestKey,
+  triggeredBy: compiled.triggeredBy,
+  sourceContext: compiled.sourceContext,
+})
 
 export type RunActions = {
   beginRun: (askAiCardId: string, compiled: {
@@ -47,16 +58,13 @@ export type RunActions = {
     resultPlacementContext?: ResultPlacementContext
     agentic?: true
   }) => { runId: string; versionId: string; outputId: string; resultCardId: string; createdResultCard: boolean }
-  beginGroupDigestRun: (groupCardId: string, compiled: {
-    text: string
-    model: string
-    provider?: AiProvider
-    usedCardIds: string[]
-    usedConnectionIds: string[]
-    digestKey: string
-    triggeredBy?: RunRecord['triggeredBy']
-    sourceContext?: SourceContextSnapshot
-  }) => { runId: string; versionId: string; outputId: string; resultCardId: string; createdResultCard: boolean }
+  beginGroupDigestRun: (groupCardId: string, compiled: GroupDigestInit) => StartedRun
+  beginGroupDigestRunOnBoard: (
+    ideaId: string,
+    groupCardId: string,
+    compiled: GroupDigestInit,
+    mayStart: () => boolean,
+  ) => Promise<StartedRun | undefined>
   appendVersionText: (versionId: string, chunk: string, targetIdeaId?: string | null) => void
   resetVersionText: (versionId: string, targetIdeaId?: string | null) => void
   recordRunToolStep: (runId: string, step: RunToolStep, targetIdeaId?: string | null) => void
@@ -96,8 +104,9 @@ export function createRunActions(
     mutateTargetIdeaBoard,
     visitOutputVersions,
     startRun,
+    startRunOnBoard,
     settleRun,
-  }: BoardSaving & BoardCommits & BackgroundWrites & RunSettlement & Pick<GraphCore, 'startRun'>,
+  }: BoardSaving & BoardCommits & BackgroundWrites & RunSettlement & RunStartsOnBoard & Pick<GraphCore, 'startRun'>,
 ): RunActions {
   return {
     beginRun: (askAiCardId, compiled) =>
@@ -120,18 +129,14 @@ export function createRunActions(
       }),
 
     beginGroupDigestRun: (groupCardId, compiled) =>
-      startRun(groupCardId, 'groupDigest', {
-        model: compiled.model,
-        provider: compiled.provider,
-        usedCardIds: compiled.usedCardIds,
-        usedConnectionIds: compiled.usedConnectionIds,
-        modIds: [],
-        appliedMods: [],
-        compiledInstruction: compiled.text,
-        digestKey: compiled.digestKey,
-        triggeredBy: compiled.triggeredBy,
-        sourceContext: compiled.sourceContext,
-      }),
+      startRun(groupCardId, 'groupDigest', groupDigestFields(compiled)),
+
+    beginGroupDigestRunOnBoard: (ideaId, groupCardId, compiled, mayStart) => startRunOnBoard(
+      ideaId,
+      mayStart,
+      () => get().beginGroupDigestRun(groupCardId, compiled),
+      (board, settings) => planRunStart(board, settings, groupCardId, 'groupDigest', groupDigestFields(compiled)),
+    ),
 
     recordRunToolStep: (runId, step, targetIdeaId) => {
       mutateTargetIdeaBoard(

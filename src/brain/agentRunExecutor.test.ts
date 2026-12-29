@@ -26,7 +26,7 @@ function resetStore(): void {
     redoStack: [],
     saveState: 'saved',
     hydrated: false,
-    currentIdeaId: null,
+    currentIdeaId: 'idea-live',
     keyPromptOpen: false,
     settings: {
       apiKey: 'synthetic-key',

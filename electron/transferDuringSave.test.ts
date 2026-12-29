@@ -516,8 +516,41 @@ it.each([
   await expectSavingGoesOn(eido)
 })
 
+it('starts the conversation that is asked for during an import when the import is cancelled', async () => {
+  const eido = await openConversation()
+  let starting!: ReturnType<typeof talk>
+  eido.pick(undefined, () => { starting = talk({ stream: answerWith('Late') }) })
+  expect(await store().importIdeaFromNative()).toBe(false)
+  expect(await starting).toMatchObject({ status: 'done' })
+  await store().flushBackgroundIdeaWrites()
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Late'], status: 'done' })
+  await expectSavingGoesOn(eido)
+})
+
+it('sends nothing for a conversation that a closed Board prepares when a restore replaces that Board', async () => {
+  const eido = await openConversation()
+  const restore = await restoreFrom['a full backup']!(eido)
+  let requests = 0
+  const { beginConversationRunOnBoard } = store()
+  const starting = runConversation('talk', {
+    rounds: 1, stream: async (...asked) => { requests += 1; return answerWith('Late')(...asked) },
+  })
+  useGraph.setState({
+    beginConversationRunOnBoard: async (...asked) => {
+      useGraph.setState({ beginConversationRunOnBoard })
+      expect(store().currentIdeaId).toBe('other')
+      expect(await restore()).toBe(true)
+      return beginConversationRunOnBoard(...asked)
+    },
+  })
+  await store().loadIdea('other')
+  expect(await starting).toMatchObject({ ok: true, status: 'canceled' })
+  expect(requests).toBe(0)
+  expect(await eido.savedBoard('running')).toMatchObject({ outputs: [], runs: [] })
+  await expectSavingGoesOn(eido)
+})
+
 it.each([
-  { what: 'a cancelled import', file: undefined, transfer: () => store().importIdeaFromNative(), stop: false },
   { what: 'a cancelled import', file: undefined, transfer: () => store().importIdeaFromNative(), stop: true },
   { what: 'a restore', file: 'backup.zip', transfer: () => store().restoreFullBackupFromNative(), stop: false },
 ])('starts no conversation from old text when it is asked for during $what (stopped by the person: $stop)', async ({ file, transfer, stop }) => {
@@ -534,7 +567,7 @@ it.each([
   })
 
   expect(await transfer()).toBe(Boolean(file))
-  expect(await starting).toMatchObject(stop ? { ok: true, status: 'canceled' } : { ok: false, reason: 'plan-changed' })
+  expect(await starting).toMatchObject({ ok: true, status: 'canceled' })
   expect(requests).toBe(0)
   const after = await eido.savedBoard('running')
   expect(after.cards.map(({ id }) => id)).toEqual(before.cards.map(({ id }) => id))

@@ -31,6 +31,7 @@ import {
   normalizeChainConfirmThreshold,
   normalizeCompactionMode,
 } from './aiSettings'
+import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 
@@ -44,7 +45,7 @@ export type SettingsActions = {
   setReasoningEffort: (effort: ReasoningEffort) => void
   setChainConfirmThreshold: (threshold: number) => void
   setCompactionMode: (mode: CompactionMode) => void
-  recordCompactionSummary: (summary: CompactionSummary) => void
+  recordCompactionSummary: (summary: CompactionSummary, ideaId?: string | null) => Promise<void>
   setKeyPromptOpen: (open: boolean, intent?: GraphState['settingsIntent']) => void
   setIdeaManagerOpen: (open: boolean) => void
 }
@@ -56,7 +57,9 @@ export function createSettingsActions(
     profileMutationAdmitted,
     persist,
     writeBoardState,
-  }: BoardSaving & BoardCommits & Pick<GraphCore, 'persist'>,
+    mutateTargetIdeaBoard,
+    monotonicIsoTimestamp,
+  }: BoardSaving & BoardCommits & BackgroundWrites & Pick<GraphCore, 'persist'>,
 ): SettingsActions {
   const updateRecommendedModelCatalog = (models: readonly string[]): void => {
     if (isProfileReviewExecution() || !profileMutationAdmitted()) return
@@ -220,13 +223,27 @@ export function createSettingsActions(
       set({ settings })
       persist()
     },
-    recordCompactionSummary: (summary) => {
-      writeBoardState((draft) => {
-        draft.compactionSummaries = [
-          ...draft.compactionSummaries.filter((candidate) => candidate.cardId !== summary.cardId),
-          summary,
-        ]
-      })
+    recordCompactionSummary: (summary, ideaId) => {
+      const withSummary = (summaries: readonly CompactionSummary[]) => [
+        ...summaries.filter((candidate) => candidate.cardId !== summary.cardId),
+        summary,
+      ]
+      const writeToOpenBoard = () => {
+        writeBoardState((draft) => { draft.compactionSummaries = withSummary(draft.compactionSummaries) })
+      }
+      if (ideaId === undefined) {
+        writeToOpenBoard()
+        return Promise.resolve()
+      }
+      return mutateTargetIdeaBoard(
+        ideaId,
+        writeToOpenBoard,
+        (board) => {
+          board.compactionSummaries = withSummary(board.compactionSummaries ?? [])
+          board.updatedAt = monotonicIsoTimestamp(board.updatedAt)
+          return board
+        },
+      )
     },
     setKeyPromptOpen: (keyPromptOpen, intent = 'keys') => set({
       keyPromptOpen, settingsIntent: keyPromptOpen ? intent : undefined,

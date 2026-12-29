@@ -1,4 +1,4 @@
-import { isActiveBoardReplacing, linkupKeyOf, useGraph } from '../graph/store'
+import { isActiveBoardReplacing, isProfileMutationAdmitted, linkupKeyOf, readBoard, useGraph } from '../graph/store'
 import { cardById, cardLabel, membersOf } from '../graph/graphHelpers'
 import type { ResultPlacementContext } from '../graph/resultCardPlacement'
 import { DEFAULT_COMPACTION_MODE } from '../graph/types'
@@ -1157,6 +1157,7 @@ async function ensureCompressedGroups(
       if (!input) continue
       let digest: Awaited<ReturnType<typeof createGroupDigestVersion>>
       try {
+        if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== opts.ideaId) throw new PlanChangedRun()
         digest = await createGroupDigestVersion(board, group, members, groupModel, cacheKey, opts)
       } catch (error) {
         if (error instanceof PlanChangedRun) {
@@ -1185,19 +1186,20 @@ async function ensureCompressedGroups(
   })
 }
 
-type GroupCompressionOptions = { stream?: CompletionStream; signal?: AbortSignal }
+type GroupCompressionOptions = { stream?: CompletionStream; signal?: AbortSignal; ideaId?: string | null }
 type SharedGroupCompression = { controller: AbortController; waiting: number; outcome: Promise<RunOutcome> }
 
 const sharedGroupCompressions = new Map<string, SharedGroupCompression>()
 
-function groupCompressionKey(groupCardId: string): string | undefined {
-  const store = useGraph.getState()
-  const board = store.snapshot()
+function groupCompressionKey(groupCardId: string, ideaId: string | null): string | undefined {
+  const read = readBoard(ideaId)
+  if (!read) return undefined
+  const { board, settings } = read
   const group = cardById(board, groupCardId)
   if (!group || group.kind !== 'group') return undefined
-  const { model } = resolveCardAiSettings(group, store.settings)
+  const { model } = resolveCardAiSettings(group, settings)
   return JSON.stringify([
-    store.currentIdeaId, groupCardId, groupDigestCacheKey(board, group, membersOf(board, group.id), model),
+    ideaId, groupCardId, groupDigestCacheKey(board, group, membersOf(board, group.id), model),
   ])
 }
 
@@ -1205,10 +1207,11 @@ export function runGroupCompression(
   groupCardId: string,
   opts: GroupCompressionOptions = {},
 ): Promise<RunOutcome> {
-  const key = groupCompressionKey(groupCardId)
-  if (!key || opts.signal?.aborted) return compressGroup(groupCardId, opts)
+  const { ideaId = useGraph.getState().currentIdeaId } = opts
+  const key = groupCompressionKey(groupCardId, ideaId)
+  if (!key || opts.signal?.aborted) return compressGroup(groupCardId, ideaId, opts)
   const running = sharedGroupCompressions.get(key)
-  const shared = running ?? startSharedGroupCompression(key, groupCardId, opts.stream)
+  const shared = running ?? startSharedGroupCompression(key, groupCardId, ideaId, opts.stream)
   shared.waiting += 1
   return new Promise((resolve, reject) => {
     const leave = () => {
@@ -1228,13 +1231,14 @@ export function runGroupCompression(
 function startSharedGroupCompression(
   key: string,
   groupCardId: string,
+  ideaId: string | null,
   stream?: CompletionStream,
 ): SharedGroupCompression {
   const controller = new AbortController()
   const shared: SharedGroupCompression = {
     controller,
     waiting: 0,
-    outcome: compressGroup(groupCardId, { stream, signal: controller.signal }).finally(() => {
+    outcome: compressGroup(groupCardId, ideaId, { stream, signal: controller.signal }).finally(() => {
       if (sharedGroupCompressions.get(key) === shared) sharedGroupCompressions.delete(key)
     }),
   }
@@ -1244,9 +1248,11 @@ function startSharedGroupCompression(
 
 async function compressGroup(
   groupCardId: string,
+  ideaId: string | null,
   opts: GroupCompressionOptions,
 ): Promise<RunOutcome> {
-  if (isActiveBoardReplacing()) {
+  const read = readBoard(ideaId)
+  if (isActiveBoardReplacing() || !read) {
     return {
       ok: false,
       reason: 'plan-changed',
@@ -1254,14 +1260,12 @@ async function compressGroup(
       artifacts: Object.freeze([]),
     }
   }
-  const store = useGraph.getState()
-  const initialIdeaId = store.currentIdeaId
-  const { apiKey } = store.settings
+  const { board, settings } = read
+  const { apiKey } = settings
   const controller = new AbortController()
   if (opts.signal?.aborted) controller.abort()
   else opts.signal?.addEventListener('abort', () => controller.abort(), { once: true })
 
-  const board = store.snapshot()
   const group = cardById(board, groupCardId)
   if (!group || group.kind !== 'group') {
     return { ok: false, reason: 'failed', message: 'errGeneric', artifacts: Object.freeze([]) }
@@ -1279,7 +1283,7 @@ async function compressGroup(
     }
   }
 
-  const model = resolveCardAiSettings(group, store.settings).model
+  const model = resolveCardAiSettings(group, settings).model
   const executionPlan = planAiExecution(board, { kind: 'groupCompression', groupCardId })
   if (!executionPlan) {
     return { ok: false, reason: 'failed', message: 'errGeneric', artifacts: Object.freeze([]) }
@@ -1293,7 +1297,7 @@ async function compressGroup(
       (occurrence) => occurrence.providerModelId,
     ),
     executionPlan,
-    localCompletions: localProviderCompletions(store.settings),
+    localCompletions: localProviderCompletions(settings),
   }, { signal: controller.signal })
   if (!accessDecision.ok) {
     return { ...aiAccessFailure(accessDecision), artifacts: Object.freeze([]) }
@@ -1304,7 +1308,8 @@ async function compressGroup(
     await executionBatch.finish()
     return { ok: true, status: 'canceled', artifacts: Object.freeze([]) }
   }
-  if (isActiveBoardReplacing() || useGraph.getState().currentIdeaId !== initialIdeaId) {
+  if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(ideaId)
+  if (!readBoard(ideaId)) {
     await executionBatch.release('failed')
     await executionBatch.finish()
     return {
@@ -1322,7 +1327,7 @@ async function compressGroup(
       stream,
       executionBatch,
       controller,
-      ideaId: initialIdeaId,
+      ideaId,
     })
     if (digest.status === 'canceled') {
       await executionBatch.release('cancelled')
@@ -1393,17 +1398,15 @@ async function createGroupDigestVersion(
   ]
   const sent = withoutImagesNotSent({ instruction, assets: assetsForCards(content) }, settings.provider, model)
   if (opts.admissionGuard && !opts.admissionGuard()) throw new PlanChangedRun()
-  const liveState = useGraph.getState()
-  if (isActiveBoardReplacing() || liveState.currentIdeaId !== opts.ideaId) throw new PlanChangedRun()
-  const liveGroup = liveState.cards.find((candidate) => candidate.id === group.id)
-  if (!liveGroup || liveGroup.kind !== 'group') throw new PlanChangedRun()
+  const isGroupThere = () => readBoard(opts.ideaId)?.graph.cardById(group.id)?.kind === 'group'
+  if (!isGroupThere()) throw new PlanChangedRun()
   const groupRunKey = runScopeKey(opts.ideaId, group.id)
   activeRuns.add(groupRunKey, opts.controller)
-  let begun: ReturnType<ReturnType<typeof useGraph.getState>['beginGroupDigestRun']> | null = null
+  let begun: ReturnType<ReturnType<typeof useGraph.getState>['beginGroupDigestRun']> | null | undefined = null
   let streamedFinalText = ''
   let stopWatching = () => {}
   try {
-    begun = useGraph.getState().beginGroupDigestRun(group.id, {
+    const digest = {
       text: sent.instruction,
       model,
       provider: settings.provider,
@@ -1412,7 +1415,17 @@ async function createGroupDigestVersion(
       digestKey: cacheKey,
       triggeredBy: opts.triggeredBy,
       sourceContext: createSourceContextSnapshot(board, sourceRefs, { groupContentOnly: true }),
-    })
+    }
+    const store = useGraph.getState()
+    begun = opts.ideaId === null || (store.currentIdeaId === opts.ideaId && isProfileMutationAdmitted())
+      ? store.beginGroupDigestRun(group.id, digest)
+      : await store.beginGroupDigestRunOnBoard(
+          opts.ideaId, group.id, digest, () => !opts.controller.signal.aborted && isGroupThere(),
+        )
+    if (!begun) {
+      throwIfCanceled(opts.controller.signal)
+      throw new PlanChangedRun()
+    }
     const { runId, versionId } = begun
     stopWatching = abortWhenRunIsTakenBack(opts.controller, runId, opts.ideaId)
     activeRunProgress.set(runId, {

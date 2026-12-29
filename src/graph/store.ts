@@ -133,6 +133,7 @@ import { createRunSettlement, versionChosenBeforeRun } from './store/runSettleme
 import { createSaveRecoveryActions, type SaveRecoveryActions } from './store/saveRecovery'
 import { createProfileRoom, type ProfileRoomActions, type ProfileRoomNotice } from './store/profileRoom'
 import { createSelectionActions, type SelectionActions } from './store/selection'
+import { createRunStartsOnBoard } from './store/runStartsOnBoard'
 import { createSettingsActions, type SettingsActions } from './store/settings'
 import { createUndoActions, type UndoActions } from './store/undo'
 import {
@@ -168,6 +169,7 @@ export { deriveIdeaVisualPreview } from './store/ideaPreviews'
 export { linkupKeyOf, hasLinkupKey } from './store/aiSettings'
 export { configureGraphApiCredential } from './store/credentials'
 export { closedBoard } from './store/profileSession'
+export { readBoard, type ReadBoard } from './store/readBoard'
 export {
   isActiveBoardReplacing,
   isProfileMutationAdmitted,
@@ -651,6 +653,7 @@ export const useGraph = create<GraphState>((set, get) => {
     boardWithResolvedAiSettings,
     appendStampedEvents,
     startRun,
+    ...createRunStartsOnBoard(get, background),
   }
 
   return {

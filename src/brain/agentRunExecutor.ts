@@ -28,7 +28,6 @@ import type { SavedBoard } from '../graph/types'
 export type AgentRunExecutorFailure =
   | 'live-required'
   | 'idea-not-live'
-  | 'board-left'
   | 'board-deleted'
   | 'not-saved'
   | 'plan-changed'
@@ -207,14 +206,9 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     const conversationSchedule = schedule
     for (const step of conversationSchedule.runs) {
       if (!guard(artifacts, false)) return finishFailure(guardFailure ?? 'plan-changed')
-      if (options.readLiveBoard().ideaId !== request.ideaId) return finish('failed', 'board-left')
       executedStepIds.push(step.stepId)
       const outcome = await runConversation(step, request, conversationSchedule.plan)
       if (!settle(outcome.artifacts)) return finishFailure(guardFailure ?? 'plan-changed')
-      if (!outcome.ok && outcome.reason === 'board-left') {
-        executedStepIds.pop()
-        return finish('failed', 'board-left')
-      }
       const terminal = terminalFromConversation(outcome, guardFailure)
       if (terminal) return finish(terminal.status, terminal.failure)
     }
@@ -256,6 +250,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         return await runAgentConversation(
           executionRequest.targetCardId,
           {
+            ideaId: executionRequest.ideaId,
             admittedPlan: plan,
             admissionGuard: (inFlight) => guard([...artifacts, ...inFlight], true),
             triggeredBy: executionRequest.actor,
