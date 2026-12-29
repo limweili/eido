@@ -27,6 +27,7 @@ import {
   shared,
 } from './sharedState'
 import { forgetRunsLeftRunning } from './endedRuns'
+import { forgetAiSettingsOfLeftBoards } from './leftBoardAiSettings'
 import { forgetRestoredRunCut } from './restoredRuns'
 import { requirePackagedProfilePersistence } from './profileSession'
 import { waitForActiveProfileTransition, enqueueCandidateCommit, flushLiveText } from './profileTransitions'
@@ -440,6 +441,7 @@ export function resetGraphPersistenceForTests(): void {
   shared.activeRestoreCount = 0
   pendingPackagedRestoreResetTokens.clear()
   forgetRestoredRunCut()
+  forgetAiSettingsOfLeftBoards()
   forgetRunsLeftRunning()
   shared.packagedHydrationApplySeq = 0
   shared.allBoardsReplacedCount = 0

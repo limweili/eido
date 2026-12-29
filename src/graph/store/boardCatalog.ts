@@ -36,6 +36,7 @@ import {
 } from './catalogQueue'
 import type { FollowUpDestinations } from './followUps'
 import { deriveIdeaVisualPreview, buildIdeaVisualPreviewsFromBoards } from './ideaPreviews'
+import { forgetAiSettingsOfLeftBoards } from './leftBoardAiSettings'
 import type { ProfileAuthority } from './profileAuthority'
 import { flushDeferredPackagedProfileState, schedulePackagedProfileState } from './profileCapture'
 import { packagedProfilePersistence, installPackagedIntentActorId } from './profileSession'
@@ -140,7 +141,7 @@ export function createBoardCatalogActions(
       shared.hydrationPromise = loadInitialIdea()
         .then(({ idea, board, ideas }) => {
           set({
-            ...replaceBoardWithSettings(board),
+            ...replaceBoardWithSettings(idea.id, board),
             ideas,
             ideaVisualPreviews: {
               [idea.id]: deriveIdeaVisualPreview(board),
@@ -315,7 +316,7 @@ export function createBoardCatalogActions(
           await shared.debouncedSave?.flush()
           if (requestSeq !== shared.loadIdeaRequestSeq) return
           set((state) => ({
-            ...replaceBoardWithSettings(loaded.board),
+            ...replaceBoardWithSettings(loaded.idea.id, loaded.board),
             currentIdeaId: loaded.idea.id,
             ideas,
             ideaVisualPreviews: {
@@ -370,7 +371,7 @@ export function createBoardCatalogActions(
           const ideas = await listIdeas()
           await shared.debouncedSave?.flush()
           set((state) => ({
-            ...replaceBoardWithSettings(created.board),
+            ...replaceBoardWithSettings(created.idea.id, created.board),
             currentIdeaId: created.idea.id,
             ideas,
             ideaVisualPreviews: {
@@ -548,7 +549,7 @@ export function createBoardCatalogActions(
           const ideas = await listIdeas()
           await shared.debouncedSave?.flush()
           set((state) => ({
-            ...replaceBoardWithSettings(created.board),
+            ...replaceBoardWithSettings(created.idea.id, created.board),
             currentIdeaId: created.idea.id,
             ideas,
             ideaVisualPreviews: {
@@ -647,6 +648,7 @@ export function createBoardCatalogActions(
                 } else {
                   applyProfileHydration(hydration)
                 }
+                if (!hydration.ideas.some((idea) => idea.id === id)) forgetAiSettingsOfLeftBoards(id)
                 unmarkPackagedBoardDeleting(id)
               } catch (error) {
                 if (!deleteSubmitted
@@ -698,7 +700,7 @@ export function createBoardCatalogActions(
                     delete nextPreviews[id]
                     nextPreviews[nextLoaded.idea.id] = deriveIdeaVisualPreview(nextLoaded.board)
                     return {
-                      ...replaceBoardWithSettings(nextLoaded.board),
+                      ...replaceBoardWithSettings(nextLoaded.idea.id, nextLoaded.board),
                       currentIdeaId: nextLoaded.idea.id,
                       ideas,
                       ideaVisualPreviews: nextPreviews,

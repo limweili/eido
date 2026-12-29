@@ -35,6 +35,7 @@ import {
 } from './profileSession'
 import { isActiveBoardReplacing } from './profileTransitions'
 import { rememberRunsLeftRunning, rememberRunsOfRestoredBoards } from './endedRuns'
+import { aiSettingsOfBoard, forgetAiSettingsOfLeftBoards } from './leftBoardAiSettings'
 import { cutRunsAtRestore } from './restoredRuns'
 
 export function createProfileAuthority(
@@ -110,7 +111,7 @@ export function createProfileAuthority(
       ...replaceBoard(hydration.board),
       settings: settingsWithResolvedBoardAiSettings(
         get().settings,
-        hydration.board.aiSettings,
+        aiSettingsOfBoard(hydration.idea.id, hydration.board),
         hydration.userModTemplates,
       ),
       ideas: [...hydration.ideas],
@@ -156,9 +157,11 @@ export function createProfileAuthority(
     rememberRunsLeftRunning(savedBoards)
     if (boardsWereRestored) {
       cutRunsAtRestore(savedBoards)
+      forgetAiSettingsOfLeftBoards()
       rememberRunsOfRestoredBoards(savedBoards)
     }
     set(profileHydrationState(hydration, boardsWereRestored, false))
+    if (boardsWereRestored) forgetAiSettingsOfLeftBoards()
     return undefined
   }
 

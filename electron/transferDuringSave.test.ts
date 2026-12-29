@@ -565,6 +565,33 @@ it.each([
   await expectSavingGoesOn(eido)
 })
 
+it('continues an old conversation with its own AI when the person leaves for a Board with another AI', async () => {
+  const { versionId } = await openConversation().then(() => talk({ stream: answerWith('Old answer') }))
+  const { aiSettings, ...boardWithoutAiSettings } = store().snapshot()
+  expect(aiSettings).toBeDefined()
+  resetGraphPersistenceForTests()
+  const eido = await openEido('running', boardWithoutAiSettings)
+  const useModel = (model: string) => useGraph.setState(({ settings }) => ({
+    settings: { ...settings, apiKey: 'synthetic-key', model, models: [model] },
+  }))
+  useModel('synthetic-model')
+  const { resolveEngineAiAccess } = aiAccess
+  const access = vi.spyOn(aiAccess, 'resolveEngineAiAccess').mockImplementationOnce(async (...asked) => {
+    await store().loadIdea('other')
+    useModel('other-model')
+    return resolveEngineAiAccess(...asked)
+  })
+  onTestFinished(() => access.mockRestore())
+  const models: string[] = []
+  expect(await runConversation('talk', {
+    rounds: 1, continueInVersionId: versionId,
+    stream: async (instruction, options) => { models.push(options.model); return answerWith('Next')(instruction, options) },
+  })).toMatchObject({ status: 'done' })
+  expect(store().currentIdeaId).toBe('other')
+  expect(models).toEqual(['synthetic-model'])
+  expect((await eido.savedBoard('running')).runs[0]).toMatchObject({ status: 'done', model: 'synthetic-model' })
+})
+
 it.each([
   { gone: 'the first one', isNewCard: false },
   { gone: 'the Conversation Card', isNewCard: true },
