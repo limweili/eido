@@ -16770,6 +16770,20 @@ describe('a full backup restore that the user cancels in the file picker', () =>
     ])
   })
 
+  it('ends a copy that waits for an agent edit when saving stops for good', async () => {
+    const duplicateIdea = vi.fn(async () => { throw new Error('Saving stopped') })
+    configure(fakePersistence({
+      duplicateIdea,
+      waitForProfileOperation: () => Promise.reject(new Error('Saving stopped')),
+    }))
+    useGraph.setState({ ideas: [IDEA] })
+
+    await useGraph.getState().duplicateIdea(IDEA.id, 'Copy')
+
+    expect(duplicateIdea).toHaveBeenCalledOnce()
+    expect(useGraph.getState().saveState).toBe('failed')
+  })
+
   it('starts no import while the restore waits for a rename', async () => {
     let finishRename!: () => void
     const importIdeaClosure = vi.fn(async () => ({ cancelled: true as const }))

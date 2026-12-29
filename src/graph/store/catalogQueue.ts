@@ -6,6 +6,7 @@ import {
   shared,
 } from './sharedState'
 import { saveTextHeldForSave } from './profileCapture'
+import { packagedProfilePersistence } from './profileSession'
 
 export function notifyPackagedDeletingWaiters(id: string): void {
   const waiters = packagedDeletingWaiters.get(id)
@@ -47,6 +48,8 @@ export function enqueueStoreCatalogOp<Result>(operation: () => Promise<Result>):
   })
   const run = async (): Promise<Result> => {
     try {
+      const agentEdit = packagedProfilePersistence()?.waitForProfileOperation()
+      if (agentEdit) await agentEdit.catch(() => undefined)
       return await operation()
     } finally {
       shared.storeCatalogOpDepth -= 1
