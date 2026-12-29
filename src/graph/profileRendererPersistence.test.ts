@@ -2375,6 +2375,72 @@ describe('Profile renderer persistence', () => {
     ])
   })
 
+  it('opens an imported Board although the user opened and changed another Board during the import', async () => {
+    const base = profileSnapshot()
+    const ideas = ['idea-two', 'idea-imported'].map((id) => ({ ...base.ideas[0]!, id, name: id }))
+    const initial = { ...base, ideas: [...base.ideas, ideas[0]!], boards: { ...base.boards, 'idea-two': BOARD } }
+    const imported = {
+      ...initial,
+      revision: initial.revision + 1,
+      activeIdeaId: 'idea-imported',
+      ideas: [...initial.ideas, ideas[1]!],
+      boards: { ...initial.boards, 'idea-imported': BOARD },
+    }
+    const typed: SavedBoard = {
+      ...BOARD,
+      cards: [{ id: 'typed', kind: 'note', position: { x: 0, y: 0 }, blocks: [{ id: 'typed-line', kind: 'line', text: 'Typed' }] }],
+      updatedAt: '2026-07-19T00:02:00.000Z',
+    }
+    let finishImport = () => undefined as void
+    const importing = new Promise<void>((resolve) => { finishImport = resolve })
+    const submitted: RendererProfileProjection[] = []
+    let revision = initial.revision
+    const bridge = bridgeWith(initial, {
+      hydrate: vi.fn()
+        .mockResolvedValueOnce({ ok: true, value: profileHydration(initial) })
+        .mockResolvedValue({ ok: true, value: profileHydration(imported) }),
+      importIdeaClosure: vi.fn(async ({ operationId }) => {
+        await importing
+        revision = imported.revision
+        return {
+          ok: true as const,
+          value: {
+            kind: 'import-idea' as const,
+            operationId,
+            previousRevision: initial.revision,
+            revision,
+            targetIdeaId: 'idea-imported',
+            insertedRecordIds: [],
+            importedAssetIds: [],
+            replayed: false,
+          },
+        }
+      }),
+      commitGuiProjection: vi.fn(async (projection: RendererProfileProjection) => {
+        submitted.push(projection)
+        revision += 1
+        return { ok: true as const, value: { generation: submitted.length, revision, durable: true as const, dirty: false as const } }
+      }),
+      flush: vi.fn(async () => ({ ok: true as const, value: { generation: submitted.length, revision } })),
+    })
+    const persistence = connectStateSink(selectProfileRendererPersistence({ eidoDesktop: true, eidoProfile: bridge }))
+    await persistence.hydrate()
+
+    const importResult = persistence.importIdeaClosure({ operationId: 'import-one', idempotencyKey: 'import-one' })
+    await vi.waitFor(() => expect(bridge.importIdeaClosure).toHaveBeenCalled())
+    persistence.schedule({
+      activeIdeaId: 'idea-two', ideas: initial.ideas, board: typed, userModTemplates: [USER_MOD], newModOrigins: {},
+    })
+    finishImport()
+
+    expect(await importResult).toMatchObject({ hydration: { idea: { id: 'idea-imported' } } })
+    await persistence.flush()
+    expect(submitted).toMatchObject([{
+      activeIdeaId: 'idea-imported',
+      boardReplacements: { 'idea-two': { cards: typed.cards } },
+    }])
+  })
+
   it('coalesces renderer schedules during Idea duplication and safely rebases the latest after rehydration', async () => {
     const base = profileSnapshot()
     const selectedIdea = {
