@@ -11,6 +11,7 @@ import {
   type ConversationStream,
 } from '../src/brain/conversationRunner'
 import { userMessage } from '../src/brain/transcript'
+import { rememberRunsLeftRunning } from '../src/graph/store/endedRuns'
 import type { ConversationProvenance, SavedBoard, TranscriptMessage } from '../src/graph/types'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
 import { createInstalledProfileRouter } from './installedProfileRouter'
@@ -173,6 +174,7 @@ async function openEido(activeIdeaId = 'other', running = boardWithRuns) {
   }
   const persistence = createProfileRendererPersistence(bridge)
   configureGraphPersistence({ kind: 'packaged-profile', persistence })
+  rememberRunsLeftRunning([])
   useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
   await store().hydrate()
   return {
@@ -293,8 +295,9 @@ it('keeps the restored text of the open Board when an earlier Run goes on, stops
   store().appendVersionText('version-ask', ' late', 'running')
   store().recordRunToolStep('run-ask', { tool: 'web_search', query: 'late', at: AT } as never, 'running')
   await expectSavingGoesOn(eido)
-  const { outputs, runs } = await eido.savedBoard('running')
-  expect({ outputs, runs }).toEqual({ outputs: boardWithRuns.outputs, runs: boardWithRuns.runs })
+  const restored = await eido.savedBoard('running')
+  expect(restored.runs.map(({ status }) => status)).toEqual(['canceled', 'canceled'])
+  expect(versionText(restored)).toBe('Copy')
 
   await store().failRun('run-ask', 'errGeneric', 'running', { cleanupEmptyResult: true })
   await store().cancelRun('run-talk', 'running', { finalText: 'Late' })

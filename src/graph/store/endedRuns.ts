@@ -1,20 +1,33 @@
 import { isCutOffVersion, versionToGoBackTo } from '../graphHelpers'
-import type { IntentLogEvent, Output, OutputVersion, RunRecord, SavedBoard } from '../types'
+import { recordedRunEnd } from '../recordedRunEnd'
+import type { Output, OutputVersion, RunRecord, SavedBoard } from '../types'
 import { versionOfEndedRun } from './runEndings'
 
-const END_STATUS = { 'run.completed': 'done', 'run.failed': 'failed', 'run.canceled': 'canceled' } as const
+type LeftBy = 'closing' | 'restore'
 
-const runsLeftRunning = new Set<string>()
+const runsLeftRunning = new Map<string, LeftBy>()
 let started = false
+
+function remember(boards: Iterable<SavedBoard>, leftBy: LeftBy): void {
+  for (const board of boards) {
+    for (const { id, status } of board.runs) {
+      if (status === 'running') runsLeftRunning.set(id, leftBy)
+    }
+  }
+}
 
 export function rememberRunsLeftRunning(boards: Iterable<SavedBoard>): void {
   if (started) return
   started = true
-  for (const board of boards) {
-    for (const { id, status } of board.runs) {
-      if (status === 'running') runsLeftRunning.add(id)
-    }
-  }
+  remember(boards, 'closing')
+}
+
+export function rememberRunsOfRestoredBoards(boards: Iterable<SavedBoard>): void {
+  remember(boards, 'restore')
+}
+
+export function forgetRunLeftRunning(runId: string): void {
+  runsLeftRunning.delete(runId)
 }
 
 export function forgetRunsLeftRunning(): void {
@@ -22,25 +35,11 @@ export function forgetRunsLeftRunning(): void {
   started = false
 }
 
-function recordedEnd(run: RunRecord, log: readonly IntentLogEvent[]): RunRecord | null {
-  for (let index = log.length - 1; index >= 0; index -= 1) {
-    const event = log[index]!
-    if (!('runId' in event) || event.runId !== run.id) continue
-    if (event.type === 'run.started' || event.type === 'run.continued') return null
-    if (event.type !== 'run.completed' && event.type !== 'run.failed' && event.type !== 'run.canceled') continue
-    const { finishedAt, errorMessage } = event.data.run
-    return {
-      ...run,
-      status: END_STATUS[event.type],
-      finishedAt: finishedAt ?? event.at,
-      ...(errorMessage === undefined ? {} : { errorMessage }),
-    }
-  }
-  return null
-}
-
 function endOfCutOffRun(run: RunRecord, board: SavedBoard): RunRecord {
-  return { ...run, status: 'failed', finishedAt: board.updatedAt, errorMessage: 'errEidoClosed' }
+  const end = { ...run, finishedAt: board.updatedAt }
+  return runsLeftRunning.get(run.id) === 'restore'
+    ? { ...end, status: 'canceled' }
+    : { ...end, status: 'failed', errorMessage: 'errEidoClosed' }
 }
 
 export function withRunsLeftRunningEnded(board: SavedBoard): SavedBoard {
@@ -52,12 +51,12 @@ export function withRunsLeftRunningEnded(board: SavedBoard): SavedBoard {
   const ended = new Map<string, RunRecord>()
   const emptyAnswers = new Set<string>()
   for (const run of stuck) {
-    const recorded = recordedEnd(run, board.intentLog ?? [])
     const answer = run.producedVersionId === undefined ? undefined : versions.get(run.producedVersionId)
     const hasText = Boolean(answer?.text.trim())
-    const end = recorded && (recorded.status !== 'done' || hasText) ? recorded : endOfCutOffRun(run, board)
+    const recorded = recordedRunEnd(run, board.intentLog, hasText)
+    const end = recorded ?? endOfCutOffRun(run, board)
     ended.set(run.id, end)
-    if (end !== recorded && answer && !hasText && run.kind !== 'conversation') emptyAnswers.add(answer.id)
+    if (!recorded && answer && !hasText && run.kind !== 'conversation') emptyAnswers.add(answer.id)
   }
   const cutShort = new Map([...ended.values()]
     .filter(({ status }) => status !== 'done')

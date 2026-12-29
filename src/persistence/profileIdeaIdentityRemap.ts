@@ -2,7 +2,7 @@ import { ASK_V3_META_KEY, remapAskV3MetaCardIds, type AskV3State } from '../brai
 import { createSourceContextSnapshot, sourceChangeStatus } from '../brain/sourceContext'
 import { withoutFollowUpImagesNotSent, withRenamedQuestionImagesNotSent } from '../brain/followUpImagesNotSent'
 import { withoutCardDeviceState } from './cardDeviceState'
-import { sanitizeDuplicateExecutionState } from '../graph/duplicateBoardSanitize'
+import { sanitizeDuplicateExecutionState, withRunningRunsEnded } from '../graph/duplicateBoardSanitize'
 import type {
   AppliedMod,
   Card,
@@ -222,7 +222,7 @@ export function remapProfileIdea(input: Readonly<{
   const transformedBoard = transformBoard(sourceBoard, mapper)
   const targetBoard = input.sanitizeDuplicateExecution
     ? sanitizeDuplicateExecutionState(transformedBoard, targetIdea.createdAt)
-    : transformedBoard
+    : withRunningRunsEnded(transformedBoard, targetIdea.createdAt)
   rebaseSourceFreshness(sourceBoard, targetBoard)
   const targetInstances = sourceInstances.map((instance) => (
     transformModInstance(instance, targetBoardId, mapper)

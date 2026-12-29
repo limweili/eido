@@ -33,7 +33,7 @@ import {
   requirePackagedIntentActorId,
 } from './profileSession'
 import { isActiveBoardReplacing } from './profileTransitions'
-import { rememberRunsLeftRunning } from './endedRuns'
+import { rememberRunsLeftRunning, rememberRunsOfRestoredBoards } from './endedRuns'
 import { cutRunsAtRestore } from './restoredRuns'
 
 export function createProfileAuthority(
@@ -154,7 +154,10 @@ export function createProfileAuthority(
     const resetOrigins = pendingPackagedRestoreResetTokens.size > 0
     const savedBoards = Object.values(packagedProfilePersistence()?.getCachedBoards?.() ?? {})
     rememberRunsLeftRunning(savedBoards)
-    if (resetOrigins) cutRunsAtRestore(savedBoards)
+    if (resetOrigins) {
+      cutRunsAtRestore(savedBoards)
+      rememberRunsOfRestoredBoards(savedBoards)
+    }
     set(profileHydrationState(hydration, resetOrigins, false))
     return undefined
   }

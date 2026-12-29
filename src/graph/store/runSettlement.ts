@@ -131,7 +131,9 @@ export function createRunSettlement(
     }
     if (run.status !== 'running') {
       if (status === 'done' && run.status !== 'done') {
-        throw new Error(`Persisted run ${runId} is not running on target Board`)
+        throw isRunCutByRestore(run.id)
+          ? RUN_CUT_BY_RESTORE_ERROR
+          : new Error(`Persisted run ${runId} is not running on target Board`)
       }
       return false
     }

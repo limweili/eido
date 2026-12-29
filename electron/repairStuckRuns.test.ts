@@ -3,11 +3,25 @@ import { researchJobOf } from '../src/brain/researchJobMeta'
 import { useGraph } from '../src/graph/store'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { ConversationProvenance, OutputVersion } from '../src/graph/types'
-import { agentAddsNote, restart, save, store, useLiveEido } from './fixtures/liveEido'
+import {
+  agentAddsNote,
+  backupFile,
+  boardFile,
+  restart,
+  save,
+  store,
+  useLiveEido,
+  whenChoosingAnExportFile,
+} from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
 
 const BOARD = 'first'
+
+const talk: ConversationProvenance = {
+  settings: { topic: 'Fruit', style: 'debate', turnsPerParticipant: 1 },
+  participants: [], sharedContext: [], topLevelMods: [], turns: [],
+}
 
 function start() {
   const askId = store().addCard('askAi', { x: 900, y: 0 })
@@ -311,5 +325,79 @@ it('keeps the repaired end when an agent edits the Board before it is saved', as
   await save()
   await restart()
   expect(run(runId)).toEqual(ended)
+  expect(refusedSaves).toEqual([])
+})
+
+it('never ends a Conversation that the person continues after the start', async () => {
+  const cardId = store().addCard('askAi', { x: 900, y: 0 })
+  const { runId, versionId } = store().beginConversationRun(cardId, {
+    model: store().settings.model, provider: store().settings.provider, usedCardIds: [], usedConnectionIds: [], conversation: talk,
+  })
+  store().appendTranscriptMessage(versionId, {
+    id: 'message-1', speakerKind: 'participant', speakerName: 'One', text: 'First turn', streaming: true,
+  })
+  store().finishTranscriptMessage(versionId, 'message-1')
+  await save()
+  await restart()
+  expect(run(runId)?.status).toBe('failed')
+
+  store().continueConversationRun(cardId, versionId, talk)
+  await save()
+  await agentAddsNote(BOARD)
+  await store().loadIdea('second')
+  await store().loadIdea(BOARD)
+
+  expect(run(runId)?.status).toBe('running')
+  store().finishConversationRun(runId)
+  expect(run(runId)?.status).toBe('done')
+  expect(version(versionId)?.text).toContain('First turn')
+  await save()
+  expect(refusedSaves).toEqual([])
+})
+
+it('imports a Board with a run in it as stopped, and leaves the run that is going alone', async () => {
+  whenChoosingAnExportFile(async () => boardFile())
+  const { runId, versionId } = start()
+  store().appendVersionText(versionId, 'Half', BOARD)
+  expect(await store().exportIdea(BOARD)).toBe(true)
+  expect(await store().importIdeaFromNative()).toBe(true)
+
+  expect(store().currentIdeaId).not.toBe(BOARD)
+  expect(store().runs).toMatchObject([{ status: 'canceled' }])
+  expect(store().outputs[0]!.versions).toMatchObject([{ text: 'Half', provisional: true, provisionalReason: 'canceled' }])
+  await store().loadIdea(BOARD)
+  expect(run(runId)?.status).toBe('running')
+  await store().finishRun(runId, BOARD, { finalText: 'Whole' })
+  expect(version(versionId)?.text).toBe('Whole')
+  expect(refusedSaves).toEqual([])
+})
+
+it('imports a finished answer that was left running as finished', async () => {
+  whenChoosingAnExportFile(async () => boardFile())
+  const { runId } = await answered()
+  await leaveRunning(runId)
+  expect(await store().exportIdea(BOARD)).toBe(true)
+  expect(await store().importIdeaFromNative()).toBe(true)
+
+  expect(store().currentIdeaId).not.toBe(BOARD)
+  expect(store().runs).toMatchObject([{ status: 'done' }])
+  expect(store().outputs[0]!.versions[0]!.provisional).toBeUndefined()
+})
+
+it('shows a run in a restored backup as stopped and keeps its text', async () => {
+  whenChoosingAnExportFile(async () => backupFile())
+  const { runId, versionId } = start()
+  store().appendVersionText(versionId, 'Half', BOARD)
+  expect(await store().exportFullBackup()).toBe(true)
+  expect(await store().restoreFullBackupFromNative()).toBe(true)
+
+  expect(run(runId)).toMatchObject({ status: 'canceled' })
+  expect(run(runId)?.errorMessage).toBeUndefined()
+  expect(version(versionId)).toMatchObject({ text: 'Half', provisional: true, provisionalReason: 'canceled' })
+  await expect(store().finishRun(runId, BOARD, { finalText: 'Late' })).rejects.toThrow('restored')
+  expect(version(versionId)?.text).toBe('Half')
+  await save()
+  await restart()
+  expect(run(runId)?.status).toBe('canceled')
   expect(refusedSaves).toEqual([])
 })

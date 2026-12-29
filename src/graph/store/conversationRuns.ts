@@ -21,6 +21,7 @@ import { cloneForLog } from './cardHelpers'
 import type { ProfileAuthority } from './profileAuthority'
 import { closedBoard } from './profileSession'
 import { cloneAiAccessPhases } from './runs'
+import { forgetRunLeftRunning } from './endedRuns'
 import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
 
@@ -163,6 +164,7 @@ export function createConversationRunActions(
           }
       const runId = continued.id
       forgetRestoredRunCut(runId)
+      forgetRunLeftRunning(runId)
 
       commit(
         'Continue conversation',
