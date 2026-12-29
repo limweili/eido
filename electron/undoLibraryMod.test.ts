@@ -175,9 +175,11 @@ it.each([22, 24, 72])('saves every step of mixed library Mod edits, template edi
 })
 
 it.each([
-  ['with the same version', 1],
-  ['with an earlier version', 2],
-])('brings a Mod back after an agent made its library Mod again %s', async (_name, version) => {
+  ['with the same version', 'first', 1],
+  ['with an earlier version', 'first', 2],
+  ['with the same version', 'second', 1],
+])('brings a Mod back after an agent made its library Mod again %s, on the %s Board', async (_name, board, version) => {
+  await store().loadIdea(board)
   await agentCreatesTemplate()
   if (version === 2) await agentChangesTemplate()
   const id = store().addModFromLibrary('template-1', POSITION)!

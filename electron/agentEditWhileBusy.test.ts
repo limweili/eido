@@ -6,6 +6,7 @@ import {
   expectSavedAndKeptAfterRestart,
   hasCard,
   letAgentsWaitFor,
+  loseAnswersToAgents,
   onEachProfileMessage,
   save,
   store,
@@ -68,6 +69,16 @@ it.each<[string, () => Promise<unknown>, boolean]>([
   expect(store().cards).toHaveLength(cards + 1)
   expect(reasonsToClose).toEqual([])
   await expectSavedAndKeptAfterRestart()
+})
+
+it('closes when an agent edit cannot be proven undone', async () => {
+  await save()
+  letAgentsWaitFor(20)
+  loseAnswersToAgents()
+
+  await expect(agentAddsNote('first')).rejects.toThrow('internal')
+
+  expect(reasonsToClose).toEqual(['Renderer Profile barrier acquisition could not prove rollback'])
 })
 
 it('keeps its failure screen when an agent edit arrives after a failed save', async () => {

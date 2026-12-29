@@ -6,6 +6,7 @@ import {
   save,
   store,
   useLiveEido,
+  withStepAroundEachMessage,
 } from './fixtures/liveEido'
 
 const { refusedSaves, submittedSaves } = useLiveEido()
@@ -35,6 +36,19 @@ it('delivers messages in the order in which they were sent', async () => {
   const nextTurn = oneAfterTheOther(() => new Promise((resolve) => { setTimeout(resolve, delays.shift()) }))
 
   await Promise.all(['first', 'second'].map((message) => nextTurn().then(() => { delivered.push(message) })))
+
+  expect(delivered).toEqual(['first', 'second'])
+})
+
+it('delivers answers in the order in which they were given', async () => {
+  const delivered: string[] = []
+  const delays = [0, 0, 20, 0]
+  const send = withStepAroundEachMessage(
+    () => new Promise((resolve) => { setTimeout(resolve, delays.shift()) }),
+    async (message: string) => message,
+  )
+
+  await Promise.all(['first', 'second'].map((message) => send(message).then((answer) => { delivered.push(answer) })))
 
   expect(delivered).toEqual(['first', 'second'])
 })

@@ -46,6 +46,7 @@ const reasonsToClose: string[] = []
 let agentWaitMs: number | undefined
 let chooseExportFile: () => Promise<string | undefined> = async () => undefined
 let eachMessage: () => void | Promise<void> = () => undefined
+let windowAnswersAgents = true
 
 export function oneAfterTheOther(step: () => void | Promise<void>) {
   let last = Promise.resolve()
@@ -56,12 +57,30 @@ export function oneAfterTheOther(step: () => void | Promise<void>) {
   }
 }
 
+export function withStepAroundEachMessage<Request, Response>(
+  step: () => void | Promise<void>,
+  handle: (request: Request) => Promise<Response>,
+) {
+  const beforeRequest = oneAfterTheOther(step)
+  const beforeResponse = oneAfterTheOther(step)
+  return async (request: Request) => {
+    await beforeRequest()
+    const response = await handle(request)
+    await beforeResponse()
+    return response
+  }
+}
+
 export function onEachProfileMessage(step: typeof eachMessage) {
   eachMessage = step
 }
 
 export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
   chooseExportFile = choose
+}
+
+export function loseAnswersToAgents() {
+  windowAnswersAgents = false
 }
 
 export function letAgentsWaitFor(ms: number) {
@@ -136,6 +155,7 @@ async function startEido() {
     },
   }
   page.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+    if (!windowAnswersAgents) return
     ipc.emit(PROFILE_BRIDGE_CHANNEL, { sender: contents, senderFrame: mainFrame }, {
       version: PROFILE_BRIDGE_VERSION,
       kind: 'agent-barrier-ack',
@@ -163,17 +183,13 @@ async function startEido() {
     chooseIdeaExportPath: () => chooseExportFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
   })
-  const beforeRequest = oneAfterTheOther(() => eachMessage())
-  const beforeResponse = oneAfterTheOther(() => eachMessage())
-  const bridge = createInstalledProfileBridge(async (_channel, request) => {
-    await beforeRequest()
-    const { operation, requestId } = request as ProfileBridgeRequest
-    if (operation === 'commit-gui-projection') submittedSaves.push(requestId)
-    const response = await host.route(request as ProfileBridgeRequest)
+  const route = withStepAroundEachMessage(() => eachMessage(), async (request: ProfileBridgeRequest) => {
+    if (request.operation === 'commit-gui-projection') submittedSaves.push(request.requestId)
+    const response = await host.route(request)
     if (!response.ok && response.operation === 'commit-gui-projection') refusedSaves.push(response.error.code)
-    await beforeResponse()
     return response
   })
+  const bridge = createInstalledProfileBridge((_channel, request) => route(request as ProfileBridgeRequest))
   resetGraphPersistenceForTests()
   persistence = createProfileRendererPersistence(bridge, { preferBoardDeltas: true })
   configureGraphPersistence({ kind: 'packaged-profile', persistence })
@@ -296,6 +312,7 @@ export function useLiveEido() {
     refusedSaves.length = 0
     reasonsToClose.length = 0
     agentWaitMs = undefined
+    windowAnswersAgents = true
     onEachProfileMessage(() => undefined)
     submittedSaves.length = 0
     whenChoosingAnExportFile(async () => undefined)
