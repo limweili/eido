@@ -72,6 +72,7 @@ it.each([
   ['near its place when its own words are replaced', 'One two three', 'tw', 'One big three', 'One bi|g three'],
   ['beside whole emoji when they replace its words', 'ab cd', 'ab ', '\u{1F600}\u{1F600}\u{1F600}', '\u{1F600}|\u{1F600}\u{1F600}'],
   ['at the end when the whole text is replaced', 'Old text', 'text', 'New', 'New|'],
+  ['in its own line when the agent copies the line to the top', 'One\n\nTwo', 'Tw', 'Two\n\nOne\n\nTwo', 'Two\n\nOne\n\nTw|o'],
   ['in bold text', 'One **two** three', 'tw', 'Agent\n\nOne **two** three', 'Agent\n\nOne tw|o three'],
   ['in a list', '* First\n* Second', 'Sec', '* First\n* New\n* Second', 'First\n\nNew\n\nSec|ond'],
   ['next to an emoji', 'A \u{1F600} B', 'A \u{1F600}', 'A \u{1F600} B C', 'A \u{1F600}| B C'],

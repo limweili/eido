@@ -51,6 +51,14 @@
   word-break: normal !important;
 }
 
+.card .markdown-card-editor-boundary > textarea.markdown-card-editor-source {
+  overflow: hidden;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  field-sizing: content;
+}
+
 .markdown-card-editor-content > p[data-editor-spare] {
   height: 0;
   margin-top: 0;

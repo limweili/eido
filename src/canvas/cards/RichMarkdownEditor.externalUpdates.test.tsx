@@ -89,6 +89,8 @@ vi.mock('@mdxeditor/editor', async () => {
   }
 })
 
+vi.mock('./markdownReader', () => ({ createMarkdownReader: () => () => true }))
+
 vi.mock('./MarkdownLinkDialog', () => ({
   markdownLinkDialogPlugin: () => {
     editorBoundary.pluginSetup()
@@ -172,6 +174,7 @@ describe('Rich Markdown editor Graph reconciliation', () => {
     const initialMdxRenderCount = editorBoundary.mdxRenders.mock.calls.length
     expect(initialMdxRenderCount).toBeGreaterThanOrEqual(1)
 
+    fireEvent.keyDown(mdxEditor, { key: '!' })
     fireEvent.click(screen.getByRole('button', { name: 'type locally' }))
     fireEvent.click(screen.getByRole('button', { name: 'type locally' }))
 

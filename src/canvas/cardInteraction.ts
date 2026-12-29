@@ -172,7 +172,7 @@ export function focusedMarkdownEditorForDifferentDragCapablePress({
     modified ||
     !(target instanceof Element) ||
     !(activeElement instanceof HTMLElement) ||
-    !activeElement.matches('.markdown-card-editor-content[contenteditable="true"]')
+    !activeElement.matches('.markdown-card-editor-content[contenteditable="true"], .markdown-card-editor-source')
   ) return null
   const pressedNode = target.closest('.react-flow__node[data-id]')
   if (!pressedNode || !isDragCapableCardPressTarget(target, pressedNode)) return null

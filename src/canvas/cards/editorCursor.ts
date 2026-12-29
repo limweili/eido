@@ -89,6 +89,10 @@ function placeAfterChange(before: string, after: string, ends: Ends): Ends {
   return { anchor: sameTextIsSelected ? anchor : focus, focus }
 }
 
+export function placeInNewText(before: string, after: string, ends: Ends): Ends {
+  return placeOfSameLines(before, after, ends) ?? placeAfterChange(before, after, ends)
+}
+
 function setPoint(point: PointType, offset: number, places: readonly Place[]) {
   const place = places.find(({ start, length }) => offset <= start + length) ?? places[places.length - 1]
   const offsetInPlace = Math.min(Math.max(offset - place.start, 0), place.length)
@@ -119,12 +123,33 @@ function readCursor(editor: LexicalEditor) {
 
 function putCursorBack({ text: before, ends, chosenFormat }: NonNullable<ReturnType<typeof readCursor>>) {
   const { text, places } = readEditorText()
-  const { anchor, focus } = placeOfSameLines(before, text, ends) ?? placeAfterChange(before, text, ends)
+  const { anchor, focus } = placeInNewText(before, text, ends)
   const selection = $createRangeSelection()
   setPoint(selection.anchor, anchor, places)
   setPoint(selection.focus, focus, places)
   selection.format = formatOfText(selection) ^ chosenFormat
   $setSelection(selection)
+}
+
+const cursorMark = '\u{FDD0}'
+
+export function markdownWithCursor(
+  field: HTMLElement | null,
+  getMarkdown: () => string,
+): { text: string; cursor: number } | undefined {
+  const editor = field && getNearestEditorFromDOMNode(field)
+  if (!editor) return undefined
+  editor.update(() => {
+    const selection = $getSelection()
+    if (!$isRangeSelection(selection)) return
+    selection.format = formatOfText(selection)
+    selection.insertText(cursorMark)
+  }, { discrete: true })
+  const marked = getMarkdown()
+  const cursor = marked.lastIndexOf(cursorMark)
+  return cursor < 0
+    ? undefined
+    : { text: marked.slice(0, cursor) + marked.slice(cursor + cursorMark.length), cursor }
 }
 
 export function keepCursorWhile(field: HTMLElement | null, replaceText: () => void) {

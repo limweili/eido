@@ -104,13 +104,16 @@ describe('card interaction policy', () => {
     expect(activated).toEqual(['second'])
   })
 
-  it('preserves a different Markdown editor only for a primary press on a drag-capable Card surface', () => {
+  it.each([
+    ['formatted', '<div class="markdown-card-editor-content" contenteditable="true"></div>'],
+    ['plain text', '<textarea class="markdown-card-editor-source"></textarea>'],
+  ])('preserves a different %s Markdown editor only for a primary press on a drag-capable Card surface', (_name, editorHtml) => {
     const board = document.createElement('div')
     board.innerHTML = `
       <div class="react-flow__node draggable nopan" data-id="card-a">
         <div class="card">
           <div class="card-head"><span class="same-card-drag-surface">Same Card</span></div>
-          <div class="markdown-card-editor-content" contenteditable="true"></div>
+          ${editorHtml}
         </div>
       </div>
       <div class="react-flow__node draggable nopan" data-id="card-b"><div class="card">
@@ -129,7 +132,7 @@ describe('card interaction policy', () => {
       </div></div>
     `
     document.body.append(board)
-    const editor = board.querySelector<HTMLElement>('.markdown-card-editor-content')!
+    const editor = board.querySelector<HTMLElement>('.markdown-card-editor-content, .markdown-card-editor-source')!
     const pressedCard = board.querySelector<HTMLElement>('[data-id="card-b"]')!
     const head = pressedCard.querySelector<HTMLElement>('.card-head')!
     const title = pressedCard.querySelector<HTMLElement>('.card-title-display')!

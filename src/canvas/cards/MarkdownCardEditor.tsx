@@ -87,6 +87,12 @@ export function MarkdownCardEditor(props: RichMarkdownEditorProps) {
     beforeScrollRestore.start(preparedEditor)
   }, [props.focusPoint, props.onContentReady])
 
+  const handleSourceReady = useCallback(() => {
+    readinessCoordinatorRef.current?.cancel()
+    readinessCoordinatorRef.current = null
+    setEditorReady(true)
+  }, [])
+
   useEffect(() => () => {
     readinessCoordinatorRef.current?.cancel()
     readinessCoordinatorRef.current = null
@@ -116,6 +122,7 @@ export function MarkdownCardEditor(props: RichMarkdownEditorProps) {
           onChange={handleChange}
           onBlur={handleBlur}
           onContentReady={handleContentReady}
+          onSourceReady={handleSourceReady}
           restoreScroll={props.onContentReady}
         />
       </Suspense>
