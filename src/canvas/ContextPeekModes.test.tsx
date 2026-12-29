@@ -874,7 +874,7 @@ describe('Debate mode', () => {
     const picture = { id: 'pic', kind: 'image' as const, name: 'source.png', mimeType: 'image/png', size: 3, createdAt: '', dataUrl: 'data:image/png;base64,AAAA' }
     seed(
       [
-        ask({ mode: 'debate', debateParticipants: [seat('wire:w-crew', 'openai/gpt-5', 'crew'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
+        ask({ mode: 'debate', debateParticipants: [seat('seat-a', 'openai/gpt-5', 'crew'), seat('seat-b', 'anthropic/claude-sonnet-4', 'quality')] }),
         card('crew', 'group', '', { title: 'Launch crew' }), card('fact', kind, 'Crew fact text.', { title: 'Crew fact', groupId: 'crew' }),
         note('source', 'Source note', 'Source text.', { assets: [picture] }), note('quality', 'Quality note', 'Doubts.'),
       ],
