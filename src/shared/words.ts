@@ -901,12 +901,25 @@ export function setModColourLabel(name: string) {
   return `Set Mod colour ${name}`
 }
 
+function shortName(name: string): string {
+  const letters: string[] = []
+  for (const { segment } of new Intl.Segmenter().segment(name)) {
+    letters.push(segment)
+    if (letters.length > 60) return `${letters.slice(0, 59).join('').trimEnd()}…`
+  }
+  return name
+}
+
 export function cardChangedMeanwhile(label: string): string {
-  return `"${label}" changed before this could run. Try again.`
+  return `"${shortName(label)}" changed before this could run. Try again.`
+}
+
+export function groupStillNotCompacted(label: string): string {
+  return `The Group "${shortName(label)}" has no current compacted version, so nothing was sent.`
 }
 
 export function groupNotCompacted(label: string, cause = ''): string {
-  return `Could not compact the Group "${label}", so nothing was sent.${cause ? ` ${cause}` : ''}`
+  return `Could not compact the Group "${shortName(label)}", so nothing was sent.${cause ? ` ${cause}` : ''}`
 }
 
 export function contextFit(compacted: number, omitted: number, pending = 0): string {

@@ -262,7 +262,7 @@ function firstBodyLineLabel(blocks: Card['blocks']): string | null {
       if (lineLength < 61) line += character
       lineLength += character.length
       offset += character.length
-      if (lineLength >= 61) return `${line.slice(0, 57)}…`
+      if (lineLength >= 61) return `${line.slice(0, 57).replace(/[\uD800-\uDBFF]$/, '')}…`
     }
     if (started) {
       return hasLaterContent(blockIndex, block.text.length + 1) ? line : line.trimEnd()

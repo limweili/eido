@@ -29,11 +29,12 @@ const READABLE_IN_A_CHAT = [
   'number', 'ownAiRemoved', 'participantId', 'path', 'prompt', 'provider', 'provisional', 'range', 'reasoningEffort',
   'replyTo', 'role', 'source', 'standaloneParticipants', 'streaming', 'text', 'versions', 'workFiles',
 ]
-const HISTORY_REFUSED = `The Board tools read only what is on the Board now. Use these recordKinds: ${READABLE_KINDS.join(', ')}.`
-const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
 const PROFILE_KINDS: readonly ProfileQueryableRecordKind[] = ['idea', 'mod-template']
+const HISTORY_REFUSED = `The Board tools read only what is on the Board now. Use these recordKinds: ${READABLE_KINDS.join(', ')}. ${PROFILE_KINDS.join(' and ')} each need a query of their own.`
+const DELETED_WITH_CARDS = ['connection', 'follow-up-message', 'highlight', 'output', 'output-version', 'transcript-message'] as const
 const ASK_ALONE = `Ask for ${PROFILE_KINDS.join(' or ')} in a query of its own, without other recordKinds.`
-const OLD_REASON = 'This Connection still has a reason from when it was Avoid before. Send your own reason in the same command, or null to remove the old one.'
+const oldReason = (connectionIds: readonly string[]) =>
+  `These Connections still have a reason from when they were Avoid before: ${connectionIds.join(', ')}. For each, send your own reason in the same command, or null to remove the old one.`
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
@@ -186,8 +187,10 @@ export function createBoardRunService(
     if (mayBeRepeat) return undefined
     const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
     if (!connections.ok) return connections
-    return connections.value.some(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
-      ? { ...profileServiceFailure('invalid'), message: OLD_REASON } : undefined
+    const withOldReason = connections.value
+      .filter(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
+      .map(({ recordId }) => recordId)
+    return withOldReason.length ? { ...profileServiceFailure('invalid'), message: oldReason(withOldReason) } : undefined
   }
 
   async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {

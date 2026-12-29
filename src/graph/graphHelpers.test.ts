@@ -54,6 +54,11 @@ describe('cardLabel', () => {
       ],
       expected: 'Hello   ',
     },
+    {
+      name: 'does not cut an emoji in half',
+      blocks: [{ id: 'emoji', text: `${'n'.repeat(56)}😀 and more text` }],
+      expected: `${'n'.repeat(56)}…`,
+    },
   ])('$name', ({ blocks, expected }) => {
     const card: Card = {
       id: `label-${expected}`,
