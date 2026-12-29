@@ -462,6 +462,38 @@ describe('Plain Result composition', () => {
       expect(screen.getByText(words.errOutOfCredit)).toBeInTheDocument()
     })
 
+    it.each([
+      ['disconnected', () => useGraph.setState({ connections: [] })],
+      ['deleted', () => useGraph.setState((s) => ({ cards: s.cards.filter((card) => card.id !== askCard.id), connections: [] }))],
+      ['back at its older run', () => useGraph.setState({ runs: [cutOffRun] })],
+    ] as const)('does not bring back an old reason when the Ask AI Card has run again and is then %s', async (_, change) => {
+      vi.spyOn(runEngine, 'makeVariations').mockResolvedValue({
+        ok: false, reason: 'plan-changed', message: 'chainPlanChanged', changedCard: 'Facts', artifacts: [],
+      })
+      show([wholeVersion, cutOffVersion], wholeVersion.id)
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      expect(screen.getByText(cardChangedMeanwhile('Facts'))).toBeInTheDocument()
+      const goodRun: RunRecord = { ...cutOffRun, id: 'good-run', producedVersionId: wholeVersion.id, status: 'done', errorMessage: undefined }
+      act(() => useGraph.setState({ runs: [cutOffRun, goodRun] }))
+      act(() => change())
+      expect(screen.queryByText(cardChangedMeanwhile('Facts'))).not.toBeInTheDocument()
+    })
+
+    it.each(['during', 'after'] as const)('keeps why a variation stopped when the Result moves to another Ask AI Card %s the try', async (moment) => {
+      const otherAsk: Card = { ...askCard, id: 'other-ask' }
+      const otherRun: RunRecord = { ...cutOffRun, id: 'other-run', askAiCardId: otherAsk.id, producedVersionId: 'other-version', status: 'done', errorMessage: undefined }
+      const move = () => useGraph.setState({ connections: [{ ...producingConnection, from: { cardId: otherAsk.id } }] })
+      vi.spyOn(runEngine, 'makeVariations').mockImplementation(async () => {
+        if (moment === 'during') move()
+        return { ok: false, reason: 'failed', message: 'errOutOfCredit', artifacts: [] }
+      })
+      show([wholeVersion, cutOffVersion], wholeVersion.id, [cutOffRun, otherRun])
+      act(() => useGraph.setState((s) => ({ cards: [...s.cards, otherAsk] })))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: words.makeVariations })) })
+      if (moment === 'after') act(move)
+      expect(screen.getByText(words.errOutOfCredit)).toBeInTheDocument()
+    })
+
     it('gives the reason of a variation whose own run is now the newest', async () => {
       vi.spyOn(runEngine, 'makeVariations').mockImplementation(async () => {
         useGraph.setState({ runs: [cutOffRun, { ...cutOffRun, id: 'own-run', producedVersionId: 'gone', errorMessage: 'errHarnessRepeating' }] })
