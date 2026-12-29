@@ -18,6 +18,7 @@ import { recordModelWindow, resetModelWindowsForTests } from '../brain/modelWind
 import { AiError, InterruptedAnswerError } from '../brain/openRouter'
 import { researchJobOf } from '../brain/researchJobMeta'
 import { restartHold } from '../shared/unsentWork'
+import { rememberRunsLeftRunning } from './store/endedRuns'
 import { projectBoardAt } from './timeline'
 import {
   mergeGuiProfileProjectionFromLogical,
@@ -286,6 +287,7 @@ function configure(persistence: ProfileRendererPersistence): void {
 describe('installed Profile store wiring', () => {
   beforeEach(() => {
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     localStorage.clear()
   })
 
@@ -8462,6 +8464,7 @@ describe('installed Profile store wiring', () => {
       })),
     } as unknown as InstalledProfileBridge
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const failPersistence = createProfileRendererPersistence(failBridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: failPersistence })
     useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
@@ -9767,6 +9770,7 @@ describe('installed Profile store wiring', () => {
     }
 
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const partB = createInactiveDeleteHarness()
     const persistenceB = createProfileRendererPersistence(partB.bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: persistenceB })
@@ -10463,6 +10467,7 @@ describe('installed Profile store wiring', () => {
       },
     }
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const persistence2 = createProfileRendererPersistence(bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: persistence2 })
     useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
@@ -10959,6 +10964,7 @@ describe('installed Profile store wiring', () => {
     }
 
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const caseB = createLiveFailCase()
     const persistenceB = Object.freeze({
       ...createProfileRendererPersistence(caseB.bridge),
@@ -10997,6 +11003,7 @@ describe('installed Profile store wiring', () => {
     expect(researchJobOf(useGraph.getState().cards.find((c) => c.id === caseB.askId))?.id).toBe('job-paid-live-b')
 
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const caseC = createLiveFailCase()
     const basePersistenceC = createProfileRendererPersistence(caseC.bridge)
     let failNextSchedule = false
@@ -11043,6 +11050,7 @@ describe('installed Profile store wiring', () => {
     expect(useGraph.getState().runs.find((r) => r.id === begunC.runId)?.status).toBe('running')
 
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const caseE = createLiveFailCase()
     const persistenceE = createProfileRendererPersistence(caseE.bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: persistenceE })
@@ -11075,6 +11083,7 @@ describe('installed Profile store wiring', () => {
     await expect(persistenceE.flush()).rejects.toThrow()
     caseE.setRejectPredicate(null)
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const reloadedPersistenceE = createProfileRendererPersistence(caseE.bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: reloadedPersistenceE })
     useGraph.setState({ hydrated: false, profileStartupState: 'idle' })
@@ -11088,6 +11097,7 @@ describe('installed Profile store wiring', () => {
     expect(researchJobOf(savedBoardE.cards.find((c) => c.id === caseE.askId))?.id).toBe('job-paid-live-e')
 
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const caseF = createLiveFailCase()
     const persistenceF = createProfileRendererPersistence(caseF.bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: persistenceF })
@@ -11169,6 +11179,7 @@ describe('installed Profile store wiring', () => {
     expect(researchJobOf(savedBoardF2.cards.find((c) => c.id === caseF.askId))?.id).toBe('job-paid-f2')
 
     resetGraphPersistenceForTests()
+    rememberRunsLeftRunning([])
     const caseD = createLiveFailCase()
     const persistenceD = createProfileRendererPersistence(caseD.bridge)
     configureGraphPersistence({ kind: 'packaged-profile', persistence: persistenceD })

@@ -9,6 +9,7 @@ import {
   resetGraphPersistenceForTests,
   useGraph,
 } from '../src/graph/store'
+import { rememberRunsLeftRunning } from '../src/graph/store/endedRuns'
 import { flushDeferredPackagedProfileState, profileRendererCheckpointPersistence } from '../src/graph/store/profileCapture'
 import { runConversation } from '../src/brain/conversationRunner'
 import { ASK_V3_META_KEY } from '../src/brain/askMode'
@@ -129,6 +130,7 @@ async function start(root: string, boards: Record<string, SavedBoard>) {
     createInstalledProfileBridge((_channel, request) => router.route(request as ProfileBridgeRequest)),
   )
   configureGraphPersistence({ kind: 'packaged-profile', persistence })
+  rememberRunsLeftRunning([])
   useGraph.setState({ hydrated: false, profileStartupState: 'idle', profileStartupErrorKind: null })
   await store().hydrate()
   expect(store().profileStartupState).toBe('ready')
