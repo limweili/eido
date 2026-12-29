@@ -1,11 +1,16 @@
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { createAgentRunExecutor } from '../src/brain/agentRunExecutor'
 import { planAgentRunAdmission } from '../src/brain/agentRunSession'
 import { resolveConversation } from '../src/brain/conversationCompiler'
 import { stopAllConversations } from '../src/brain/conversationRunner'
 import { InterruptedAnswerError } from '../src/brain/openRouter'
 import { runCard } from '../src/brain/runEngine'
-import { AGENT_RUN_BOARD_LEFT_MESSAGE, createAgentRunExecutionAdapter } from '../src/desktop/agentRunExecutionAdapter'
+import {
+  AGENT_RUN_BOARD_DELETED_MESSAGE,
+  AGENT_RUN_BOARD_LEFT_MESSAGE,
+  AGENT_RUN_NOT_SAVED_MESSAGE,
+  createAgentRunExecutionAdapter,
+} from '../src/desktop/agentRunExecutionAdapter'
 import { useGraph } from '../src/graph/store'
 import {
   captureCurrentProfileRendererCommitState,
@@ -188,4 +193,35 @@ it('tells an agent which variation is done when the person leaves during the fir
   await restart()
   await store().loadIdea('first')
   expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
+})
+
+it('tells an agent that the Board of its Conversation was deleted', async () => {
+  const target = addCards('askAi', 'conversation').at(-1)!
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    onChunk('Answer')
+    await store().loadIdea('second')
+    await store().deleteIdea('first')
+    return ''
+  })
+
+  expect(await ended).toMatchObject({ status: 'failed', artifacts: [], error: AGENT_RUN_BOARD_DELETED_MESSAGE })
+})
+
+it('tells an agent that its Conversation stopped because the Board could not be saved', async () => {
+  const target = addCards('askAi', 'conversation').at(-1)!
+  const { saveConversationProgress } = store()
+  onTestFinished(() => useGraph.setState({ saveConversationProgress }))
+  let requests = 0
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    requests += 1
+    onChunk('Answer')
+    useGraph.setState({ saveConversationProgress: () => Promise.reject(new Error('Synthetic save failure')) })
+    await store().loadIdea('second')
+    return ''
+  })
+
+  const outcome = await ended
+  expect(outcome).toMatchObject({ status: 'failed', error: AGENT_RUN_NOT_SAVED_MESSAGE })
+  expect(outcome.artifacts.map(({ kind }) => kind)).toEqual(['run-record', 'output-version'])
+  expect(requests).toBe(1)
 })

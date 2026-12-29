@@ -1490,7 +1490,7 @@ describe('runConversation with a changed Group', () => {
       editKept()
       return reply
     }
-    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationVersionsKept' })
     expect(fake.instructions).toHaveLength(1)
   })
 
@@ -1877,6 +1877,21 @@ describe('runConversation with a changed Group', () => {
       return 'NEW SUMMARY'
     })
     expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
+    expect(fake.instructions).toEqual([])
+  })
+
+  it.each([
+    ['a missing connection', new AiError('unreachable'), { reason: 'failed', group: { label: 'Facts', cause: words.errNoConnection } }],
+    ['a refused key', new AiError('bad-key'), { reason: 'failed', group: { label: 'Facts', cause: words.errKeyRefused } }],
+    ['an unknown error', new Error('unknown'), { reason: 'board-left', message: 'conversationBoardLeft' }],
+  ])('gives the true reason when the summary fails because of %s after another Board is opened', async (_what, error, reason) => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async () => {
+      useGraph.setState({ currentIdeaId: 'other-board', cards: [], connections: [], outputs: [], runs: [] })
+      throw error
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, ...reason })
     expect(fake.instructions).toEqual([])
   })
 

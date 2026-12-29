@@ -513,6 +513,32 @@ it.each([
   await expectSavingGoesOn(eido)
 })
 
+it.each([
+  { what: 'a cancelled import', file: undefined, transfer: () => store().importIdeaFromNative(), stop: false },
+  { what: 'a cancelled import', file: undefined, transfer: () => store().importIdeaFromNative(), stop: true },
+  { what: 'a restore', file: 'backup.zip', transfer: () => store().restoreFullBackupFromNative(), stop: false },
+])('starts no conversation from old text when it is asked for during $what (stopped by the person: $stop)', async ({ file, transfer, stop }) => {
+  const eido = await openConversation()
+  if (file) expect(await store().exportFullBackup()).toBe(true)
+  const before = await eido.savedBoard('running')
+  let requests = 0
+  let starting!: ReturnType<typeof runConversation>
+  eido.pick(file, () => {
+    starting = runConversation('talk', {
+      rounds: 1, stream: async (...asked) => { requests += 1; return answerWith('Late')(...asked) },
+    })
+    if (stop) setTimeout(() => cancelConversation('talk'), 5)
+  })
+
+  expect(await transfer()).toBe(Boolean(file))
+  expect(await starting).toMatchObject(stop ? { ok: true, status: 'canceled' } : { ok: false, reason: 'plan-changed' })
+  expect(requests).toBe(0)
+  const after = await eido.savedBoard('running')
+  expect(after.cards.map(({ id }) => id)).toEqual(before.cards.map(({ id }) => id))
+  expect(after).toMatchObject({ outputs: [], runs: [] })
+  await expectSavingGoesOn(eido)
+})
+
 it('keeps text that arrived behind a dialog when the person then stops the conversation', async () => {
   const eido = await openConversation()
   const answer = heldAnswer()

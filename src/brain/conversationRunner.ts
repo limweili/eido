@@ -103,7 +103,7 @@ export type ConversationOutcome =
     }
   | {
       ok: false
-      reason: 'no-key' | 'no-participants' | 'plan-changed' | 'board-left' | 'failed'
+      reason: 'no-key' | 'no-participants' | 'plan-changed' | 'board-left' | 'not-saved' | 'failed'
       message: string
       group?: Readonly<{ label: string; cause: string }>
       changedCard?: string
@@ -487,8 +487,8 @@ function notCompacted(
   groupId: string,
   cause: string,
   artifacts: readonly AgentRunArtifactReference[] = Object.freeze([]),
+  group = useGraph.getState().graph().cardById(groupId),
 ): ConversationOutcome {
-  const group = useGraph.getState().graph().cardById(groupId)
   return {
     ok: false,
     reason: 'failed',
@@ -534,13 +534,18 @@ async function compactLinkedGroups(
     if (opts.admittedPlan) return notCompacted(waiting[0]!, words.groupNeedsCompacting)
     if (!groupId) return notCompacted(waiting[0]!, words.groupChangedMeanwhile)
     attempted.add(groupId)
+    const group = useGraph.getState().graph().cardById(groupId)
     const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal })
     if (signal.aborted) return CANCELED
-    if (isGone(conversationCardId, resultVersionId, ideaId)) return whyGone(ideaId)
+    const hasKnownCause = !outcome.ok && outcome.reason !== 'plan-changed' && outcome.message !== 'errGeneric'
+    const isOnOtherBoard = useGraph.getState().currentIdeaId !== ideaId
+    if (!(hasKnownCause && isOnOtherBoard) && isGone(conversationCardId, resultVersionId, ideaId)) return whyGone(ideaId)
     if (!outcome.ok && outcome.reason === 'no-key') {
       return { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
     }
-    if (!outcome.ok) return notCompacted(groupId, words[outcome.message as keyof typeof words] ?? words.errGeneric)
+    if (!outcome.ok) {
+      return notCompacted(groupId, words[outcome.message as keyof typeof words] ?? words.errGeneric, undefined, group)
+    }
     if (outcome.status === 'canceled') return notCompacted(groupId, words.groupCompactionStopped)
   }
 }
@@ -587,18 +592,20 @@ async function runAdmittedConversation(
   try {
     for (const [index, variation] of variations.entries()) {
       const resultVersionId = last.ok ? last.versionId : opts.continueInVersionId
-      const quietAfterDelete = (outcome: ConversationOutcome): ConversationOutcome => (
-        index && !outcome.ok && outcome.reason === 'plan-changed'
-        && isGone(conversationCardId, resultVersionId, ideaId) && !isGone(conversationCardId, undefined, ideaId)
+      const afterEarlierVersions = (outcome: ConversationOutcome): ConversationOutcome => {
+        if (!index || outcome.ok) return outcome
+        if (outcome.reason === 'board-left') return { ...outcome, message: 'conversationVersionsKept' }
+        return outcome.reason === 'plan-changed'
+          && isGone(conversationCardId, resultVersionId, ideaId) && !isGone(conversationCardId, undefined, ideaId)
           ? CANCELED
           : outcome
-      )
-      if (isGone(conversationCardId, resultVersionId, ideaId)) return quietAfterDelete(whyGone(ideaId))
+      }
+      if (isGone(conversationCardId, resultVersionId, ideaId)) return afterEarlierVersions(whyGone(ideaId))
       if (index) {
         if (plannedReplies(conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
         const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, resultVersionId, admission.settings)
-        if (stoppedVariation) return quietAfterDelete(stoppedVariation)
-        if (isGone(conversationCardId, resultVersionId, ideaId)) return quietAfterDelete(whyGone(ideaId))
+        if (stoppedVariation) return afterEarlierVersions(stoppedVariation)
+        if (isGone(conversationCardId, resultVersionId, ideaId)) return afterEarlierVersions(whyGone(ideaId))
       }
       try {
         last = await runConversationVariation(
@@ -620,7 +627,7 @@ async function runAdmittedConversation(
           artifacts: Object.freeze([]),
         }
       }
-      if (!last.ok || last.status === 'canceled') return quietAfterDelete(last)
+      if (!last.ok || last.status === 'canceled') return afterEarlierVersions(last)
     }
     return last
   } finally {
@@ -733,7 +740,11 @@ async function runConversationVariation(
       const [groupId] = groupsToCompact(conversationCardId, batch.settings)
       throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(editedCard(board, useGraph.getState().snapshot(), error.cardIds))
     })
-    if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(startedOn)
+    controller.signal.throwIfAborted()
+    if (!isProfileMutationAdmitted()) {
+      await useGraph.getState().waitForConversationBoard(startedOn)
+      throw new ConversationPlanChanged()
+    }
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
     }
@@ -896,6 +907,7 @@ async function runConversationVariation(
   let closedBoardSaves = 0
   let closedBoardSaveEndedAt = 0
   let failedSaves = 0
+  let isNotSaved = false
   const progress = () => ({
     messages: round.map((message) => ({ ...message })),
     turns: turns.map((turn) => ({ ...turn })),
@@ -921,7 +933,8 @@ async function runConversationVariation(
     closedBoardSaveEndedAt = Date.now()
     failedSaves = outcome === 'failed' ? failedSaves + 1 : 0
     if (outcome === 'saved') isSavedOnClosedBoard = true
-    if (outcome === 'gone' || failedSaves === CLOSED_BOARD_SAVE_ATTEMPTS) controller.abort()
+    if (failedSaves === CLOSED_BOARD_SAVE_ATTEMPTS) isNotSaved = true
+    if (outcome === 'gone' || isNotSaved) controller.abort()
   }
   const write = async (toOpenBoard: () => void) => {
     if (!mayWrite()) return
@@ -988,6 +1001,15 @@ async function runConversationVariation(
       : []),
   ])
 
+  const endStopped = async (): Promise<ConversationOutcome> => {
+    if (isNotSaved) {
+      await failRun('conversationNotSaved')
+      return { ok: false, reason: 'not-saved', message: 'conversationNotSaved', artifacts }
+    }
+    await cancelRun()
+    return { ok: true, versionId, status: 'canceled', artifacts }
+  }
+
   if (opts.leadingUserMessage?.trim()) {
     const message = userMessage(opts.leadingUserMessage)
     round.push(message)
@@ -1024,9 +1046,9 @@ async function runConversationVariation(
       }
       await waitForBoard()
       if (!mayWrite() || isRunCanceled(runId, controller.signal, ideaId)) {
-        await cancelRun()
+        const outcome = await endStopped()
         await executionBatch.release('cancelled')
-        return { ok: true, versionId, status: 'canceled', artifacts }
+        return outcome
       }
       const keysNow = compactedGroupKeys(conversationCardId, batch.settings)
       const changedGroup = isOpen()
@@ -1061,10 +1083,10 @@ async function runConversationVariation(
   }
 
   if (isRunCanceled(runId, controller.signal, ideaId)) {
-    await cancelRun()
+    const outcome = await endStopped()
     await executionBatch.release('cancelled')
     activeRuns.remove(runKey, controller)
-    return { ok: true, versionId, status: 'canceled', artifacts }
+    return outcome
   }
 
   const priorTurns: Record<string, number> = {}
@@ -1078,9 +1100,9 @@ async function runConversationVariation(
 
     for (const turn of plan) {
       if (isRunCanceled(runId, controller.signal, ideaId)) {
-        await cancelRun()
+        const outcome = await endStopped()
         await executionBatch.release('cancelled')
-        return { ok: true, versionId, status: 'canceled', artifacts }
+        return outcome
       }
 
       if (opts.admissionGuard && !opts.admissionGuard(artifacts)) {
@@ -1193,10 +1215,10 @@ async function runConversationVariation(
         })
       } catch (err) {
         if (isRunCanceled(runId, controller.signal, ideaId)) {
-          await cancelRun()
+          const outcome = await endStopped()
           endMessage()
           await executionBatch.release('cancelled')
-          return { ok: true, versionId, status: 'canceled', artifacts }
+          return outcome
         }
         if (round[place]!.text.trim()) {
           rewrite({ text: round[place]!.text + INCOMPLETE_TURN_NOTE })
@@ -1214,10 +1236,10 @@ async function runConversationVariation(
       }
 
       if (isRunCanceled(runId, controller.signal, ideaId)) {
-        await cancelRun()
+        const outcome = await endStopped()
         endMessage()
         await executionBatch.release('cancelled')
-        return { ok: true, versionId, status: 'canceled', artifacts }
+        return outcome
       }
 
       rewrite({ streaming: false })
@@ -1232,8 +1254,7 @@ async function runConversationVariation(
 
     await waitForBoard()
     if (isRunCanceled(runId, controller.signal, ideaId)) {
-      await cancelRun()
-      return { ok: true, versionId, status: 'canceled', artifacts }
+      return endStopped()
     }
     stopWatching()
     try {

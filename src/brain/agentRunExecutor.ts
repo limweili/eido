@@ -29,6 +29,8 @@ export type AgentRunExecutorFailure =
   | 'live-required'
   | 'idea-not-live'
   | 'board-left'
+  | 'board-deleted'
+  | 'not-saved'
   | 'plan-changed'
   | 'credential-unavailable'
   | 'execution-failed'
@@ -238,7 +240,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
           executedStepIds: Object.freeze([...executedStepIds]),
           reusedStepIds: Object.freeze([...request.admission.reusedStepIds]),
           artifacts: Object.freeze([]),
-          failure,
+          failure: failure === 'idea-not-live' && schedule.targetKind === 'conversation' ? 'board-deleted' : failure,
         })
       }
       return finish('failed', failure)
@@ -342,6 +344,8 @@ function terminalFromConversation(
         ? 'credential-unavailable'
         : outcome.reason === 'plan-changed'
         ? guardFailure ?? 'plan-changed'
+        : outcome.reason === 'not-saved'
+        ? 'not-saved'
         : 'execution-failed',
     }
   }

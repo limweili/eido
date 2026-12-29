@@ -15,10 +15,10 @@ import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './
 
 const { refusedSaves } = useLiveEido()
 
-const { saveConversationProgress } = store()
+const { failRun, saveConversationProgress } = store()
 afterEach(() => {
   vi.restoreAllMocks()
-  useGraph.setState({ saveConversationProgress })
+  useGraph.setState({ failRun, saveConversationProgress })
 })
 
 type Step = (options: Parameters<ConversationStream>[1]) => void | Promise<void>
@@ -329,18 +329,30 @@ it('starts no second regular save of a long answer while one is on its way, and 
   expect(texts()?.[1]).toBe('Start 2..... end 2')
 })
 
-it('asks for no more answers when its closed Board cannot be saved again and again', async () => {
-  const { ended, instructions } = startConversation({
+it.each([
+  { last: 'succeeds', text: 'Start 1 end 1', status: 'failed' },
+  { last: 'fails too', text: 'Start 1', status: 'running' },
+])('says that its closed Board cannot be saved, and asks for no more answers, when the last save $last', async ({ last, text, status }) => {
+  const isRefused = last === 'fails too'
+  const { conversation, ended, instructions } = startConversation({
     1: async () => {
-      useGraph.setState({ saveConversationProgress: () => Promise.reject(new Error('Synthetic save failure')) })
+      useGraph.setState({
+        saveConversationProgress: () => Promise.reject(new Error('Synthetic save failure')),
+        ...(isRefused ? { failRun: () => Promise.reject(new Error('Synthetic save failure')) } : {}),
+      })
       await open('second')
     },
   })
-  expect(await ended).toMatchObject({ status: 'canceled' })
+  const outcome = await ended
+  expect(outcome).toMatchObject({ ok: false, reason: 'not-saved', message: 'conversationNotSaved' })
+  expect(words.conversationNotSaved).toContain('could not save the Board')
   expect(instructions).toHaveLength(1)
+  useGraph.setState({ failRun })
   await openAfterRestart('first')
-  expect(texts()?.[0]).toBe('Start 1 end 1')
-  expect(statuses()).toEqual(['canceled'])
+  expect(texts()?.[0]).toBe(text)
+  expect(statuses()).toEqual([status])
+  cancelConversation(conversation)
+  expect(statuses()).toEqual([isRefused ? 'canceled' : 'failed'])
 })
 
 it('goes on when one save of its closed Board fails', async () => {
@@ -393,7 +405,8 @@ it('finishes the variation in progress and gives the true reason why the next on
     },
   })
   expect(outcome).toMatchObject({ ok: false, reason: 'board-left' })
-  expect(words[(outcome as { message: keyof typeof words }).message]).toContain('another Board was opened')
+  expect(words[(outcome as { message: keyof typeof words }).message])
+    .toBe('This stopped because another Board was opened. The versions made so far are kept.')
   await openAfterRestart('first')
   expect(statuses()).toEqual(['done', 'done'])
   expect(store().outputs[0]!.versions.at(-1)!.transcript).toHaveLength(requests)
