@@ -45,6 +45,7 @@ export const words = {
   profileArchiveFileType: 'Eido Profile archive',
   profileImportDialogTitle: 'Import Eido Idea',
   profilePortableDataFileType: 'Eido portable data',
+  otherActionRuns: 'Eido was busy with another action. Try again.',
   ideaImportFailed: "Couldn't import that Board. Try another file.",
   board: 'Board',
   boardCanvas: 'Board canvas',

@@ -324,8 +324,9 @@ export function BoardsPopover({
     setActionError('')
     if (persistenceKind === 'packaged-profile') {
       try {
-        const ok = await importIdeaFromNative()
-        if (!ok && useGraph.getState().nativeTransferError === 'import') {
+        const done = await importIdeaFromNative()
+        if (done === 'busy') setActionError(words.otherActionRuns)
+        else if (!done && useGraph.getState().nativeTransferError === 'import') {
           setActionError(words.ideaImportFailed)
         }
       } catch {
@@ -366,8 +367,9 @@ export function BoardsPopover({
     })
     if (!confirmed) return
     try {
-      const ok = await restoreFullBackupFromNative()
-      if (!ok && useGraph.getState().nativeTransferError === 'restore') {
+      const done = await restoreFullBackupFromNative()
+      if (done === 'busy') setActionError(words.otherActionRuns)
+      else if (!done && useGraph.getState().nativeTransferError === 'restore') {
         setActionError(words.restoreBackupFailed)
       }
     } catch {
