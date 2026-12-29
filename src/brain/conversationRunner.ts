@@ -129,16 +129,29 @@ class LinkedGroupChanged extends Error {
 }
 
 const activeRuns = createAbortRegistry()
-const writingRuns = new Map<AbortController, () => void>()
+const writingRuns = new Map<AbortController, Readonly<{ versionId: string; end: () => void }>>()
 
 function stopWriting(controller: AbortController): void {
-  const endRun = writingRuns.get(controller)
+  const run = writingRuns.get(controller)
   writingRuns.delete(controller)
   controller.abort()
-  endRun?.()
+  run?.end()
 }
 
-registerConversationStopper(() => [...writingRuns.keys()].forEach(stopWriting))
+registerConversationStopper((versionIds) => {
+  for (const [controller, { versionId }] of [...writingRuns]) {
+    if (!versionIds || versionIds.includes(versionId)) stopWriting(controller)
+  }
+})
+
+function abortWhenRunIsGone(controller: AbortController, runId: string, versionId: string, ideaId: string | null): () => void {
+  return useGraph.subscribe((state, previous) => {
+    if (state.currentIdeaId !== ideaId || (state.outputs === previous.outputs && state.runs === previous.runs)) return
+    const goesOn = state.runs.some(({ id, status }) => id === runId && status === 'running')
+      && state.outputs.some(({ versions }) => versions.some(({ id }) => id === versionId))
+    if (!goesOn) controller.abort()
+  })
+}
 
 export function cancelConversation(conversationCardId: string): void {
   activeRuns.abort(conversationCardId)
@@ -602,6 +615,7 @@ async function runConversationVariation(
   )
 
   const controller = new AbortController()
+  let stopWatching = () => {}
   activeRuns.add(conversationCardId, controller)
   try {
   let resolved: ResolvedConversation
@@ -782,9 +796,11 @@ async function runConversationVariation(
   }
 
   const ideaId = useGraph.getState().currentIdeaId
-  writingRuns.set(controller, () => {
-    void useGraph.getState().cancelRun(runId, ideaId).catch(() => {})
+  writingRuns.set(controller, {
+    versionId,
+    end: () => void useGraph.getState().cancelRun(runId, ideaId).catch(() => {}),
   })
+  stopWatching = abortWhenRunIsGone(controller, runId, versionId, ideaId)
   const mayWrite = () => writingRuns.has(controller)
   const cancelRun = () => {
     if (mayWrite()) useGraph.getState().cancelConversationRun(runId)
@@ -841,7 +857,8 @@ async function runConversationVariation(
         name = fallback
       }
       await waitForBoard()
-      if (!mayWrite()) {
+      if (!mayWrite() || isRunCanceled(runId, controller.signal)) {
+        cancelRun()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
@@ -944,6 +961,11 @@ async function runConversationVariation(
         unwrittenText = ''
       }
 
+      const endMessage = () => {
+        const unfinished = currentTranscript(versionId).some(({ id, streaming }) => id === message.id && streaming)
+        if (unfinished && mayWrite()) useGraph.getState().finishTranscriptMessage(versionId, message.id)
+      }
+
       const providerModelId = resolveProfileReviewModel(
         participant.model || defaultModel,
       )
@@ -978,6 +1000,7 @@ async function runConversationVariation(
       } catch (err) {
         if (isRunCanceled(runId, controller.signal)) {
           cancelRun()
+          endMessage()
           await executionBatch.release('cancelled')
           return { ok: true, versionId, status: 'canceled', artifacts }
         }
@@ -993,6 +1016,7 @@ async function runConversationVariation(
 
       if (isRunCanceled(runId, controller.signal)) {
         cancelRun()
+        endMessage()
         await executionBatch.release('cancelled')
         return { ok: true, versionId, status: 'canceled', artifacts }
       }
@@ -1009,9 +1033,11 @@ async function runConversationVariation(
       }
     }
 
+    stopWatching()
     useGraph.getState().finishConversationRun(runId)
     return { ok: true, versionId, status: 'done', artifacts }
   } finally {
+    stopWatching()
     writingRuns.delete(controller)
     activeRuns.remove(conversationCardId, controller)
   }

@@ -602,6 +602,8 @@ describe('runConversation - failure and cancel keep a Provisional Version', () =
     expect(version.provisional).toBe(true)
     expect(version.provisionalReason).toBe('canceled')
     expect(version.transcript!.filter((m) => m.speakerKind === 'participant')).toHaveLength(2)
+    expect(version.text).toContain('turn 1')
+    expect(version.text).not.toContain('turn 2')
   })
 
   it('cancels a persisted running run even when the in-memory controller is gone', () => {
@@ -671,6 +673,184 @@ describe('runConversation - failure and cancel keep a Provisional Version', () =
     expect(version.provisional).toBe(true)
     expect(version.provisionalReason).toBe('canceled')
     expect(version.transcript![0].streaming).toBe(false)
+  })
+
+  describe('when its Result is removed', () => {
+    const removals: [string, () => void][] = [
+      ['deleted by the person', () => {
+        const store = useGraph.getState()
+        store.deleteCard(store.cards.find(({ kind }) => kind === 'result')!.id)
+      }],
+      ['removed with Undo', () => {
+        while (useGraph.getState().outputs.length) useGraph.getState().undo()
+      }],
+      ['removed from outside the window', () => useGraph.setState((state) => ({
+        cards: state.cards.filter(({ kind }) => kind !== 'result'), outputs: [],
+      }))],
+    ]
+    const board = (title: string) => useGraph.setState({
+      cards: [
+        card('conv', 'conversation', { conversationTurns: 3 }),
+        card('first', 'askAi', { title }),
+        card('second', 'askAi', { title }),
+      ],
+      connections: [feed('c-first', 'first', 'conv'), feed('c-second', 'second', 'conv')],
+    })
+    const conversationRun = () => useGraph.getState().runs.find(({ kind }) => kind === 'conversation')
+
+    it.each(removals)('ends the answer and asks for no more when it is %s', async (_how, remove) => {
+      board('Solo')
+      let calls = 0
+      let answerEnded: boolean | undefined
+      const stream: ConversationStream = async (_instruction, options) => {
+        calls += 1
+        options.onChunk('partial')
+        remove()
+        answerEnded = options.signal?.aborted
+        options.onChunk(' more')
+        return 'partial more'
+      }
+      expect(await runConversation('conv', { stream })).toMatchObject({ ok: true, status: 'canceled' })
+      expect(calls).toBe(1)
+      expect(answerEnded).toBe(true)
+      expect(conversationRun()?.status ?? 'removed').toMatch(/canceled|removed/)
+      expect(useGraph.getState().outputs).toEqual([])
+    })
+
+    it.each(removals)('asks for no more names or answers when it is %s', async (_how, remove) => {
+      board('')
+      const fake = fakeStream()
+      const generateSpeakerName = vi.fn(async () => { remove(); return 'Critic' })
+      expect(await runConversation('conv', { stream: fake.stream, generateSpeakerName })).toMatchObject({ ok: true, status: 'canceled' })
+      expect(generateSpeakerName).toHaveBeenCalledTimes(1)
+      expect(fake.instructions).toEqual([])
+      expect(useGraph.getState().cards.filter(({ kind }) => kind === 'askAi').map(({ title }) => title)).toEqual(['', ''])
+      expect(conversationRun()?.status ?? 'removed').toMatch(/canceled|removed/)
+    })
+
+    it('comes back as a stopped Result with Undo', async () => {
+      board('Solo')
+      const stream: ConversationStream = async (_instruction, options) => {
+        options.onChunk('partial')
+        removals[0]![1]()
+        return 'partial'
+      }
+      await runConversation('conv', { stream })
+      useGraph.getState().undo()
+      const version = useGraph.getState().outputs[0]!.versions[0]!
+      expect(version).toMatchObject({ provisional: true, provisionalReason: 'canceled' })
+      expect(version.transcript).toMatchObject([{ text: 'partial', streaming: false }])
+    })
+
+    it('does not end the answer when the person opens another Board', async () => {
+      board('Solo')
+      useGraph.setState({ currentIdeaId: 'one' })
+      let answerEnded: boolean | undefined
+      const stream: ConversationStream = async (_instruction, options) => {
+        const { cards, outputs } = useGraph.getState()
+        useGraph.setState({ currentIdeaId: 'two', cards: [], outputs: [] })
+        answerEnded ??= options.signal?.aborted
+        useGraph.setState({ currentIdeaId: 'one', cards, outputs })
+        options.onChunk('reply')
+        return 'reply'
+      }
+      expect(await runConversation('conv', { stream })).toMatchObject({ ok: true, status: 'done' })
+      expect(answerEnded).toBe(false)
+    })
+
+    it('sends no stop to the AI when the run ends by itself', async () => {
+      board('Solo')
+      const signals: (AbortSignal | undefined)[] = []
+      const stream: ConversationStream = async (_instruction, options) => {
+        signals.push(options.signal)
+        options.onChunk('reply')
+        return 'reply'
+      }
+      expect(await runConversation('conv', { stream })).toMatchObject({ ok: true, status: 'done' })
+      expect(signals.map((signal) => signal?.aborted)).toEqual(Array(6).fill(false))
+    })
+
+    it.each([['by itself', false], ['with an error', true]])('stops watching the Board when the run ends %s', async (_how, fails) => {
+      board('Solo')
+      const subscribe = useGraph.subscribe
+      const watching = new Set<unknown>()
+      const spy = vi.spyOn(useGraph, 'subscribe').mockImplementation((listener) => {
+        const unsubscribe = subscribe(listener)
+        watching.add(listener)
+        return () => { watching.delete(listener); unsubscribe() }
+      })
+      onTestFinished(() => spy.mockRestore())
+      await runConversation('conv', { stream: fails ? async () => { throw new Error('offline') } : fakeStream().stream })
+      expect(spy).toHaveBeenCalled()
+      expect(watching.size).toBe(0)
+    })
+
+    it('comes back stopped with Redo before the answer ends', async () => {
+      board('Solo')
+      let calls = 0
+      const stream: ConversationStream = async (_instruction, options) => {
+        calls += 1
+        options.onChunk('partial')
+        removals[1]![1]()
+        while (useGraph.getState().redoStack.length) useGraph.getState().redo()
+        return 'partial'
+      }
+      await runConversation('conv', { stream })
+      expect(calls).toBe(1)
+      expect(conversationRun()?.status).toBe('canceled')
+      const version = useGraph.getState().outputs[0]!.versions[0]!
+      expect(version).toMatchObject({ provisional: true, provisionalReason: 'canceled' })
+      expect(version.transcript).toMatchObject([{ text: 'partial', streaming: false }])
+    })
+
+    it.each([['in full', false], ['with an error', true]])('ends when the person takes back that it goes on in an older Result and the answer ends %s', async (_how, fails) => {
+      board('Solo')
+      const first = await runConversation('conv', { stream: fakeStream().stream })
+      if (!first.ok || !first.versionId) throw new Error('expected a version')
+      let calls = 0
+      const stream: ConversationStream = async (_instruction, options) => {
+        calls += 1
+        options.onChunk('partial')
+        useGraph.getState().undo()
+        if (fails) throw new Error('aborted')
+        return 'partial'
+      }
+      expect(await runConversation('conv', { stream, continueInVersionId: first.versionId })).toMatchObject({ status: 'canceled' })
+      expect(calls).toBe(1)
+      expect(conversationRun()?.status).toBe('done')
+      expect(useGraph.getState().outputs[0]!.versions[0]!.transcript!.some(({ streaming }) => streaming)).toBe(false)
+    })
+
+    it('ends the answer when its run ended from outside the window', async () => {
+      board('Solo')
+      let answerEnded: boolean | undefined
+      const stream: ConversationStream = async (_instruction, options) => {
+        useGraph.setState((state) => ({ runs: state.runs.map((item) => ({ ...item, status: 'canceled' as const })) }))
+        answerEnded = options.signal?.aborted
+        return ''
+      }
+      expect(await runConversation('conv', { stream })).toMatchObject({ status: 'canceled' })
+      expect(answerEnded).toBe(true)
+    })
+
+    it('goes on when another Result is deleted', async () => {
+      board('Solo')
+      useGraph.setState((state) => ({
+        cards: [...state.cards, card('other', 'conversation', { conversationTurns: 1 })],
+        connections: [...state.connections, feed('c-other', 'first', 'other')],
+      }))
+      await runConversation('other', { stream: fakeStream().stream })
+      const older = useGraph.getState().outputs[0]!.resultCardId
+      let calls = 0
+      const stream: ConversationStream = async (_instruction, options) => {
+        calls += 1
+        if (calls === 1) useGraph.getState().deleteCard(older)
+        options.onChunk('reply')
+        return 'reply'
+      }
+      expect(await runConversation('conv', { stream })).toMatchObject({ ok: true, status: 'done' })
+      expect(calls).toBe(6)
+    })
   })
 
   it('continues from an existing transcript in the SAME version after a user message', async () => {
