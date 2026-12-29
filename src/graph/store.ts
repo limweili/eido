@@ -127,9 +127,10 @@ import {
   packagedProfilePersistence,
   currentPersistenceKind,
 } from './store/profileSession'
+import type { SendNotice } from './store/askSends'
 import { createRunActions, type RunActions } from './store/runs'
 import { planRunStart, type StartedRun } from './store/runStarts'
-import { createRunSettlement, versionChosenBeforeRun } from './store/runSettlement'
+import { createRunSettlement, runsOfSends, versionChosenBeforeRun } from './store/runSettlement'
 import { createSaveRecoveryActions, type SaveRecoveryActions } from './store/saveRecovery'
 import { createProfileRoom, type ProfileRoomActions, type ProfileRoomNotice } from './store/profileRoom'
 import { createSelectionActions, type SelectionActions } from './store/selection'
@@ -218,6 +219,7 @@ export type GraphState = {
   profileStartupErrorKind: 'restore' | 'restore-backup' | 'start-fresh' | 'too-large' | null
   profileRoomNotice: ProfileRoomNotice | null
   undoNoticeId: string | null
+  undoNoticeWords: 'undoKeptLaterEdit' | SendNotice
   nativeTransferError: 'import' | 'restore' | null
   filesMissingFromExport: number
   recoveryCandidates: readonly ProfileRecoveryPointSummary[]
@@ -632,7 +634,13 @@ export const useGraph = create<GraphState>((set, get) => {
       throw new Error('Cannot start a run while the active Board is changing')
     }
     const plan = planRunStart(get(), get().settings, sourceCardId, kind, fields)
-    commit('Start run', plan.apply, plan.events, fields.triggeredBy?.kind === 'agent' ? 'external' : 'user')
+    commit(
+      'Start run',
+      plan.apply,
+      plan.events,
+      fields.triggeredBy?.kind === 'agent' ? 'external' : fields.partOfSend ? 'partOfSend' : 'user',
+    )
+    if (fields.partOfSend) runsOfSends.add(plan.started.runId)
     if (plan.chosenVersionBefore) versionChosenBeforeRun.set(plan.started.runId, plan.chosenVersionBefore)
     return plan.started
   }
@@ -694,6 +702,7 @@ export const useGraph = create<GraphState>((set, get) => {
     profileStartupErrorKind: null,
     profileRoomNotice: null,
     undoNoticeId: null,
+    undoNoticeWords: 'undoKeptLaterEdit',
     admitNewContent: room.admitNewContent,
     warnWhenNearlyFull: room.warnWhenNearlyFull,
     nativeTransferError: null,

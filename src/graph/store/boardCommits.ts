@@ -244,7 +244,7 @@ export function createBoardCommits(
       ...appendStampedEvents(s, stamped, options.insertIntentAt),
       ...boardChangePatch(s, emission),
       ...(changed
-        ? ended ?? (history !== 'external'
+        ? ended ?? (history === 'partOfSend' ? null : history !== 'external'
           ? {
             undoStack: [
               ...s.undoStack,
@@ -254,8 +254,8 @@ export function createBoardCommits(
                 commitId,
                 label,
                 createdAt: at,
-                inversePatches: withItemIds(base, inversePatches),
-                forwardPatches: withItemIds(base, forwardPatches),
+                inversePatches: withItemIds(base, inversePatches, next),
+                forwardPatches: withItemIds(base, forwardPatches, next),
               },
             ].slice(-UNDO_RING_LIMIT),
             redoStack: [],

@@ -770,6 +770,7 @@ export function Board({
   const roomNotice = useGraph((s) => s.profileRoomNotice)
   const [roomNoticeBefore] = useState(roomNotice)
   const undoNoticeId = useGraph((s) => s.undoNoticeId)
+  const undoNoticeWords = useGraph((s) => s.undoNoticeWords)
   const [undoNoticeBefore] = useState(undoNoticeId)
   useEffect(() => {
     if (hydrated && !readOnly) useGraph.getState().warnWhenNearlyFull()
@@ -3723,7 +3724,7 @@ export function Board({
       )}
       {!readOnly && undoNoticeId && undoNoticeId !== undoNoticeBefore && (
         <Toast key={undoNoticeId} className="deep-link-toast" tone="attention">
-          {words.undoKeptLaterEdit}
+          {words[undoNoticeWords]}
         </Toast>
       )}
       {!readOnly && wholeBoardSelected && (

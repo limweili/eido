@@ -1,4 +1,5 @@
 import { enablePatches, setAutoFreeze, produceWithPatches, applyPatches, castDraft, current, isDraft, type Patch } from 'immer'
+import type { RoomVersion } from '../brain/askMode'
 import { newId } from '../shared/ids'
 import type { HistoryEntry } from './history'
 import type {
@@ -30,9 +31,11 @@ export type BoardCommitState = {
 
 export type CommitResult = { commitId: string | null; changed: boolean }
 
-export type CommitHistory = 'user' | 'external' | 'ending'
+export type CommitHistory = 'user' | 'external' | 'ending' | 'partOfSend'
 
-export type BoardPatch = Patch & { itemId?: string }
+export type BoardPatch = Patch & { itemId?: string; versionId?: string }
+
+export type RemovedOutput = { index: number; output: Output }
 
 export type PatchUndoEntry = {
   kind: 'patches'
@@ -43,6 +46,7 @@ export type PatchUndoEntry = {
   inversePatches: BoardPatch[]
   forwardPatches: BoardPatch[]
   highlightsBeforeReplay?: Highlight[]
+  removedOutputs?: readonly RemovedOutput[]
 }
 
 export type StepSide = { items: Map<string, unknown>; order: string[] }
@@ -60,7 +64,35 @@ export type AgentUndoEntry = {
   step: BoardStep
 }
 
-export type UndoEntry = HistoryEntry | PatchUndoEntry | AgentUndoEntry
+export type ReplyFields = Pick<RoomVersion, 'model' | 'provider' | 'sourceContext' | 'contextTopology'>
+
+export type SentVersion = {
+  id: string
+  isNew: boolean
+  previousId?: string
+  messageIds: readonly string[]
+  replyBefore: ReplyFields
+  repliesBefore: readonly string[]
+  taken?: { version: RoomVersion; wasActive: boolean }
+}
+
+export type SentOnCard = { cardId: string; hadRoom: boolean; versions: readonly SentVersion[] }
+
+export type SendUndoEntry = {
+  kind: 'send'
+  id: string
+  commitId?: undefined
+  label: string
+  createdAt: string
+  answeredBy?: string
+  cards: readonly SentOnCard[]
+}
+
+export type UndoEntry = HistoryEntry | PatchUndoEntry | AgentUndoEntry | SendUndoEntry
+
+export function isSendUndoEntry(entry: UndoEntry): entry is SendUndoEntry {
+  return 'kind' in entry && entry.kind === 'send'
+}
 
 export function isAgentUndoEntry(entry: UndoEntry): entry is AgentUndoEntry {
   return 'kind' in entry && entry.kind === 'agent'
@@ -152,12 +184,47 @@ export function getActorId(): string {
   }
 }
 
-export function withItemIds(board: BoardCommitState, patches: readonly Patch[]): BoardPatch[] {
+function versionIdOf({ op, path, value }: Patch, before: BoardCommitState, next: BoardCommitState): string | undefined {
+  const [collection, index, field, versionIndex] = path
+  if (collection !== 'outputs' || field !== 'versions' || typeof versionIndex !== 'number') return undefined
+  if (path.length === 4 && op === 'add') return idOf(value) as string | undefined
+  if (path.length === 4 && op !== 'remove') return undefined
+  const idIn = ({ outputs }: BoardCommitState) => outputs[index as number]?.versions[versionIndex]?.id
+  return idIn(before) ?? idIn(next)
+}
+
+function idOfWholeItem({ op, path, value }: Patch, before: BoardCommitState, next: BoardCommitState): string | undefined {
+  const [collection, index] = path
+  if (typeof index !== 'number') return undefined
+  const itemsIn = (board: BoardCommitState): readonly unknown[] => board[collection as keyof BoardCommitState] ?? []
+  if (op === 'replace') {
+    const id = idOf(value)
+    const isInPlace = [before, next].every((board) => idOf(itemsIn(board)[index]) === id)
+    return typeof id === 'string' && isInPlace ? id : undefined
+  }
+  const id = idOf(op === 'add' ? value : itemsIn(before)[index] ?? itemsIn(next)[index])
+  const isIn = (board: BoardCommitState) => itemsIn(board).some((item) => idOf(item) === id)
+  return typeof id === 'string' && isIn(before) !== isIn(next) ? id : undefined
+}
+
+export function withItemIds(
+  board: BoardCommitState,
+  patches: readonly Patch[],
+  next: BoardCommitState = board,
+): BoardPatch[] {
   return patches.map((patch) => {
     const [collection, index] = patch.path
-    if (patch.path.length < 3) return patch
+    if (patch.path.length < 3) {
+      const wholeItemId = idOfWholeItem(patch, board, next)
+      return wholeItemId === undefined ? patch : { ...patch, itemId: wholeItemId }
+    }
     const itemId = idOf(board[collection as keyof BoardCommitState]?.[index as number])
-    return typeof itemId === 'string' ? { ...patch, itemId } : patch
+    const versionId = versionIdOf(patch, board, next)
+    return {
+      ...patch,
+      ...(typeof itemId === 'string' ? { itemId } : {}),
+      ...(versionId === undefined ? {} : { versionId }),
+    }
   })
 }
 

@@ -1,7 +1,7 @@
 import type { Patch } from 'immer'
 import { stableStringify } from '../../shared/stableHash'
 import type { BoardCommitState, BoardPatch, PatchUndoEntry } from '../commitFunnel'
-import type { Card } from '../types'
+import type { Card, Output, OutputVersion } from '../types'
 
 type Item = { id: string }
 type Fields = Record<string, unknown>
@@ -86,16 +86,74 @@ function withValue({ value: _value, ...patch }: BoardPatch, value: unknown): Boa
   return { ...patch, op: patch.op === 'remove' ? 'replace' : patch.op, value }
 }
 
-function onLiveItem(board: BoardCommitState, patch: BoardPatch): BoardPatch | [] {
+function onLiveItem(board: BoardCommitState, patch: BoardPatch, isApplied: boolean): BoardPatch | [] {
   const [collection, index, ...rest] = patch.path
   if (patch.itemId === undefined) return patch
   const items = board[collection as keyof BoardCommitState] as Item[]
-  if (items[index as number]?.id === patch.itemId) return patch
   const liveIndex = items.findIndex((item) => item.id === patch.itemId)
-  return liveIndex < 0 ? [] : { ...patch, path: [collection!, liveIndex, ...rest] }
+  const addsItem = !rest.length && patch.op === (isApplied ? 'add' : 'remove')
+  if (addsItem !== liveIndex < 0) return []
+  return addsItem || liveIndex === index ? patch : { ...patch, path: [collection!, liveIndex, ...rest] }
+}
+
+function onLiveVersion(board: BoardCommitState, patch: BoardPatch, isApplied: boolean): BoardPatch | [] {
+  if (patch.versionId === undefined) return patch
+  const [collection, index, field, , ...rest] = patch.path
+  const versions = board.outputs[index as number]?.versions ?? []
+  const liveIndex = versions.findIndex(({ id }) => id === patch.versionId)
+  if (liveIndex >= 0) return { ...patch, path: [collection!, index!, field!, liveIndex, ...rest] }
+  return isApplied && (patch.op !== 'add' || rest.length) ? [] : patch
 }
 
 const pathKey = (patch: Patch) => patch.path.join('/')
+
+function hasGroup(cards: unknown, cardId: string): boolean {
+  return [cards].flat().some((card) => (card as Card | undefined)?.id === cardId)
+}
+
+const isWhole = ({ provisional, accepted }: OutputVersion) => !provisional || accepted
+
+function laterSummaries(step: Output, live: Output): Output | undefined {
+  const own = new Set(step.versions.map(({ id }) => id))
+  const versions = live.versions.filter((version) => !own.has(version.id) && isWhole(version))
+  if (!versions.length) return undefined
+  const chosen = versions.find(({ id }) => id === live.chosenVersionId) ?? versions[versions.length - 1]!
+  return { ...live, versions, chosenVersionId: chosen.id }
+}
+
+function summariesAfterStep(board: BoardCommitState, entry: PatchUndoEntry, step: Output, live: Output): Output | undefined {
+  const isGroup = board.cards.some(({ id, kind }) => id === live.resultCardId && kind === 'group')
+  const addedGroup = entry.forwardPatches.some(({ path, value }) => path[0] === 'cards' && hasGroup(value, live.resultCardId))
+  return isGroup && !addedGroup ? laterSummaries(step, live) : undefined
+}
+
+function summariesKeptInList(board: BoardCommitState, entry: PatchUndoEntry, patch: Patch, from: unknown): Output[] | undefined {
+  const [step, left] = [from, patch.value].map((value) => itemsById(value) as Map<string, Output> | null)
+  if (!step || !left) return undefined
+  const kept = new Map(board.outputs.flatMap((live) => {
+    const removed = left.has(live.id) ? undefined : step.get(live.id)
+    const summaries = removed && summariesAfterStep(board, entry, removed, live)
+    return summaries ? [[live.id, summaries] as const] : []
+  }))
+  if (!kept.size) return undefined
+  const others = replayChange(from, patch.value, board.outputs).live as Output[]
+  return [...others, ...kept.values()]
+}
+
+function summaryKeptOnUndo(board: BoardCommitState, entry: PatchUndoEntry, patch: Patch, from: unknown): unknown {
+  const [collection, index, field] = patch.path
+  if (collection !== 'outputs') return undefined
+  if (index === undefined) return summariesKeptInList(board, entry, patch, from)
+  const output = board.outputs[index as number]
+  if (!output) return undefined
+  if (field === 'chosenVersionId') {
+    const isGroup = board.cards.some(({ id, kind }) => id === output.resultCardId && kind === 'group')
+    const chosen = output.versions.find(({ id }) => id === output.chosenVersionId)
+    return isGroup && chosen && chosen.id !== from && isWhole(chosen) ? chosen.id : undefined
+  }
+  const isStepsOutput = patch.path.length === 2 && patch.value === undefined && (from as Item | undefined)?.id === output.id
+  return isStepsOutput ? summariesAfterStep(board, entry, from as Output, output) : undefined
+}
 
 export function replayStepOnLiveBoard(
   board: BoardCommitState,
@@ -107,11 +165,12 @@ export function replayStepOnLiveBoard(
     : ['forwardPatches', 'inversePatches'] as const
   const entry = {
     ...recordedEntry,
-    [own]: recordedEntry[own].flatMap((patch) => onLiveItem(board, patch)),
-    [opposite]: recordedEntry[opposite].flatMap((patch) => onLiveItem(board, patch)),
+    [own]: recordedEntry[own].flatMap((patch) => onLiveItem(board, patch, true)).flatMap((patch) => onLiveVersion(board, patch, true)),
+    [opposite]: recordedEntry[opposite].flatMap((patch) => onLiveItem(board, patch, false)).flatMap((patch) => onLiveVersion(board, patch, false)),
   }
   const recorded = new Map(entry[opposite].map((patch) => [pathKey(patch), patch]))
   const undone = new Map<string, Patch>()
+  const kept = new Map<string, Patch>()
 
   const patches = entry[own].map((patch) => {
     const key = pathKey(patch)
@@ -121,12 +180,20 @@ export function replayStepOnLiveBoard(
     const inList = typeof patch.path[patch.path.length - 1] === 'number'
     const live = valueAt(board, patch.path)
     if (inList && (live as Item | undefined)?.id !== (from as Item | undefined)?.id) return patch
+    const summary = direction === 'undo' ? summaryKeptOnUndo(board, entry, patch, from) : undefined
+    if (summary !== undefined) {
+      const replay = { ...patch, op: 'replace' as const, value: summary }
+      kept.set(key, replay)
+      undone.set(key, { ...counterpart, op: 'replace', value: live })
+      return replay
+    }
     const change = replayChange(from, patch.value, live)
     undone.set(key, withValue(counterpart, change.undone))
     return withValue(patch, change.live)
   })
   const refreshed = entry[opposite].map((patch) => undone.get(pathKey(patch)) ?? patch)
-  return { patches, entry: { ...entry, [opposite]: refreshed } }
+  const replayed = entry[own].map((patch) => kept.get(pathKey(patch)) ?? patch)
+  return { patches, entry: { ...entry, [own]: replayed, [opposite]: refreshed } }
 }
 
 export function withoutMissingGroups(cards: readonly Card[]): readonly Card[] {

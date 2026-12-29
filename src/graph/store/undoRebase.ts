@@ -6,9 +6,12 @@ import {
   UNDO_RING_LIMIT,
   isAgentUndoEntry,
   isPatchUndoEntry,
+  isSendUndoEntry,
   type BoardCommitState,
   type UndoEntry,
 } from '../commitFunnel'
+import { putSendBack, takeSendBack } from './askSends'
+import { choosesItsVersion, withSavableOutputs } from './savableOutputs'
 import { boardStepBetween, mergeOrder, replayBoardStep, sameItems } from './agentSteps'
 import { itemsById, replayChange, type ItemsById } from './stepReplay'
 import { applyHistoryAction, sameStructural, type CardStructuralPatch, type HistoryEntry } from '../history'
@@ -163,6 +166,7 @@ function replayEntry(
   board: BoardCommitState,
 ): BoardCommitState | null {
   if (isAgentUndoEntry(entry)) return replayBoardStep(board, entry.step, direction)
+  if (isSendUndoEntry(entry)) return (direction === 'undo' ? takeSendBack : putSendBack)(board, entry).next
   if (!isPatchUndoEntry(entry)) {
     return {
       ...board,
@@ -183,13 +187,20 @@ function replayEntry(
   }
 }
 
-function boardReferencesResolve(board: BoardCommitState): boolean {
+function outputsToRepair(board: BoardCommitState): string[] {
+  const cardIds = new Set(board.cards.map(({ id }) => id))
+  return board.outputs
+    .filter((output) => !cardIds.has(output.resultCardId) || !choosesItsVersion(output))
+    .map(({ id }) => id)
+}
+
+function boardReferencesResolve(board: BoardCommitState, before: BoardCommitState): boolean {
   const kinds = new Map(board.cards.map((card) => [card.id, card.kind]))
+  const toRepair = outputsToRepair(board)
+  const repairedBefore = new Set(toRepair.length ? outputsToRepair(before) : [])
   return board.cards.every((card) => card.groupId === undefined || kinds.get(card.groupId) === 'group')
     && board.connections.every(({ from, to }) => kinds.has(from.cardId) && kinds.has(to.cardId))
-    && board.outputs.every((output) => kinds.has(output.resultCardId)
-      && (output.chosenVersionId === undefined
-        || output.versions.some((version) => version.id === output.chosenVersionId)))
+    && toRepair.every((id) => repairedBefore.has(id))
 }
 
 function recordById<T extends { id: string }>(items: readonly T[], id: string): T | undefined {
@@ -351,6 +362,7 @@ function rebaseStack(
     to: BoardCommitState,
   ): { entry: UndoEntry; next: BoardCommitState } | null => {
     if (isAgentUndoEntry(entry)) return { entry, next: replayBoardStep(to, entry.step, direction) }
+    if (isSendUndoEntry(entry)) return { entry, next: (direction === 'undo' ? takeSendBack : putSendBack)(to, entry).next }
     if (!isPatchUndoEntry(entry)) {
       if (semanticHistoryOverlapsAuthority(entry, authority.before, authority.after)
         || stepLayoutChanged(entry, from, to)) return null
@@ -380,11 +392,12 @@ function rebaseStack(
     const fromNext = replayEntry(entry, direction, from)
     if (!fromNext) break
     const kept = rebaseEntry(entry, from, fromNext, to)
-    if (kept && boardReferencesResolve(kept.next)) {
+    const returning = isPatchUndoEntry(entry) ? entry.removedOutputs : undefined
+    if (kept && boardReferencesResolve(kept.next, fromNext)) {
       rebased.push(kept.entry)
-      to = kept.next
+      to = withSavableOutputs(to, kept.next, returning).board
     }
-    from = fromNext
+    from = withSavableOutputs(from, fromNext, returning).board
   }
   return rebased.reverse()
 }

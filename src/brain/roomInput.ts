@@ -13,8 +13,8 @@ export function beginRoomTurn(workKey: string, parent: AbortSignal) {
   }
 }
 
-export function stopRoomTurn(workKey: string) {
-  activeTurns.get(workKey)?.abort()
+export function stopRoomTurn(workKey: string, reason?: DOMException) {
+  activeTurns.get(workKey)?.abort(reason)
 }
 export function groupInputKey(cardId: string, versionId: string) {
   return JSON.stringify(['group', cardId, versionId])

@@ -3,6 +3,7 @@ import { newId } from '../../shared/ids'
 import type { RunRecord, RunToolStep, SourceContextSnapshot } from '../types'
 import { findDraftItem, type CommitResult } from '../commitFunnel'
 import { placeCreatedCard } from '../cardPlacement'
+import { versionToGoBackTo } from '../graphHelpers'
 import type { ResultPlacementContext } from '../resultCardPlacement'
 import type { SettleRunOptions, GetGraph, GraphCore, StartRunFields } from './types'
 import { boardOperationLocks, pendingBackgroundVersionChunks, shared } from './sharedState'
@@ -12,7 +13,7 @@ import type { BoardSaving } from './boardSaving'
 import { cloneForLog } from './cardHelpers'
 import { isActiveBoardReplacing } from './profileTransitions'
 import { isRunWritable } from './restoredRuns'
-import type { RunSettlement } from './runSettlement'
+import { runsOfSends, versionChosenBeforeRun, type RunSettlement } from './runSettlement'
 import { planRunStart, type StartedRun } from './runStarts'
 import type { RunStartsOnBoard } from './runStartsOnBoard'
 
@@ -24,6 +25,7 @@ export type GroupDigestInit = {
   usedConnectionIds: string[]
   digestKey: string
   triggeredBy?: RunRecord['triggeredBy']
+  partOfSend?: boolean
   sourceContext?: SourceContextSnapshot
 }
 
@@ -37,6 +39,7 @@ const groupDigestFields = (compiled: GroupDigestInit): StartRunFields => ({
   compiledInstruction: compiled.text,
   digestKey: compiled.digestKey,
   triggeredBy: compiled.triggeredBy,
+  partOfSend: compiled.partOfSend,
   sourceContext: compiled.sourceContext,
 })
 
@@ -76,6 +79,7 @@ export type RunActions = {
     opts?: SettleRunOptions,
   ) => Promise<void>
   cancelRun: (runId: string, targetIdeaId?: string | null, opts?: SettleRunOptions) => Promise<void>
+  takeRunBack: (runId: string) => boolean
   chooseVersion: (outputId: string, versionId: string) => CommitResult
   setVersionAccepted: (outputId: string, versionId: string, accepted?: boolean) => CommitResult
   createVersionNote: (
@@ -255,6 +259,28 @@ export function createRunActions(
     failRun: (runId, message, targetIdeaId, opts) => settleRun(runId, 'failed', message, targetIdeaId, opts),
 
     cancelRun: (runId, targetIdeaId, opts) => settleRun(runId, 'canceled', undefined, targetIdeaId, opts),
+
+    takeRunBack: (runId) => {
+      const run = get().graph().runById(runId)
+      if (!run) return true
+      const isTakenBack = writeBoardState((draft) => {
+        draft.runs = draft.runs.filter(({ id }) => id !== runId)
+        draft.outputs = draft.outputs.flatMap((output) => {
+          if (!output.versions.some(({ id }) => id === run.producedVersionId)) return output
+          const { chosenVersionId, ...rest } = output
+          const left = { ...rest, versions: output.versions.filter(({ id }) => id !== run.producedVersionId) }
+          if (!left.versions.length) return []
+          const chosenId = chosenVersionId === run.producedVersionId
+            ? versionToGoBackTo(left, versionChosenBeforeRun.get(runId))?.id
+            : chosenVersionId
+          return chosenId === undefined ? left : { ...left, chosenVersionId: chosenId }
+        })
+      })
+      if (!isTakenBack) return false
+      versionChosenBeforeRun.delete(runId)
+      runsOfSends.delete(runId)
+      return true
+    },
 
     chooseVersion: (outputId, versionId) => {
       const output = get().outputs.find((o) => o.id === outputId)

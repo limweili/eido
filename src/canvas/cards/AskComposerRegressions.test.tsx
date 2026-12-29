@@ -160,6 +160,30 @@ describe('Ask AI composer regressions', () => {
   })
 
   it.each([
+    ['gives the typed message back when Undo comes before it was written', false, 'Why Friday?'],
+    ['does not bring the typed message back when Undo comes after it was written', true, ''],
+  ])('%s', async (_, isWritten, left) => {
+    reset([askCard('chat', { meta: answeredMeta })])
+    let finish!: () => void
+    vi.mocked(runInlineChat).mockImplementation(() => new Promise(resolve => { finish = () => resolve('canceled') }))
+    renderCard('chat')
+    const input = screen.getByRole('textbox', { name: 'Ask AI' })
+    fireEvent.change(input, { target: { value: 'Why Friday?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(input).toHaveValue(''))
+    const [version] = answeredMeta[ASK_V3_META_KEY].versions
+    const question = { id: 'u2', role: 'user', text: 'Why Friday?', createdAt: CREATED }
+    const written = { ...answeredMeta[ASK_V3_META_KEY], versions: [{ ...version, messages: [...version!.messages, question] }] }
+    if (isWritten) {
+      act(() => useGraph.setState({ cards: [askCard('chat', { meta: { [ASK_V3_META_KEY]: written } })] }))
+      act(() => useGraph.setState({ cards: [askCard('chat', { meta: answeredMeta })] }))
+    }
+    await act(async () => finish())
+    expect(input).toHaveValue(left)
+    expect(screen.queryByText(words.errGeneric)).toBeNull()
+  })
+
+  it.each([
     ['spreadsheet cells with a picture of them', 'Total\t42', 'image.png', true],
     ['a copied picture file and its name', 'chart.png', 'chart.png', false],
     ['a screenshot', '', 'image.png', false],
@@ -193,6 +217,27 @@ describe('Ask AI composer regressions', () => {
     expect(screen.getByRole('dialog', { name: 'Thread' })).toBeInTheDocument()
     fireEvent.keyDown(box, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: 'Thread' })).toBeNull()
+  })
+
+  it('sends a drafted reply as a plain message when Undo took its message away', async () => {
+    const [version] = answeredMeta[ASK_V3_META_KEY].versions
+    reset([askCard('chat', { meta: { [ASK_V3_META_KEY]: {
+      ...answeredMeta[ASK_V3_META_KEY],
+      versions: [{ ...version, messages: [...version.messages,
+        { id: 'u2', role: 'user', text: 'Why this one?', createdAt: CREATED },
+        { id: 'a2', role: 'assistant', text: 'It is shorter.', model: 'card/model', createdAt: CREATED },
+      ] }],
+    } } })])
+    renderCard('chat')
+    fireEvent.click(screen.getAllByRole('button', { name: /^Reply/ }).reverse()[0]!)
+    expect(screen.getByRole('button', { name: 'Cancel reply' })).toBeInTheDocument()
+    act(() => useGraph.setState({ cards: [askCard('chat', { meta: answeredMeta })] }))
+    const input = screen.getByRole('textbox', { name: 'Ask AI' })
+    fireEvent.change(input, { target: { value: 'And a title?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(runInlineChat).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(runInlineChat).mock.calls[0]![1]).toBe('And a title?')
+    expect(JSON.stringify(vi.mocked(runInlineChat).mock.calls[0])).not.toContain('a2')
   })
 
   it('a busy card says so and keeps the message', async () => {

@@ -18,9 +18,11 @@ import {
   applyRingPatches,
   isAgentUndoEntry,
   isPatchUndoEntry,
+  isSendUndoEntry,
   type AgentUndoEntry,
   type BoardCommitState,
   type PatchUndoEntry,
+  type SendUndoEntry,
 } from '../commitFunnel'
 import {
   applyHistoryAction,
@@ -36,8 +38,10 @@ import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import type { ProfileRoomChecks } from './profileRoom'
 import { stageKnownOriginsIntroducedBetween } from './profileSession'
-import { replayAgentEntry } from './agentSteps'
+import { BOARD_COLLECTIONS, replayAgentEntry } from './agentSteps'
+import { markSendTakenBack, putSendBack, takeSendBack, undoStacksWithoutUnsentSend, waitingSend } from './askSends'
 import { withRoundOnLiveBoard, withoutRevivedAnswers } from './runEndings'
+import { withoutRunsTakenBack, withSavableOutputs } from './savableOutputs'
 import { replayStepOnLiveBoard, withoutMissingGroups } from './stepReplay'
 import { olderStepsAfterReplay } from './undoRebase'
 
@@ -165,31 +169,45 @@ export function createUndoActions(
     events: IntentLogEventDraft[],
   ) => {
     if (!profileMutationAdmitted()) return
-    const base = boardCommitState()
+    const live = boardCommitState()
+    const base = withoutRunsTakenBack(live)
     const { patches, entry: refreshed } = replayStepOnLiveBoard(
       base,
       direction === 'undo' ? withRoundOnLiveBoard(base, recorded) : recorded,
       direction,
     )
-    const entry = { ...refreshed, highlightsBeforeReplay: base.highlights }
     const patched = applyRingPatches(base, patches)
     const recordedHighlights = recorded.highlightsBeforeReplay ?? patched.highlights
-    const replayed = withoutRevivedAnswers(base, {
+    const withoutRevived = withoutRevivedAnswers(base, {
       ...patched,
       highlights: highlightsAfterReplay(base, patched, recordedHighlights),
     })
+    const { board: replayed, removed } = withSavableOutputs(base, withoutRevived, recorded.removedOutputs)
+    const { removedOutputs: _returned, ...step } = refreshed
+    const entry: PatchUndoEntry = {
+      ...step,
+      highlightsBeforeReplay: base.highlights,
+      ...(removed.length ? { removedOutputs: removed } : {}),
+    }
+    const isRepaired = replayed !== withoutRevived
+    const isUnchanged = isRepaired && BOARD_COLLECTIONS.every((collection) => replayed[collection] === base[collection])
+    const allPatches = isRepaired || base !== live
+      ? [...patches, ...(['outputs', 'runs'] as const).map((collection) => (
+          { op: 'replace' as const, path: [collection], value: replayed[collection] }
+        ))]
+      : patches
     const next: BoardCommitState = {
       ...replayed,
       cards: replayed.cards === base.cards
         ? base.cards
         : preserveLiveCardSettings(base.cards, replayed.cards),
     }
-    if (!admitUndo(boardFilesRoomUsed(next) - boardFilesRoomUsed(base))) return
+    if (!admitUndo(boardFilesRoomUsed(next) - boardFilesRoomUsed(live))) return
     stageKnownOriginsIntroducedBetween(base.cards, next.cards)
     const stamped = events.length
       ? stampForCommit(events, newId('commit'), new Date().toISOString())
       : []
-    const emission = boardChangeFor(direction, base, next, patches, {
+    const emission = boardChangeFor(direction, live, next, allPatches, {
       targetCommitId: entry.commitId,
       label: entry.label,
     })
@@ -208,6 +226,7 @@ export function createUndoActions(
           }),
       ...selectionAfterReplay(s, next),
       connectionEditorId: null,
+      ...(isUnchanged ? { undoNoticeId: newId('notice'), undoNoticeWords: 'undoKeptLaterEdit' as const } : {}),
     }))
     persist()
   }
@@ -225,7 +244,7 @@ export function createUndoActions(
       : ['redoStack', 'undoStack'] as const
     const older = olderStepsAfterReplay(get()[from].slice(0, -1), direction, expected, next)
     if (!entry) {
-      set({ [from]: older, undoNoticeId: newId('notice') })
+      set({ [from]: older, undoNoticeId: newId('notice'), undoNoticeWords: 'undoKeptLaterEdit' })
       return
     }
     stageKnownOriginsIntroducedBetween(base.cards, next.cards)
@@ -241,6 +260,38 @@ export function createUndoActions(
     persist()
   }
 
+  const replaySendStep = (recorded: SendUndoEntry, direction: 'undo' | 'redo') => {
+    const base = boardCommitState()
+    const { next, entry, notice } = (direction === 'undo' ? takeSendBack : putSendBack)(base, recorded)
+    if (!admitUndo(boardFilesRoomUsed(next) - boardFilesRoomUsed(base))) return
+    const [from, to] = direction === 'undo'
+      ? ['undoStack', 'redoStack'] as const
+      : ['redoStack', 'undoStack'] as const
+    if (direction === 'undo') markSendTakenBack(recorded.id)
+    const waiting = recorded.cards.length ? undefined : waitingSend(recorded.id)
+    if (waiting) {
+      set(({ undoStack, redoStack }) => undoStacksWithoutUnsentSend({ undoStack, redoStack }, waiting, base))
+      return
+    }
+    if (!entry) {
+      set((s) => ({
+        [from]: s[from].slice(0, -1),
+        undoNoticeId: newId('notice'),
+        undoNoticeWords: 'undoKeptLaterEdit',
+      }))
+      return
+    }
+    const emission = boardChangeFor(direction, base, next, [], { label: entry.label })
+    set((s) => ({
+      cards: next.cards,
+      ...boardChangePatch(s, emission),
+      [from]: s[from].slice(0, -1),
+      [to]: [...s[to], entry].slice(-UNDO_RING_LIMIT),
+      ...(notice ? { undoNoticeId: newId('notice'), undoNoticeWords: notice } : {}),
+    }))
+    persist()
+  }
+
   return {
     undo: () => {
       if (!profileMutationAdmitted()) return
@@ -249,6 +300,10 @@ export function createUndoActions(
       if (!entry) return
       if (isAgentUndoEntry(entry)) {
         replayAgentStep(entry, 'undo')
+        return
+      }
+      if (isSendUndoEntry(entry)) {
+        replaySendStep(entry, 'undo')
         return
       }
       if (isPatchUndoEntry(entry)) {
@@ -288,6 +343,10 @@ export function createUndoActions(
       if (!entry) return
       if (isAgentUndoEntry(entry)) {
         replayAgentStep(entry, 'redo')
+        return
+      }
+      if (isSendUndoEntry(entry)) {
+        replaySendStep(entry, 'redo')
         return
       }
       if (isPatchUndoEntry(entry)) {

@@ -32,7 +32,7 @@ function openBoard() {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-  useGraph.setState({ admitNewContent, warnWhenNearlyFull, cards: [], profileRoomNotice: null, undoNoticeId: null })
+  useGraph.setState({ admitNewContent, warnWhenNearlyFull, cards: [], profileRoomNotice: null, undoNoticeId: null, undoNoticeWords: 'undoKeptLaterEdit' })
 })
 
 function refuseFiles() {
@@ -73,6 +73,11 @@ it('says why Undo changed nothing, once', () => {
   expect(screen.queryByText(words.undoKeptLaterEdit)).toBeNull()
   act(() => useGraph.setState({ undoNoticeId: 'notice-2' }))
   expect(screen.getByText(words.undoKeptLaterEdit)).toBeInTheDocument()
+})
+
+it('says that an answer to two questions stays when Undo takes one of them back', () => {
+  act(() => useGraph.setState({ undoNoticeId: 'notice-1', undoNoticeWords: 'undoKeptAnswer' }))
+  expect(screen.getByRole('status')).toHaveTextContent(words.undoKeptAnswer)
 })
 
 it('says it again for the next Undo that changes nothing, after the first notice closed', () => {
