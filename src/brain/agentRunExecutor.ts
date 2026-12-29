@@ -23,6 +23,7 @@ import {
 } from './conversationRunner'
 import { closedBoard, useGraph } from '../graph/store'
 import { chosenVersion, isCutOffVersion } from '../graph/graphHelpers'
+import { graphIndexForBoard } from '../graph/graphIndex'
 import type { SavedBoard } from '../graph/types'
 
 export type AgentRunExecutorFailure =
@@ -219,12 +220,14 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       status: AgentRunTerminalStatus,
       failure?: AgentRunExecutorFailure,
     ): AgentRunExecutorOutcome {
+      const board = failure === 'execution-failed' ? boardOf(request) : undefined
+      const cause = board && whyChanged(board, request.targetCardId, artifacts) === 'removed' ? 'removed' : failure
       return Object.freeze({
         status,
         executedStepIds: Object.freeze([...executedStepIds]),
         reusedStepIds: Object.freeze([...request.admission.reusedStepIds]),
         artifacts: Object.freeze([...artifacts]),
-        ...(failure ? { failure } : {}),
+        ...(cause ? { failure: cause } : {}),
       })
     }
 
@@ -368,18 +371,25 @@ function sameAdmission(
 }
 
 function whyChanged(
-  { cards, outputs, runs }: SavedBoard,
+  board: SavedBoard,
   targetCardId: string,
   artifacts: readonly AgentRunArtifactReference[],
 ): 'removed' | 'plan-changed' {
-  const runIds = new Set(artifacts.flatMap(({ kind, recordId }) => kind === 'run-record' ? [recordId] : []))
-  const endedWithoutText = runs.some(({ id, status }) => runIds.has(id) && status === 'failed')
+  const graph = graphIndexForBoard(board)
+  const failedRuns = artifacts.flatMap(({ kind, recordId }) => {
+    const run = kind === 'run-record' ? graph.runById(recordId) : undefined
+    return run?.status === 'failed' && run.kind !== 'groupDigest' ? [run] : []
+  })
   const isGone = (artifact: AgentRunArtifactReference) => (
     artifact.kind === 'output-version'
-      ? !endedWithoutText && !outputs.some(({ versions }) => versions.some(({ id }) => id === artifact.versionId))
-      : !runs.some(({ id }) => id === artifact.recordId)
+      ? !failedRuns.length && !graph.versionById(artifact.versionId)
+      : !graph.runById(artifact.recordId)
   )
-  return !cards.some(({ id }) => id === targetCardId) || artifacts.some(isGone) ? 'removed' : 'plan-changed'
+  return !graph.cardById(targetCardId)
+    || failedRuns.some(({ askAiCardId }) => !graph.resultCardFor(askAiCardId))
+    || artifacts.some(isGone)
+    ? 'removed'
+    : 'plan-changed'
 }
 
 function validateExactArtifacts(

@@ -10,9 +10,10 @@ import {
 import { conversationStart, startConversation } from '../src/brain/conversationStarts'
 import { runGroupCompression, type CompletionStream } from '../src/brain/runEngine'
 import { closedBoard, useGraph } from '../src/graph/store'
+import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { Connection } from '../src/graph/types'
 import { words } from '../src/shared/words'
-import { restart, save, store, useLiveEido } from './fixtures/liveEido'
+import { restart, save, startAgainAfterRefusedSave, store, useLiveEido } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
 const { beginConversationRunOnBoard, continueConversationRunOnBoard, setKeyPromptOpen } = store()
@@ -100,6 +101,91 @@ async function openAfterRestart(ideaId: string) {
   expect(refusedSaves).toEqual([])
   if (store().currentIdeaId !== ideaId) await open(ideaId)
 }
+
+const savedStatuses = () => packagedProfilePersistence()!.getCachedBoards()['first']!.runs.map(({ status }) => status)
+
+async function cutOffWhile(work: (whenAsked: () => Promise<void>) => Promise<unknown>) {
+  let asked!: () => void
+  let release!: () => void
+  const isAsked = new Promise<void>((resolve) => { asked = resolve })
+  const isReleased = new Promise<void>((resolve) => { release = resolve })
+  const lost = work(() => { asked(); return isReleased }).catch(() => undefined)
+  await isAsked
+  store().setCardText('first-note', 'Typed while the AI was writing')
+  await save()
+  await startAgainAfterRefusedSave()
+  release()
+  await lost
+  expect(savedStatuses()).toContain('running')
+  expect(store().runs.map(({ status }) => status)).not.toContain('running')
+}
+
+it('goes on with a Conversation that was cut off when Eido closed, when the person leaves before the next answer', async () => {
+  const { conversation } = addConversation()
+  await cutOffWhile((whenAsked) => runConversation(conversation, {
+    rounds: 2, stream: answers((answer) => answer === 2 ? whenAsked() : undefined).stream,
+  }))
+  const cutOff = store().runs[0]!
+  useModel('synthetic-model')
+  const { stream, instructions } = answers()
+  const ended = runConversation(conversation, { rounds: 1, continueInVersionId: cutOff.producedVersionId!, stream })
+  await open('second')
+  expect(await ended).toMatchObject({ ok: true, status: 'done' })
+  expect(instructions).toHaveLength(1)
+  await open('first')
+  expect(statuses('conversation')).toEqual(['done'])
+  await openAfterRestart('first')
+  expect(statuses('conversation')).toEqual(['done'])
+  expect(store().runs[0]).toMatchObject({ id: cutOff.id })
+  expect(store().runs[0]).not.toHaveProperty('errorMessage')
+  expect(versions()[0]!.filter(Boolean)).toEqual(['Answer 1', 'Answer 1'])
+  expect(store().outputs[0]!.versions[0]!.transcript!.some(({ streaming }) => streaming)).toBe(false)
+})
+
+it('does not use a Group summary that was cut off when Eido closed, when the person leaves before the first answer', async () => {
+  const { conversation } = addConversation({ group: true })
+  const group = store().cards.find(({ kind }) => kind === 'group')!.id
+  await cutOffWhile((whenAsked) => runGroupCompression(group, {
+    stream: async (_instruction, { onChunk }) => {
+      onChunk('HALF A SUMMARY')
+      await expect.poll(() => store().outputs[0]?.versions[0]?.text).toBe('HALF A SUMMARY')
+      await whenAsked()
+      return ''
+    },
+  }))
+  useModel('synthetic-model')
+  const { stream, instructions } = answers()
+  const paid = summaries()
+  const ended = runConversation(conversation, { rounds: 1, stream, compactionStream: paid.compactionStream })
+  await open('second')
+  expect(await ended).toMatchObject({ ok: true, status: 'done' })
+  expect(paid.instructions).toHaveLength(1)
+  expect(instructions[0]).toContain('SUMMARY 1')
+  expect(instructions[0]).not.toContain('HALF A SUMMARY')
+  expect(savedStatuses()).toEqual(['failed', 'done', 'done'])
+  await openAfterRestart('first')
+  expect(statuses('groupDigest')).toEqual(['failed', 'done'])
+})
+
+it('says after the next start that Eido closed, when it is cut off during a Conversation that started on a closed Board', async () => {
+  const { conversation } = addConversation()
+  let release!: () => void
+  const isReleased = new Promise<void>((resolve) => { release = resolve })
+  const { stream, instructions } = answers((answer) => answer === 2 ? isReleased : undefined)
+  const lost = runConversation(conversation, { rounds: 2, stream })
+  await open('second')
+  await expect.poll(() => instructions.length).toBe(2)
+  await save()
+  await startAgainAfterRefusedSave()
+  await open('first')
+  expect(store().runs).toMatchObject([{ status: 'failed', errorMessage: 'errEidoClosed' }])
+  release()
+  await lost
+  expect(store().runs).toMatchObject([{ status: 'failed', errorMessage: 'errEidoClosed' }])
+  expect(versions()[0]!.filter(Boolean)).toEqual(['Answer 1'])
+  await openAfterRestart('first')
+  expect(statuses('conversation')).toEqual(['failed'])
+})
 
 it('starts on its closed Board when the person leaves before the first answer', async () => {
   const { conversation, speaker } = addConversation()

@@ -53,6 +53,8 @@ export function createRunStartsOnBoard(
           const planned = planOnClosedBoard(
             board, settingsWithResolvedBoardAiSettings(get().settings, board.aiSettings),
           )
+          editable.runs = structuredClone(board.runs)
+          editable.outputs = structuredClone(board.outputs)
           writeToClosedBoard(editable, ideaId, planned)
           started = planned.started
           if (planned.chosenVersionBefore) versionChosenBeforeRun.set(started.runId, planned.chosenVersionBefore)
