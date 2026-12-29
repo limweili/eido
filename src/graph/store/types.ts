@@ -148,7 +148,7 @@ export type GetGraph = StoreApi<GraphState>['getState']
 export type GraphCore = {
   persist: (captureTiming?: PackagedProfileCaptureTiming) => boolean
   replaceBoard: (board: SavedBoard) => Partial<GraphState>
-  replaceBoardWithSettings: (board: SavedBoard) => Partial<GraphState>
+  replaceBoardWithSettings: (ideaId: string, board: SavedBoard) => Partial<GraphState>
   boardWithResolvedAiSettings: (board: SavedBoard, fallback: BoardAiSettings) => SavedBoard
   appendStampedEvents: (
     s: GraphState,

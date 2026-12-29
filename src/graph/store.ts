@@ -178,6 +178,7 @@ export {
   waitForActiveProfileTransition,
   freezeProfileRendererMutationAdmissionForUpdate,
 } from './store/profileTransitions'
+import { aiSettingsOfBoard, rememberAiSettingsOfLeftBoards } from './store/leftBoardAiSettings'
 
 const DEFAULT_CANVAS_TOOL: CanvasTool = 'select'
 
@@ -375,9 +376,9 @@ export const useGraph = create<GraphState>((set, get) => {
     }
   }
 
-  const replaceBoardWithSettings = (board: SavedBoard) => ({
+  const replaceBoardWithSettings = (ideaId: string, board: SavedBoard) => ({
     ...replaceBoard(board),
-    settings: settingsWithResolvedBoardAiSettings(get().settings, board.aiSettings),
+    settings: settingsWithResolvedBoardAiSettings(get().settings, aiSettingsOfBoard(ideaId, board)),
   })
 
   const authority = createProfileAuthority(set, get, { replaceBoard, boardWithResolvedAiSettings })
@@ -583,7 +584,7 @@ export const useGraph = create<GraphState>((set, get) => {
         foreignAiSettings: foreignBoardAiSettings(normalized.aiSettings),
         settings: settingsWithResolvedBoardAiSettings(
           state.settings,
-          normalized.aiSettings,
+          aiSettingsOfBoard(update.next.idea.id, normalized),
           update.next.userModTemplates,
         ),
         ideas: [...update.next.ideas],
@@ -661,7 +662,7 @@ export const useGraph = create<GraphState>((set, get) => {
     boardWithResolvedAiSettings,
     appendStampedEvents,
     startRun,
-    ...createRunStartsOnBoard(get, background),
+    ...createRunStartsOnBoard(background),
   }
 
   return {
@@ -980,3 +981,4 @@ export const useGraph = create<GraphState>((set, get) => {
 })
 
 shared.useGraph = useGraph
+rememberAiSettingsOfLeftBoards(useGraph)

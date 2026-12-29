@@ -63,6 +63,7 @@ vi.mock('./save', () => ({
 }))
 
 import { useGraph } from './store'
+import { forgetAiSettingsOfLeftBoards } from './store/leftBoardAiSettings'
 
 function idea(id: string, name: string): IdeaSummary {
   return {
@@ -167,6 +168,7 @@ describe('per-Idea AI settings', () => {
         reasoningEffort: 'medium',
       },
     })
+    forgetAiSettingsOfLeftBoards()
   })
 
   it('applies each loaded board settings while preserving the local API key', async () => {
@@ -987,6 +989,19 @@ describe('per-Idea AI settings', () => {
 
     useGraph.getState().setChainConfirmThreshold(2.7)
     expect(useGraph.getState().settings.chainConfirmThreshold).toBe(2)
+  })
+
+  it('shows a Board without AI settings of its own with the AI that it showed when the person left it', async () => {
+    saveMocks.boards[secondIdea.id] = makeBoard('no-settings')
+    await useGraph.getState().loadIdea(firstIdea.id)
+    await useGraph.getState().loadIdea(secondIdea.id)
+    expect(useGraph.getState().settings.model).toBe('openai/gpt-4o-mini')
+    saveMocks.boards[retiredProviderIdea.id] = makeBoard('other', { ...secondBoard.aiSettings! })
+    await useGraph.getState().loadIdea(retiredProviderIdea.id)
+    expect(useGraph.getState().settings.model).toBe('anthropic/claude-3.5-sonnet')
+    saveMocks.boards[secondIdea.id] = makeBoard('no-settings')
+    await useGraph.getState().loadIdea(secondIdea.id)
+    expect(useGraph.getState().settings.model).toBe('openai/gpt-4o-mini')
   })
 
   it('loads old boards without AI settings using sane defaults', async () => {

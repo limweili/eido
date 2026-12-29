@@ -13,7 +13,7 @@ import { closedBoard, useGraph } from '../src/graph/store'
 import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import type { Connection } from '../src/graph/types'
 import { words } from '../src/shared/words'
-import { agentEdits, onEachProfileMessage, restart, save, startAgainAfterRefusedSave, store, useLiveEido } from './fixtures/liveEido'
+import { agentEdits, agentInCard, onEachProfileMessage, restart, save, startAgainAfterRefusedSave, store, useLiveEido } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
 const {
@@ -142,6 +142,52 @@ it('makes all answers when the person leaves during the first one after a Conver
   expect(instructions).toHaveLength(2)
   await openAfterRestart('first')
   expect(statuses('conversation')).toEqual(['done'])
+})
+
+async function boardThatOnlyAnAgentChanged() {
+  const [conversation, speaker] = await agentInCard(
+    ['card.create', { kind: 'conversation', topic: 'Topic', conversationStyle: 'debate', conversationTurns: 2, position: { x: 0, y: 500 } }],
+    ['card.create', { kind: 'askAi', body: 'You are One', position: { x: 500, y: 500 } }],
+  )
+  await agentInCard(['connection.create', { from: { cardId: speaker! }, to: { cardId: conversation! } }])
+  for (const x of [900, 2_900]) {
+    const [group] = await agentInCard(
+      ['card.create', { kind: 'group', groupTitle: `Facts ${x}`, compressionPrompt: 'Keep the facts', position: { x, y: 500 } }],
+      ['card.create', { kind: 'note', body: `SYNTHETIC-FACT ${x}`, position: { x: x + 20, y: 560 } }],
+    )
+    await agentInCard(['connection.create', { from: { cardId: group! }, to: { cardId: conversation! }, groupMode: 'compress' }])
+  }
+  useModel('chosen-model')
+  await open('second')
+  useModel('other-model')
+  await open('first')
+  expect(store().settings.model).toBe('chosen-model')
+  return conversation!
+}
+
+it.each([
+  ['at once', 0, 0],
+  ['before the first summary is asked for', 2, 0],
+  ['before the answers are asked for', 4, 0],
+  ['while the first summary is made', 0, 1],
+  ['while the second summary is made', 0, 2],
+])('asks only the AI that a Board showed when the person leaves it %s and picks another AI', async (when, accessCall, summaryCall) => {
+  const conversation = await boardThatOnlyAnAgentChanged()
+  const leave = async () => {
+    await open('second')
+    useModel('other-model')
+  }
+  if (accessCall) whenAccessIsAsked(accessCall, leave)
+  const summary = summaries((made) => made === summaryCall ? leave() : undefined)
+  const answer = answers()
+  const ended = runConversation(conversation, { rounds: 2, stream: answer.stream, compactionStream: summary.compactionStream })
+  if (when === 'at once') await leave()
+  expect(await ended).toMatchObject({ ok: true, status: 'done' })
+  expect(store().settings.model).toBe('other-model')
+  expect(summary.models).toEqual(['chosen-model', 'chosen-model'])
+  expect(answer.models).toEqual(['chosen-model', 'chosen-model'])
+  expect(closedBoard('first')!.runs.map(({ model }) => model)).toEqual(['chosen-model', 'chosen-model', 'chosen-model'])
+  expect([undefined, 'chosen-model']).toContain(closedBoard('first')!.aiSettings?.model)
 })
 
 it('goes on with a Conversation that was cut off when Eido closed, when the person leaves before the next answer', async () => {

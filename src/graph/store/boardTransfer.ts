@@ -183,7 +183,7 @@ export function createBoardTransferActions(
       const ideas = await listIdeas()
       await shared.debouncedSave?.flush()
       set({
-        ...replaceBoardWithSettings(created.board),
+        ...replaceBoardWithSettings(created.idea.id, created.board),
         currentIdeaId: created.idea.id,
         ideas,
         storageStatus: currentStorageStatus(),

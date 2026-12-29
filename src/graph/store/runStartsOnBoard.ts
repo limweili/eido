@@ -1,11 +1,10 @@
 import type { BoardCommitState } from '../commitFunnel'
 import type { IntentLogEventDraft, SavedBoard } from '../types'
-import { settingsWithResolvedBoardAiSettings } from './aiSettings'
 import type { BackgroundWrites } from './backgroundWrites'
 import { latestTimeOnBoard, withEventsOnClosedBoard } from './closedBoardHistory'
-import { closedBoard } from './profileSession'
+import { readBoard } from './readBoard'
 import { versionChosenBeforeRun } from './runSettlement'
-import type { GetGraph, Settings } from './types'
+import type { Settings } from './types'
 
 export type PlannedRun<Started> = Readonly<{
   started: Started
@@ -15,7 +14,6 @@ export type PlannedRun<Started> = Readonly<{
 }>
 
 export function createRunStartsOnBoard(
-  get: GetGraph,
   { mutateTargetIdeaBoard, monotonicIsoTimestamp }: BackgroundWrites,
 ) {
   const startRunOnBoard = async <Started extends Readonly<{ runId: string }>>(
@@ -30,11 +28,10 @@ export function createRunStartsOnBoard(
         ideaId,
         () => { if (mayStart()) started = startOnOpenBoard() },
         (editable) => {
-          const board = closedBoard(ideaId)
-          if (!board || !mayStart()) return null
-          const planned = planOnClosedBoard(
-            board, settingsWithResolvedBoardAiSettings(get().settings, board.aiSettings),
-          )
+          const read = readBoard(ideaId)
+          if (!read || !mayStart()) return null
+          const { board, settings } = read
+          const planned = planOnClosedBoard(board, settings)
           editable.runs = structuredClone(board.runs)
           editable.outputs = structuredClone(board.outputs)
           planned.apply(editable as BoardCommitState)
