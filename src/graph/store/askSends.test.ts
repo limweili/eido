@@ -78,6 +78,24 @@ it('gives Redo back after a Send that could not start only when the stacks were 
   expect(undoStacksWithoutUnsentSend(stacks, send, { ...board, outputs: [] })).toEqual({ undoStack: [], redoStack: [] })
 })
 
+it('keeps the step of a Send that could not go on when something of it was written', () => {
+  const [before, after] = [askWith(versionOf('one', 1)), askWith(versionOf('one', 1), versionOf('two', 2))]
+  const send = newSend()
+  const stacks = undoStacksWithSend({ undoStack: [], redoStack: [] }, send, before, after, [])
+  expect(undoStacksWithoutUnsentSend(stacks, send, boardOf(after))).toBe(stacks)
+})
+
+it('keeps the details of an answer that ended after a later Send, when Undo takes that Send back', () => {
+  const answer = { id: 'answer', role: 'assistant' as const, text: 'Pear', createdAt: '2026-01-01T00:00:00.000Z' }
+  const [first, second] = [versionOf('one', 1).messages[0]!, versionOf('two', 2).messages[0]!]
+  const writing = askWith({ id: 'one', number: 1, messages: [first, { ...answer, streaming: true }] })
+  const sent = askWith({ id: 'one', number: 1, messages: [first, second, { ...answer, streaming: true }] })
+  const ended = askWith({ id: 'one', number: 1, model: 'made-up/model', messages: [first, answer, second] })
+  const { undoStack } = undoStacksWithSend({ undoStack: [], redoStack: [] }, newSend(), writing, sent, [])
+  const { next } = takeSendBack(boardOf(ended), undoStack[0] as SendUndoEntry)
+  expect(versionsOf(next)).toMatchObject([{ model: 'made-up/model', messages: [{ id: first.id }, { id: 'answer' }] }])
+})
+
 it('keeps one step from the press of Send, and knows when nothing was written yet', () => {
   const [before, after] = [askWith(versionOf('one', 1)), askWith(versionOf('one', 1), versionOf('two', 2))]
   const send = newSend()

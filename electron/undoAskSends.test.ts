@@ -5,8 +5,8 @@ import { runGroupCompression } from '../src/brain/runEngine'
 import { UNDO_RING_LIMIT } from '../src/graph/commitFunnel'
 import { chosenVersion } from '../src/graph/graphHelpers'
 import { useGraph } from '../src/graph/store'
-import { newSend } from '../src/graph/store/askSends'
-import { agentAddsNote, expectSavedAndKeptAfterRestart, hasCard, save, store, useLiveEido } from './fixtures/liveEido'
+import { SEND_TAKEN_BACK, newSend } from '../src/graph/store/askSends'
+import { agentAddsNote, expectSavedAndKeptAfterRestart, hasCard, restart, save, store, useLiveEido } from './fixtures/liveEido'
 import { request, requests, useStreamedAnswers, writing } from './fixtures/streamedAnswers'
 
 const { refusedSaves } = useLiveEido()
@@ -531,6 +531,34 @@ it('leaves no run going when another Board opens right after Undo', async () => 
   expect(store().runs.filter(({ status }) => status === 'running')).toEqual([])
   expect(texts(askId)).toEqual([])
   expect(requests).toHaveLength(1)
+  expect(refusedSaves).toEqual([])
+})
+
+it('ends the summary of a Send on its own Board when its request stops only after another Board was opened', async () => {
+  askWithGroup()
+  const groupId = store().cards.find(({ kind }) => kind === 'group')!.id
+  await save()
+  const controller = new AbortController()
+  let stop!: () => void
+  const outcome = runGroupCompression(groupId, {
+    signal: controller.signal,
+    partOfSend: true,
+    stream: async (_instruction, { onChunk }) => {
+      onChunk('Half')
+      await new Promise<void>((resolve) => { stop = resolve })
+      return 'Half'
+    },
+  })
+  await writing('Half')
+  await save()
+  controller.abort(SEND_TAKEN_BACK)
+  await store().loadIdea('second')
+  stop()
+  await outcome
+  await save()
+  await restart()
+  if (store().currentIdeaId !== 'first') await store().loadIdea('first')
+  expect(store().runs.map(({ status, errorMessage }) => ({ status, errorMessage }))).toEqual([{ status: 'canceled', errorMessage: undefined }])
   expect(refusedSaves).toEqual([])
 })
 

@@ -589,6 +589,25 @@ describe('group mentions', () => {
     finish[1]('Blue draft.')
     expect(await first).toBe('done')
     expect(run).toHaveBeenCalledTimes(2)
+    expect(version().messages.find(m => m.text === 'Blue draft.')?.replyTo).toEqual({ id: 'blue' })
+  })
+
+  it('still asks an AI that another one mentions after its own question was taken back', async () => {
+    team()
+    const finish = hold()
+    const first = send('@Codex write a draft')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    await post('venue', '@Claude find a venue')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2))
+    useGraph.getState().undo()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(request(1).requestId))
+    finish[1]('Too late.')
+    finish[0]('Draft complete. @Claude check it')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3))
+    expect(request(2).harness).toBe('claude-code')
+    finish[2]('Checked.')
+    expect(await first).toBe('done')
+    expect(version().messages.map(m => m.text)).toEqual(['@Codex write a draft', 'Draft complete. @Claude check it', 'Checked.'])
   })
 
   it.each([false, true])('starts nothing when the only waiting question was taken back, with Redo: %s', async (redo) => {
