@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useGraph } from '../graph/store'
 import { words } from '../shared/words'
 import { OverlayProvider } from '../ui/overlays'
+import { DESIGN_TIMING_MS } from '../ui/tokens'
 import { Board } from './Board'
 
 const { admitNewContent, warnWhenNearlyFull } = useGraph.getState()
@@ -72,6 +73,24 @@ it('says why Undo changed nothing, once', () => {
   expect(screen.queryByText(words.undoKeptLaterEdit)).toBeNull()
   act(() => useGraph.setState({ undoNoticeId: 'notice-2' }))
   expect(screen.getByText(words.undoKeptLaterEdit)).toBeInTheDocument()
+})
+
+it('says it again for the next Undo that changes nothing, after the first notice closed', () => {
+  vi.useFakeTimers()
+  try {
+    act(() => useGraph.setState({ undoNoticeId: 'notice-1' }))
+    act(() => { vi.advanceTimersByTime(DESIGN_TIMING_MS.toastDismiss) })
+    act(() => { vi.advanceTimersByTime(1_000) })
+    expect(screen.queryByText(words.undoKeptLaterEdit)).toBeNull()
+
+    act(() => {
+      useGraph.setState({ undoNoticeId: null })
+      useGraph.setState({ undoNoticeId: 'notice-2' })
+    })
+    expect(screen.getByText(words.undoKeptLaterEdit)).toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('adds a Card for a pasted PDF', async () => {
