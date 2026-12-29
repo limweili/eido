@@ -417,7 +417,7 @@ export const words = {
   duplicateCard: 'Duplicate',
   undo: 'Undo',
   redo: 'Redo',
-  undoKeptLaterEdit: 'Nothing changed. This was edited after the agent changed it, so Eido kept it.',
+  undoKeptLaterEdit: 'Nothing changed. What the agent changed was edited or deleted later.',
   duplicateWithConnections: 'Duplicate + connections',
   bringForward: 'Bring forward',
   sendBackward: 'Send back',
