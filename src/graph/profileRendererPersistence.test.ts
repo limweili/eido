@@ -3275,6 +3275,55 @@ describe('Profile renderer persistence', () => {
     ])
     await persistence.finishAuthoritativeMutation()
   })
+
+  it.each([
+    ['is saved', true],
+    ['cannot be saved', false],
+  ])('waits for a closed Board that is sent in the moment an export ends and %s', async (_end, isSaved) => {
+    const initial = profileSnapshot()
+    const snapshot = {
+      ...initial,
+      ideas: [...initial.ideas, { ...initial.ideas[0]!, id: 'idea-two', name: 'Two' }],
+      boards: { ...initial.boards, 'idea-two': { ...BOARD, cards: [] } },
+    }
+    const exportGate = deferred<Awaited<ReturnType<InstalledProfileBridge['exportPortable']>>>()
+    const saved = { generation: 0, revision: initial.revision }
+    const persistence = connectStateSink(selectProfileRendererPersistence({
+      eidoDesktop: true,
+      eidoProfile: bridgeWith(snapshot, {
+        exportPortable: () => exportGate.promise,
+        commitGuiProjection: async () => {
+          if (!isSaved) return profileServiceFailure('internal')
+          saved.generation += 1
+          saved.revision += 1
+          return { ok: true, value: { ...saved, durable: true, dirty: false } }
+        },
+        flush: async () => ({ ok: true, value: { ...saved } }),
+      }),
+    }))
+    await persistence.hydrate()
+    const exporting = persistence.exportPortable({ operationId: 'export-two-waiting' })
+    const openBoard = persistence.flush()
+    const closedBoard = persistence.updateIdeaBoard!('idea-two', (board) => ({
+      ...board,
+      cards: [{ id: 'late', kind: 'note', position: { x: 0, y: 0 }, blocks: [{ id: 'late-line', text: 'Late' }] }],
+    }))
+    exportGate.resolve({
+      ok: true,
+      value: { cancelled: true, operationId: 'export-two-waiting', revision: initial.revision },
+    })
+    const [, open, closed] = await Promise.allSettled([exporting, openBoard, closedBoard])
+
+    if (isSaved) {
+      expect(open).toMatchObject({ status: 'fulfilled', value: { generation: 1, nativeGeneration: 1 } })
+      expect(closed.status).toBe('fulfilled')
+    } else {
+      expect(open).toMatchObject({ status: 'rejected' })
+      expect(closed).toMatchObject({ status: 'rejected' })
+      expect((open as PromiseRejectedResult).reason).toBe((closed as PromiseRejectedResult).reason)
+      expect(String((open as PromiseRejectedResult).reason)).not.toContain('not confirmed')
+    }
+  })
 })
 
 function deferred<Value>(): Readonly<{

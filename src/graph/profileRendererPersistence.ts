@@ -1440,6 +1440,7 @@ export function createProfileRendererPersistence(
       await waitForRendererDrain()
       if (waitForLifecycle && lifecycleExclusive) continue
       if (terminalError) throw terminalError
+      if (activeCommit || queuedCommit) continue
       const targetGeneration = latestGeneration
       const targetReceipt = targetGeneration === 0
         ? Object.freeze({ nativeGeneration: latestNativeGeneration, revision: revision! })
