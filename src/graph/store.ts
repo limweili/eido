@@ -11,13 +11,10 @@ import {
 } from '../brain/askMode'
 import { isAiProvider, type AiProvider } from '../brain/aiProviderTypes'
 import { CARD_CLI_REASONING_SETTING, cardAiProvider } from '../brain/cardAiSettings'
-import { withConversationProviders } from '../brain/conversationProviderIdentity'
-import { flattenTranscript } from '../brain/transcript'
 import type { SettingsEnvelope } from '../persistence/settingsEnvelope'
 import { foreignBoardAiSettings } from './boardAiSettings'
 import { newId } from '../shared/ids'
 import { isProfileReviewExecution } from '../shared/profileReviewPolicy'
-import { chosenVersion } from './graphHelpers'
 import { migrateLegacyHighlights } from './highlights'
 import { makeSavedBoard, type StorageStatus } from './save'
 import { graphIndexForBoard, type BoardGraphIndex } from './graphIndex'
@@ -36,14 +33,12 @@ import {
   type IntentLogEvent,
   type IntentLogEventDraft,
   type Output,
-  type OutputVersion,
   type RunRecord,
   type SavedBoard,
   type ReasoningEffort,
 } from './types'
 import {
   captureCommitPatches,
-  findDraftItem,
   type BoardCommitState,
   type CommitResult,
   type UndoEntry,
@@ -132,7 +127,8 @@ import {
   packagedProfilePersistence,
   currentPersistenceKind,
 } from './store/profileSession'
-import { cloneAiAccessPhases, createRunActions, type RunActions } from './store/runs'
+import { createRunActions, type RunActions } from './store/runs'
+import { planRunStart, type StartedRun } from './store/runStarts'
 import { createRunSettlement, versionChosenBeforeRun } from './store/runSettlement'
 import { createSaveRecoveryActions, type SaveRecoveryActions } from './store/saveRecovery'
 import { createProfileRoom, type ProfileRoomActions, type ProfileRoomNotice } from './store/profileRoom'
@@ -629,161 +625,14 @@ export const useGraph = create<GraphState>((set, get) => {
     sourceCardId: string,
     kind: RunRecord['kind'],
     fields: StartRunFields,
-  ): { runId: string; versionId: string; outputId: string; resultCardId: string; createdResultCard: boolean } => {
+  ): StartedRun => {
     if (!profileMutationAdmitted()) {
       throw new Error('Cannot start a run while the active Board is changing')
     }
-    const runId = newId('run')
-    const versionId = newId('ver')
-    const now = new Date().toISOString()
-    const index = get().graph()
-    const aiAccessPhases = cloneAiAccessPhases(fields.aiAccessPhases)
-
-    let createdResultCard: Card | undefined
-    let createdResultConnection: Connection | undefined
-    let normalizedResultSlots: Map<string, number> | undefined
-    let normalizedResultEvents: Extract<IntentLogEventDraft, { type: 'connection.changed' }>[] = []
-    let resultCardId = sourceCardId
-    if (kind !== 'groupDigest') {
-      let resultCard = index.resultCardFor(sourceCardId)
-      if (!resultCard) {
-        const ensured = createResultCardFor(
-          get().cards,
-          sourceCardId,
-          fields.resultPlacementContext,
-        )
-        resultCard = ensured.resultCard
-        createdResultCard = ensured.createdCard
-        if (ensured.createdConnection) {
-          const beforeConnections = get().connections
-          const planned = planConnectionContextOrders(beforeConnections, [ensured.createdConnection])
-          normalizedResultSlots = planned.normalizedSlots
-          normalizedResultEvents = contextOrderNormalizationEvents(beforeConnections, planned.normalizedSlots)
-          createdResultConnection = planned.additions[0] ?? ensured.createdConnection
-        }
-      }
-      resultCardId = resultCard.id
-    }
-
-    const existingOutput = index.outputForResultCard(resultCardId)
-    const outputId = existingOutput?.id ?? newId('out')
-    const version: OutputVersion = {
-      id: versionId,
-      number: (existingOutput?.versions.length ?? 0) + 1,
-      text: fields.seedTranscript ? flattenTranscript(fields.seedTranscript) : '',
-      createdAt: now,
-      fromRunId: runId,
-      ...(fields.digestKey !== undefined ? { digestKey: fields.digestKey } : {}),
-      ...(fields.seedTranscript
-        ? { transcript: fields.seedTranscript.map((m) => ({ ...m, streaming: false })) }
-        : {}),
-      ...(fields.sourceContext === undefined ? {} : { sourceContext: fields.sourceContext }),
-    }
-
-    const run: RunRecord = {
-      id: runId,
-      startedAt: now,
-      askAiCardId: sourceCardId,
-      model: fields.model,
-      provider: fields.provider ?? (kind === 'conversation'
-        ? get().settings.provider
-        : cardAiProvider(index.cardById(sourceCardId), get().settings)),
-      usedCardIds: fields.usedCardIds,
-      usedConnectionIds: fields.usedConnectionIds,
-      ...(fields.usedGroupDigests !== undefined ? { usedGroupDigests: fields.usedGroupDigests } : {}),
-      modIds: fields.modIds,
-      appliedMods: fields.appliedMods,
-      compiledInstruction: fields.compiledInstruction,
-      status: 'running',
-      ...(fields.triggeredBy !== undefined ? { triggeredBy: fields.triggeredBy } : {}),
-      ...(aiAccessPhases === undefined ? {} : { aiAccessPhases }),
-      producedVersionId: versionId,
-      kind,
-      ...(fields.conversation ? { conversation: fields.conversation } : {}),
-      ...(fields.contextBudget !== undefined ? { contextBudget: fields.contextBudget } : {}),
-      ...(fields.plan !== undefined ? { plan: fields.plan } : {}),
-      ...(fields.agentic ? { agentic: true } : {}),
-    }
-
-    const conversationProviders = fields.participantProviders && fields.conversation
-      ? fields.conversation.participants.map((participant) => fields.participantProviders![participant.cardId]!)
-      : undefined
-    if (createdResultCard && conversationProviders) {
-      createdResultCard = withConversationProviders(createdResultCard, version.number, conversationProviders)
-    }
-
-    const events: IntentLogEventDraft[] = []
-    if (createdResultCard) {
-      events.push({
-        type: 'card.created',
-        cardId: createdResultCard.id,
-        data: { card: cloneForLog(createdResultCard) },
-      })
-    }
-    if (normalizedResultEvents.length > 0) {
-      events.push(...normalizedResultEvents)
-    }
-    if (createdResultConnection) {
-      events.push({
-        type: 'connection.created',
-        connectionId: createdResultConnection.id,
-        data: { connection: cloneForLog(createdResultConnection) },
-      })
-    }
-    events.push({ type: 'run.started', runId, data: { run: cloneForLog(run) } })
-    if (kind === 'groupDigest') {
-      events.push({
-        type: 'group.compression.started',
-        cardId: sourceCardId,
-        runId,
-        versionId,
-        data: { run: cloneForLog(run) },
-      })
-    }
-
-    commit(
-      'Start run',
-      (draft) => {
-        if (createdResultCard) draft.cards.push(createdResultCard)
-        else if (conversationProviders) {
-          const resultIndex = draft.cards.findIndex((card) => card.id === resultCardId)
-          if (resultIndex >= 0) {
-            draft.cards[resultIndex] = withConversationProviders(
-              draft.cards[resultIndex]!, version.number, conversationProviders,
-            )
-          }
-        }
-        if (createdResultConnection) {
-          applyContextOrderNormalization(
-            draft,
-            normalizedResultSlots ?? new Map(),
-            [createdResultConnection],
-          )
-        } else if (normalizedResultSlots && normalizedResultSlots.size > 0) {
-          applyContextOrderNormalization(draft, normalizedResultSlots)
-        }
-        const output = findDraftItem(draft.outputs, (o) => o.id === outputId)
-        if (output) {
-          output.versions.push(version)
-          output.chosenVersionId = versionId
-        } else {
-          draft.outputs.push({ id: outputId, resultCardId, versions: [version], chosenVersionId: versionId })
-        }
-        draft.runs.push(run)
-      },
-      events,
-      run.triggeredBy?.kind === 'agent' ? 'external' : 'user',
-    )
-    const chosenBefore = chosenVersion(existingOutput)
-    if (chosenBefore) versionChosenBeforeRun.set(runId, chosenBefore.id)
-
-    return {
-      runId,
-      versionId,
-      outputId,
-      resultCardId,
-      createdResultCard: Boolean(createdResultCard),
-    }
+    const plan = planRunStart(get(), get().settings, sourceCardId, kind, fields)
+    commit('Start run', plan.apply, plan.events, fields.triggeredBy?.kind === 'agent' ? 'external' : 'user')
+    if (plan.chosenVersionBefore) versionChosenBeforeRun.set(plan.started.runId, plan.chosenVersionBefore)
+    return plan.started
   }
 
   const room = createProfileRoom(set, get)

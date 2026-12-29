@@ -1,8 +1,5 @@
-import { original } from 'immer'
 import type { AiProvider } from '../../brain/aiProviderTypes'
 import { flattenTranscript } from '../../brain/transcript'
-import { newId } from '../../shared/ids'
-import { resolveProfileReviewModel } from '../../shared/profileReviewPolicy'
 import type {
   ConversationProvenance,
   ConversationTurnRecord,
@@ -17,11 +14,10 @@ import type { BackgroundWrites } from './backgroundWrites'
 import type { BoardCommits } from './boardCommits'
 import type { BoardSaving } from './boardSaving'
 import { applyConversationProgressTo, conversationGoesOn, type ConversationProgress } from './conversationProgress'
-import { cloneForLog } from './cardHelpers'
 import type { ProfileAuthority } from './profileAuthority'
 import { closedBoard } from './profileSession'
-import { cloneAiAccessPhases } from './runs'
 import { forgetRunLeftRunning } from './endedRuns'
+import { planConversationContinuation } from './runStarts'
 import { forgetRestoredRunCut } from './restoredRuns'
 import type { RunSettlement } from './runSettlement'
 
@@ -116,85 +112,13 @@ export function createConversationRunActions(
       if (!profileMutationAdmitted()) {
         throw new Error('Cannot continue a conversation while the active Board is changing')
       }
-      const index = get().graph()
-      const producing = index.runForVersion(versionId)
-      const existing = producing?.kind === 'conversation' ? producing : undefined
-      const now = new Date().toISOString()
-      const provider = get().settings.provider ?? 'openrouter'
-      const model = resolveProfileReviewModel(get().settings.model)
-      if (existing && (
-        (existing.provider ?? 'openrouter') !== provider
-        || resolveProfileReviewModel(existing.model) !== model
-      )) {
-        throw new Error('Conversation provider or model changed')
-      }
-      const modIds = mods?.modIds ?? existing?.modIds ?? provenance.topLevelMods.map((mod) => mod.cardId)
-      const appliedMods = mods?.appliedMods ?? existing?.appliedMods ?? []
-      const aiAccessPhases = aiAccessPhase === undefined
-        ? cloneAiAccessPhases(existing?.aiAccessPhases)
-        : cloneAiAccessPhases([...(existing?.aiAccessPhases ?? []), aiAccessPhase])
-
-      const continued: RunRecord = existing
-        ? (({ errorMessage: _errorMessage, finishedAt: _finishedAt, ...activeRun }) => ({
-            ...activeRun,
-            model,
-            provider,
-            status: 'running' as const,
-            modIds,
-            appliedMods,
-            ...(aiAccessPhases === undefined ? {} : { aiAccessPhases }),
-            conversation: { ...provenance, turns: existing.conversation?.turns ?? [] },
-          }))(existing)
-        : {
-            id: newId('run'),
-            startedAt: now,
-            askAiCardId: conversationCardId,
-            model,
-            provider,
-            usedCardIds: [],
-            usedConnectionIds: [],
-            modIds,
-            appliedMods,
-            compiledInstruction: '',
-            status: 'running',
-            producedVersionId: versionId,
-            kind: 'conversation',
-            conversation: provenance,
-            ...(aiAccessPhases === undefined ? {} : { aiAccessPhases }),
-          }
-      const runId = continued.id
+      const { apply, events, runId } = planConversationContinuation(get(), get().settings, {
+        conversationCardId, versionId, provenance, sourceContext, mods, aiAccessPhase,
+      })
       forgetRestoredRunCut(runId)
       forgetRunLeftRunning(runId)
 
-      commit(
-        'Continue conversation',
-        (draft) => {
-          for (const output of draft.outputs) {
-            const versionIndex = output.versions.findIndex((v) => v.id === versionId)
-            if (versionIndex === -1) continue
-            const {
-              provisionalReason: _provisionalReason,
-              provisionalMessage: _provisionalMessage,
-              sourceChangeDismissedSignature: _sourceChangeDismissedSignature,
-              ...version
-            } = original(output)!.versions[versionIndex]!
-            output.versions[versionIndex] = {
-              ...version,
-              provisional: false,
-              ...(sourceContext === undefined ? {} : { sourceContext }),
-            }
-            output.chosenVersionId = versionId
-          }
-          const runIndex = draft.runs.findIndex((r) => r.id === runId)
-          if (runIndex === -1) draft.runs.push(continued)
-          else draft.runs[runIndex] = continued
-        },
-        [
-          existing
-            ? { type: 'run.continued', runId, data: { run: cloneForLog(continued) } }
-            : { type: 'run.started', runId, data: { run: cloneForLog(continued) } },
-        ],
-      )
+      commit('Continue conversation', apply, events)
 
       return { runId, versionId }
     },
