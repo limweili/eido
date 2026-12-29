@@ -4,7 +4,12 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
 import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
-import { runConversation, type ConversationRunOptions, type ConversationStream } from '../src/brain/conversationRunner'
+import {
+  cancelConversation,
+  runConversation,
+  type ConversationRunOptions,
+  type ConversationStream,
+} from '../src/brain/conversationRunner'
 import { userMessage } from '../src/brain/transcript'
 import type { ConversationProvenance, SavedBoard, TranscriptMessage } from '../src/graph/types'
 import { PROFILE_CONTRACT_VERSIONS, type ProfileSnapshot } from '../src/persistence/profileServiceContract'
@@ -448,6 +453,45 @@ it.each(['running', 'other'])('ends a conversation that was running in the backu
   old.end()
   await running
   expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half'], status: 'canceled' })
+})
+
+it.each(Object.keys(restoreFrom))('writes no answer into %s when it ends during the restore', async (source) => {
+  const eido = await openConversation()
+  const old = heldAnswer()
+  let requests = 0
+  const running = talk({ stream: (...asked) => { requests += 1; return old.stream(...asked) }, rounds: 3 })
+  await old.started
+  old.write('Half')
+  await expectSavingGoesOn(eido)
+  await store().loadIdea('other')
+  const restore = await restoreFrom[source]!(eido)
+  const before = conversationOn(await eido.savedBoard('running'))
+
+  const restoring = restore()
+  old.write(' and more')
+  old.end()
+  expect(await restoring).toBe(true)
+  await running.catch(() => undefined)
+  await expectSavingGoesOn(eido)
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Half'], status: 'canceled' })
+  expect(before.lines[0]).toContain('Half')
+  expect(requests).toBeLessThanOrEqual(2)
+  expect(old.stopped()).toBe(true)
+})
+
+it('keeps text that arrived behind a dialog when the person then stops the conversation', async () => {
+  const eido = await openConversation()
+  const answer = heldAnswer()
+  const talking = talk({ stream: answer.stream })
+  await answer.started
+  answer.write('Seen')
+  eido.pick(undefined, () => answer.write(' and hidden'))
+  expect(await store().importIdeaFromNative()).toBe(false)
+  cancelConversation('talk')
+  answer.end()
+
+  expect(await talking).toMatchObject({ status: 'canceled' })
+  expect(conversationOn(await eido.savedBoard('running'))).toEqual({ lines: ['Seen and hidden'], status: 'canceled' })
 })
 
 it('does not name a restored Card for a conversation that began before the restore', async () => {

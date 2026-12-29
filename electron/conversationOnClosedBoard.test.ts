@@ -150,7 +150,10 @@ it.each([
   let id = ''
   const { ended, instructions, signals } = startConversation({
     1: async () => { id = idOf(); await open('second') },
-    2: () => agentEdits('card', 'delete', id, '--idea', 'first'),
+    2: async () => {
+      await agentEdits('card', 'delete', id, '--idea', 'first')
+      await expect.poll(() => signals[1]?.aborted).toBe(true)
+    },
   })
   expect(await ended).toMatchObject({ status: 'canceled' })
   expect(instructions).toHaveLength(2)

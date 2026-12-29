@@ -14,6 +14,7 @@ type OpenOptions = Parameters<ReturnType<typeof createInstalledProfileSessionFac
 const eido = vi.hoisted(() => ({
   steps: [] as string[],
   closing: [] as string[],
+  stuck: false,
   shown: undefined as MessageBoxOptions | undefined,
   press: '',
   packaged: true,
@@ -44,6 +45,7 @@ vi.mock('electron', async () => {
         const { webContents } = this
         if (typeof message === 'string') {
           eido.closing.push('Conversations')
+          if (eido.stuck) return
           eido.ipc.emit(channel, { sender: webContents, senderFrame: webContents.mainFrame }, message)
           return
         }
@@ -180,6 +182,7 @@ beforeEach(() => {
   Object.assign(eido, {
     steps: [],
     closing: [],
+    stuck: false,
     shown: undefined,
     press: 'Close',
     packaged: true,
@@ -346,6 +349,23 @@ describe('stops the Conversations first', () => {
     await vi.waitFor(() => expect(eido.closing).toEqual(['Conversations', 'window held']))
     eido.window.close()
     await ended()
+  })
+
+  it('and still closes when the window does not answer', async () => {
+    eido.stuck = true
+    await startAndOpenBoards()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      eido.window.close()
+      await vi.advanceTimersByTimeAsync(2_900)
+      expect(eido.closing).toEqual(['Conversations'])
+      await vi.advanceTimersByTimeAsync(200)
+    } finally {
+      vi.useRealTimers()
+    }
+    await ended()
+
+    expect(eido.closing.slice(0, 2)).toEqual(['Conversations', 'AI tools'])
   })
 
   it('but asks nothing of a window that never opened the Boards', async () => {

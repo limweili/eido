@@ -8,6 +8,7 @@ import { PROFILE_REVIEW_MODEL } from '../shared/profileReviewPolicy'
 import { words } from '../shared/words'
 import {
   cancelConversation,
+  stopAllConversations,
   makeConversationVariations,
   runAgentConversation,
   runConversation,
@@ -773,15 +774,16 @@ describe('runConversation - failure and cancel keep a Provisional Version', () =
       expect(version.transcript).toMatchObject([{ text: 'partial', streaming: false }])
     })
 
-    it('does not end the answer when the person opens another Board', async () => {
+    it('does not end the answer when the person opens another Board and stops a Card with the same id there', async () => {
       board('Solo')
       useGraph.setState({ currentIdeaId: 'one' })
       let answerEnded: boolean | undefined
       const stream: ConversationStream = async (_instruction, options) => {
-        const { cards, outputs } = useGraph.getState()
-        useGraph.setState({ currentIdeaId: 'two', cards: [], outputs: [] })
+        const { cards, outputs, runs } = useGraph.getState()
+        useGraph.setState({ currentIdeaId: 'two', cards: [], outputs: [], runs: [] })
+        cancelConversation('conv')
         answerEnded ??= options.signal?.aborted
-        useGraph.setState({ currentIdeaId: 'one', cards, outputs })
+        useGraph.setState({ currentIdeaId: 'one', cards, outputs, runs })
         options.onChunk('reply')
         return 'reply'
       }
@@ -1426,6 +1428,20 @@ describe('runConversation with a changed Group', () => {
     expect(requestsAfterDelete).toBe(0)
     expect(fake.instructions).toHaveLength(1)
     expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
+  })
+
+  it('asks for no answer when Eido closes while a Group is compacted', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
+      void stopAllConversations()
+      options.onChunk('SUMMARY')
+      return 'SUMMARY'
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream }))
+      .toMatchObject({ ok: true, status: 'canceled' })
+    expect(compactionStream).toHaveBeenCalledOnce()
+    expect(fake.instructions).toEqual([])
   })
 
   it('ends quietly when the Result is deleted right after a variation finishes', async () => {

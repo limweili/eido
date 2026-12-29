@@ -173,7 +173,18 @@ type BoardWatch = Readonly<{
 
 function watchBoard(controller: AbortController, watch: BoardWatch): () => void {
   const { runId, versionId, conversationCardId, ideaId } = watch
+  const stopIfDeletedOnClosedBoard = () => {
+    const state = useGraph.getState()
+    if (
+      ideaId !== null && state.currentIdeaId !== ideaId && watch.isSavedOnClosedBoard()
+      && !state.closedConversationGoesOn(runId, ideaId)
+    ) controller.abort()
+  }
   return useGraph.subscribe((state, previous) => {
+    if (state.profileStartupState === 'failed') {
+      controller.abort()
+      return
+    }
     const isListed = ({ ideas }: typeof state) => ideas.some(({ id }) => id === ideaId)
     if (state.ideas !== previous.ideas && isListed(previous) && !isListed(state)) {
       controller.abort()
@@ -182,10 +193,7 @@ function watchBoard(controller: AbortController, watch: BoardWatch): () => void 
     const wasOpen = previous.currentIdeaId === ideaId
     if (state.currentIdeaId !== ideaId) {
       if (wasOpen) watch.onClosed()
-      else if (
-        ideaId !== null && state.ideas !== previous.ideas && watch.isSavedOnClosedBoard()
-        && !state.closedConversationGoesOn(runId, ideaId)
-      ) controller.abort()
+      else if (state.ideas !== previous.ideas) queueMicrotask(stopIfDeletedOnClosedBoard)
       return
     }
     if (!wasOpen) watch.onOpened()
