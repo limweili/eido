@@ -1038,7 +1038,8 @@ describe('Profile renderer persistence', () => {
     let readyGeneration: number | undefined
     const readyBoard = { ...BOARD, updatedAt: '2026-07-19T00:10:00.000Z' }
     persistence = connectStateSink(selection, stateSink({
-      applyHydration: vi.fn((hydration) => {
+      applyHydration: vi.fn((hydration, boardsWereRestored) => {
+        expect(boardsWereRestored).toBe(true)
         hydrationOrder.push(`apply:${hydration.idea.id}:${recovered.revision}`)
         return undefined
       }),

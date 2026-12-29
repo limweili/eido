@@ -124,7 +124,7 @@ export type ProfileRendererSaveReceiptMeta = Readonly<{
 }>
 
 export type ProfileRendererStateSink = Readonly<{
-  applyHydration(hydration: ProfileRendererHydration): undefined
+  applyHydration(hydration: ProfileRendererHydration, boardsWereRestored?: boolean): undefined
   applyAuthoritativeUpdate(
     update: ProfileRendererAuthoritativeUpdate,
   ): ProfileRendererAuthoritativeApplyResult
@@ -1310,8 +1310,7 @@ export function createProfileRendererPersistence(
 
   const acceptAndAcknowledgeHydration = async (
     hydration: ProfileBridgeHydration,
-    preserveRendererCheckpoint = false,
-    allowProfileIdChange = false,
+    { preserveRendererCheckpoint = false, allowProfileIdChange = false, boardsWereRestored = false } = {},
   ): Promise<ProfileRendererHydration> => {
     const { intentActorId: candidateIntentActorId, snapshot, acknowledgement } = hydration
     if (typeof acknowledgement.epoch !== 'string'
@@ -1370,7 +1369,7 @@ export function createProfileRendererPersistence(
         lifecycleMergeBase = lifecycleMergeAuthority
         rendererHydration = hydrationFromState(rollingProjection, rollingBoards)
       }
-      const applicationResult = requireStateSink().applyHydration(rendererHydration)
+      const applicationResult = requireStateSink().applyHydration(rendererHydration, boardsWereRestored)
       if (applicationResult !== undefined) {
         throw new Error('Renderer hydration application must be synchronous')
       }
@@ -1419,7 +1418,7 @@ export function createProfileRendererPersistence(
         'Profile lifecycle refresh failed',
       )
     }
-    await acceptAndAcknowledgeHydration(refreshed.value, preserveRendererCheckpoint)
+    await acceptAndAcknowledgeHydration(refreshed.value, { preserveRendererCheckpoint })
     lifecycleAuthoritativeInstalled = true
   }
 
@@ -2573,7 +2572,9 @@ export function createProfileRendererPersistence(
               'Portable backup hydration failed',
             )
           }
-          const hydration = await acceptAndAcknowledgeHydration(refreshed.value, false, true)
+          const hydration = await acceptAndAcknowledgeHydration(refreshed.value, {
+            allowProfileIdChange: true, boardsWereRestored: true,
+          })
           return Object.freeze({ receipt: restored.value, hydration })
         } finally {
           recoveryOperationActive = false
@@ -2695,7 +2696,7 @@ export function createProfileRendererPersistence(
             'Profile recovery hydration failed',
           )
         }
-        const hydration = await acceptAndAcknowledgeHydration(refreshed.value)
+        const hydration = await acceptAndAcknowledgeHydration(refreshed.value, { boardsWereRestored: true })
         return Object.freeze({ receipt: restored.value, hydration })
       } finally {
         recoveryOperationActive = false

@@ -2,6 +2,8 @@ import { expect, it } from 'vitest'
 import { cancelAiRun, makeVariations, runCard, runGroupCompression } from '../src/brain/runEngine'
 import { isGroupDigestCurrent } from '../src/brain/groupDigestFreshness'
 import { boardSnapshotNow } from '../src/canvas/graphSelectors'
+import { shared } from '../src/graph/store/sharedState'
+import { packagedProfilePersistence } from '../src/graph/store/profileSession'
 import { backupFile, restart, save, startAgainAfterRefusedSave, store, useLiveEido, whenChoosingAnExportFile } from './fixtures/liveEido'
 import { request, requests, useMadeUpKey, useStreamedAnswers, writing } from './fixtures/streamedAnswers'
 
@@ -186,4 +188,29 @@ it.each([
   expect(aborted).toBe(true)
   expect(requests).toHaveLength(1)
   expect(store().outputs[0]!.versions).toMatchObject([{ text: 'Half', provisional: true }])
+})
+
+it('keeps an answer going when Eido only reads the Profile again while a restore fails', async () => {
+  const askId = store().addCard('askAi', { x: 900, y: 0 })
+  store().setCardText(askId, 'Made-up question')
+  const outcome = runCard(askId)
+  const { signal, send, end } = await request(0)
+  send('Half')
+  await writing('Half')
+  store().setCardText(NOTE, 'Typed while the AI was writing')
+  await save()
+
+  const readsBefore = shared.packagedHydrationApplySeq
+  const reading = packagedProfilePersistence()!.hydrate()
+  expect(await store().restoreEarlierCopy('no-such-copy')).toBe(false)
+  await reading
+  expect(shared.packagedHydrationApplySeq).toBe(readsBefore + 1)
+  expect(signal.aborted).toBe(false)
+  expect(store().runs).toMatchObject([{ status: 'running' }])
+
+  send(' and whole')
+  end()
+  await outcome
+  expect(store().runs).toMatchObject([{ status: 'done' }])
+  expect(versions()).toEqual([{ text: 'Half and whole', provisionalReason: undefined, chosen: true }])
 })

@@ -250,7 +250,7 @@ function fakePersistence(
     }),
     restoreRecovery: vi.fn(async (candidateId) => {
       const value = await merged.restoreRecovery(candidateId)
-      sink?.applyHydration(value.hydration)
+      sink?.applyHydration(value.hydration, true)
       sink?.admitHydration()
       return value
     }),
@@ -1592,7 +1592,7 @@ describe('installed Profile store wiring', () => {
       .mockRejectedValueOnce(new Error('synthetic unreadable backup'))
       .mockResolvedValueOnce({ cancelled: true })
       .mockImplementationOnce(async () => {
-        sink!.applyHydration(restored)
+        sink!.applyHydration(restored, true)
         sink!.admitHydration()
         return { hydration: restored } as never
       })

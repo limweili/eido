@@ -4,9 +4,9 @@ import type { DebouncedSaver } from '../save'
 import type {
   ProfileRendererAuthoritativeApplyResult,
   ProfileRendererAuthoritativeUpdate,
-  ProfileRendererHydration,
   ProfileRendererPersistenceSelection,
   ProfileRendererSaveStatus,
+  ProfileRendererStateSink,
   ProfileRendererTerminalFailure,
 } from '../profileRendererPersistence'
 import type { GuiNewModOrigin } from '../../persistence/profileGuiProjection'
@@ -41,7 +41,7 @@ export const shared = {
   pendingNativeExportOperationId: undefined as string | undefined,
   pendingNativeImportRequest: undefined as Readonly<{ operationId: string; idempotencyKey: string }> | undefined,
   packagedIntentActorId: undefined as string | undefined,
-  graphProfileHydrationApplier: undefined as ((hydration: ProfileRendererHydration) => undefined) | undefined,
+  graphProfileHydrationApplier: undefined as ProfileRendererStateSink['applyHydration'] | undefined,
   graphProfileAuthoritativeApplier: undefined as ((
     update: ProfileRendererAuthoritativeUpdate,
   ) => ProfileRendererAuthoritativeApplyResult) | undefined,
