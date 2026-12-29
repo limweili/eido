@@ -2061,7 +2061,7 @@ export function createProfileRendererPersistence(
           : undefined
         projection = mergedLiveState.projection
         boardsCache = mergedLiveState.boards
-        lifecycleMergeBase = mergedLiveState
+        lifecycleMergeBase = authoritativeState
         lifecycleMergeAuthority = authoritativeState
         lifecycleAuthoritativeInstalled = true
       }

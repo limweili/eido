@@ -355,6 +355,46 @@ describe('Profile renderer persistence', () => {
     expect(applyTerminalFailure).not.toHaveBeenCalled()
   })
 
+  it('keeps an edit that is not saved yet when two Agent updates arrive one after the other', async () => {
+    const snapshot = profileSnapshot()
+    const noteAt = (x: number): SavedBoard['cards'][number] => ({
+      id: 'moved-by-user', kind: 'note', position: { x, y: 0 }, blocks: [{ id: 'line', kind: 'line', text: 'Synthetic' }],
+    })
+    const boardAt = (x: number, minute: number): SavedBoard => (
+      { ...BOARD, cards: [noteAt(x)], updatedAt: `2026-07-19T00:0${minute}:00.000Z` }
+    )
+    const initial = { ...snapshot, boards: { 'idea-one': boardAt(0, 0) } }
+    let saved = { generation: 0, revision: snapshot.revision }
+    const commitGuiProjection = vi.fn(async (_projection: RendererProfileProjection) => {
+      saved = { generation: saved.generation + 1, revision: saved.revision + 1 }
+      return { ok: true as const, value: { ...saved, durable: true as const, dirty: false as const } }
+    })
+    const persistence = connectStateSink(selectProfileRendererPersistence({
+      eidoDesktop: true,
+      eidoProfile: bridgeWith(initial, {
+        commitGuiProjection,
+        flush: vi.fn(async () => ({ ok: true as const, value: saved })),
+      }),
+    }))
+    await persistence.hydrate()
+    const stateWith = (board: SavedBoard) => (
+      { activeIdeaId: 'idea-one', ideas: initial.ideas, board, userModTemplates: [USER_MOD], newModOrigins: {} }
+    )
+    await persistence.beginAuthoritativeMutation(stateWith(boardAt(0, 0)))
+    persistence.schedule(stateWith(boardAt(99, 1)))
+
+    for (const minute of [2, 3]) {
+      saved = { ...saved, revision: saved.revision + 1 }
+      expect(persistence.applyAuthoritativeSnapshot({
+        ...initial, revision: saved.revision, boards: { 'idea-one': boardAt(0, minute) },
+      })).toMatchObject({ status: 'applied' })
+    }
+    await persistence.finishAuthoritativeMutation()
+
+    expect(commitGuiProjection).toHaveBeenCalledTimes(1)
+    expect(commitGuiProjection.mock.calls[0]![0].boardReplacements['idea-one']?.cards).toEqual([noteAt(99)])
+  })
+
   it.each([
     ['missing', undefined],
     ['empty', ''],
