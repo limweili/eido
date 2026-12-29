@@ -247,6 +247,8 @@ export function profileRendererCheckpointPersistence(): ProfileRendererCheckpoin
     runSerializedCheckpoint: async (captureCurrentState, prepareForCheckpoint) => {
       for (let attempt = 0; attempt < 8; attempt += 1) {
         if (prepareForCheckpoint) await prepareForCheckpoint()
+        await shared.storeCatalogOpChain
+        shared.saveWaitingText()
         await waitForActiveProfileTransition()
         await shared.useGraph.getState().flushBackgroundIdeaWrites()
         const outcome = await enqueueCandidateCommit<
