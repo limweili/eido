@@ -85,6 +85,7 @@ describe('installed Profile startup surfaces', () => {
     await act(async () => finish(works))
     expect(screen.getByRole('alert')).toHaveTextContent(title)
     expect(screen.getByRole('alert')).toHaveTextContent(hint)
+    expect(screen.getByRole('alert')).toHaveTextContent('Your last change was not saved.')
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
     expect(deleteBoardAfterRefusedSave.mock.calls).toEqual([['photos']])
     useGraph.setState({
