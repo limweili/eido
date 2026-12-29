@@ -133,7 +133,7 @@ export type Receiver = Readonly<{ provider: AiProvider; model: string; at?: numb
 export function ImagesNotSent({ inputs, provider, model, at }: Receiver & { inputs: readonly FollowUpInput[] }) {
   useOpenRouterCatalog()
   const images = imagesNotSent(inputs.flatMap(input => input.assets ?? []), provider, model, at)
-  return images.length > 0 && <p className="reply-not-sent t-micro">
+  return images.length > 0 && <p className="reply-not-sent nowheel t-micro">
     {contextImagesNotSentLine(roomModelLabel(provider, model), [...new Set(images.map(image => image.name))])}
   </p>
 }

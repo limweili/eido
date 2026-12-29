@@ -149,7 +149,7 @@ describe('a follow-up on a Result', () => {
     models(true)
     const { ask, receipt } = await followUp()
     act(() => models())
-    expect(document.querySelector('.followup-ask')).toHaveTextContent(LINE)
+    expect(document.querySelector('.followup-ask .reply-not-sent.nowheel')).toHaveTextContent(LINE)
     await ask()
     expect(sent[2]!.images).toEqual([])
     expect(sent[2]!.instruction).toContain('cannot read pictures: "photo.png"')
@@ -360,6 +360,39 @@ describe('a Conversation', () => {
     await waitFor(() => expect(line()).toBe('Not sent, because Blind can’t read pictures: faint.png, own.png'))
     act(() => models(true))
     await waitFor(() => expect(line()).toBeUndefined())
+  })
+
+  it('follows a change while another answer is written, and reads the Board at most once a second then', () => {
+    vi.useFakeTimers()
+    try {
+      talk()
+      let reads = 0
+      const heavy = Object.defineProperty(picture('heavy.png'), 'dataUrl', { enumerable: true, get: () => { reads += 1; return 'data:image/png;base64,AAAA' } })
+      useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'faint' ? { ...item, assets: [heavy] } : item) }))
+      const write = (times: number) => {
+        let rounds = 0
+        for (let step = 0; step < times; step += 1) {
+          const before = reads
+          act(() => {
+            useGraph.setState({ outputs: [] })
+            vi.advanceTimersByTime(50)
+          })
+          if (reads > before) rounds += 1
+        }
+        return rounds
+      }
+      show(ConversationCard, 'talk')
+      expect(write(8)).toBe(1)
+      expect(screen.getByText(/heavy\.png/).closest('.nowheel')).toBeInTheDocument()
+      const rounds = write(60)
+      expect(rounds).toBeGreaterThan(0)
+      expect(rounds).toBeLessThanOrEqual(3)
+      act(() => useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'blind' ? { ...item, model: SEES } : item) })))
+      write(8)
+      expect(screen.queryByText(/^Not sent, because/)).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads no image while a Card is dragged', async () => {

@@ -31,6 +31,7 @@ const STYLE_LABEL: Record<ConversationStyle, string> = {
 }
 
 const READ_WHEN_QUIET_MS = 300
+const READ_WHILE_STREAMING_MS = 1000
 
 function useConversationImagesNotSent(id: string): readonly string[] {
   const catalog = useOpenRouterCatalog()
@@ -44,14 +45,18 @@ function useConversationImagesNotSent(id: string): readonly string[] {
         : []
       setLines((current) => current.join('\n') === next.join('\n') ? current : next)
     }
-    const readWhenQuiet = () => {
+    const readAfter = (wait: number) => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(read, READ_WHEN_QUIET_MS)
+      timer = window.setTimeout(() => {
+        timer = undefined
+        read()
+      }, wait)
     }
-    readWhenQuiet()
+    readAfter(READ_WHEN_QUIET_MS)
     const stop = useGraph.subscribe((state, before) => {
       if (state.cards !== before.cards || state.connections !== before.connections
-        || state.outputs !== before.outputs || state.settings !== before.settings) readWhenQuiet()
+        || state.settings !== before.settings) readAfter(READ_WHEN_QUIET_MS)
+      else if (state.outputs !== before.outputs && timer === undefined) readAfter(READ_WHILE_STREAMING_MS)
     })
     return () => {
       window.clearTimeout(timer)
@@ -267,7 +272,7 @@ export function ConversationCard({ id, selected, data }: NodeProps) {
             />
           </div>
         </div>
-        {imagesNotSent.length > 0 && <div className="conversation-not-sent t-hint">
+        {imagesNotSent.length > 0 && <div className="conversation-not-sent nowheel t-hint">
           {imagesNotSent.map((line) => <p key={line}>{line}</p>)}
         </div>}
         {error && <Callout tone="avoid" className="card-run-callout">{error}</Callout>}
