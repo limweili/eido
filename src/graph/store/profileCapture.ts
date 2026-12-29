@@ -442,6 +442,7 @@ export function resetGraphPersistenceForTests(): void {
   forgetRunsLeftRunning()
   shared.packagedHydrationApplySeq = 0
   shared.allBoardsReplacedCount = 0
+  shared.lastStagedDelete = Promise.resolve()
   shared.lastPersistenceSaveStatus = 'saved'
   shared.storeCatalogOpDepth = 0
   shared.storeCatalogOpChain = Promise.resolve()

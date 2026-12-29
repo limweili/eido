@@ -27,6 +27,7 @@ export const shared = {
   activeNativeTransferCount: 0,
   packagedHydrationApplySeq: 0,
   allBoardsReplacedCount: 0,
+  lastStagedDelete: Promise.resolve() as Promise<void>,
   lastPersistenceSaveStatus: 'saved' as ProfileRendererSaveStatus,
   storeCatalogOpDepth: 0,
   storeCatalogOpChain: Promise.resolve() as Promise<void>,

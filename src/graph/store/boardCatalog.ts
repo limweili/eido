@@ -744,19 +744,26 @@ export function createBoardCatalogActions(
       await runBrowserDelete()
     },
 
-    stageIdeaDelete: async (id) => {
-      await get().commitStagedIdeaDelete()
-      const idea = get().ideas.find((candidate) => candidate.id === id)
-      if (!idea) return
-      if (id === get().currentIdeaId) {
-        await get().deleteIdea(id)
-        return
+    stageIdeaDelete: (id) => {
+      const replacedCountAtCall = shared.allBoardsReplacedCount
+      const stage = async () => {
+        await get().commitStagedIdeaDelete()
+        if (replacedCountAtCall !== shared.allBoardsReplacedCount) return
+        const idea = get().ideas.find((candidate) => candidate.id === id)
+        if (!idea) return
+        if (id === get().currentIdeaId) {
+          await get().deleteIdea(id)
+          return
+        }
+        set({ pendingIdeaDelete: { id: idea.id, name: idea.name } })
+        ideaDeleteUndoTimer = setTimeout(() => {
+          ideaDeleteUndoTimer = null
+          void get().commitStagedIdeaDelete()
+        }, IDEA_DELETE_UNDO_MS)
       }
-      set({ pendingIdeaDelete: { id: idea.id, name: idea.name } })
-      ideaDeleteUndoTimer = setTimeout(() => {
-        ideaDeleteUndoTimer = null
-        void get().commitStagedIdeaDelete()
-      }, IDEA_DELETE_UNDO_MS)
+      const staged = shared.lastStagedDelete.then(stage)
+      shared.lastStagedDelete = staged.catch(() => undefined)
+      return staged
     },
 
     undoStagedIdeaDelete: () => {
