@@ -10,7 +10,7 @@ import { Button, IconButton, Tooltip } from '../ui/primitives'
 import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
 import { cleanCliPage } from './cleanCliPage'
-import { CliPreviewText, drawSelectedText, showTextPlace, textPlace, type TextPlace } from './CliPreviewText'
+import { CliPreviewText, drawSelectedText, placeAfterScroll, returnToPlace, showTextPlace, textPlace, type TextPlace } from './CliPreviewText'
 import {
   cliPreviewState,
   cliWorkFileName,
@@ -240,9 +240,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
     const text = node?.querySelector('.cli-preview__text--long')
     if (!node || !text) return
     const drawn = new ResizeObserver(() => {
-      if (place.text?.end) node.scrollTop = node.scrollHeight
-      else if (place.text) showTextPlace(node, place.text)
-      place.text = textPlace(node)
+      place.text = place.text ? returnToPlace(node, place.text) : textPlace(node)
     })
     drawn.observe(text)
     const drawSelected = () => drawSelectedText(node)
@@ -317,7 +315,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
         const node = event.currentTarget
         if (showSource) place.sourceTop = node.scrollTop
         else place.previewTop = node.scrollTop
-        place.text = textPlace(node) ?? place.text
+        place.text = placeAfterScroll(node, place.text) ?? place.text
         place.left = node.scrollLeft
       }}
     >

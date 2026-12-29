@@ -76,6 +76,14 @@ for (const [name, make] of Object.entries({
   })
 }
 
+for (const [name, start] of Object.entries({ 'Samaritan and Mandaic': 0x800, 'Limbu and Tai Le': 0x1900 })) {
+  test('the app keeps responding to mixed letters of ' + name + ', which have no fast font', async ({ page }) => {
+    const plain = await show(page, code + '.repeat(7000)')
+    const letters = `Array.from({ length: 180000 }, (_, i) => String.fromCharCode(${start} + i * 37 % 128) + (i % 8 ? '' : ' ')).join('')`
+    expect((await showWithFontsReady(page, letters + ` + 'word '.repeat(25000)`)).longest).toBeLessThan(plain.longest * 15)
+  })
+}
+
 const code = `'export function total(rows: number[]) {\\n\\treturn rows.reduce((sum, row) => sum + row, 0) // a line that is long enough to wrap in a narrow panel\\n}\\n\\n'`
 
 for (const [name, make] of Object.entries({
@@ -90,19 +98,21 @@ for (const [name, make] of Object.entries({
 }
 
 for (const [name, make] of Object.entries({
-  'Hindi letters': `'क्षि'.repeat(5000)`,
-  'Chinese and Latin letters': `'a语'.repeat(100000)`,
+  'long Hindi words': `'क्षि'.repeat(5000)`,
+  'Hindi text': `'हिन्दी में abc '.repeat(22000)`,
+  'Chinese and Latin letters': `'a语'.repeat(75000)`,
   'short lines': `'a\\n'.repeat(199000)`,
 })) {
-  test('the app keeps responding to a file just below the limit of ' + name, async ({ page }) => {
-    expect((await showWithFontsReady(page, make)).longest).toBeLessThan(500)
+  test('a file just below the limit is not much slower than plain code: ' + name, async ({ page }) => {
+    const plain = await show(page, code + '.repeat(7000)')
+    expect((await showWithFontsReady(page, make)).longest).toBeLessThan(plain.longest * 6)
   })
 }
 
 for (const [name, make] of Object.entries({
   'a long code file, also the part that is not drawn yet': code + '.repeat(1700)',
   'one line that is longer than a piece': `'word 语 '.repeat(3000) + 'end'`,
-  'a long Hindi file': `'हिन्दी में abc\\n'.repeat(4000)`,
+  'a long Hindi file': `'हिन्दी में abc\\n'.repeat(4000) + 'क'.repeat(20001)`,
 })) {
   test('copies in full: ' + name, async ({ page }) => {
     const result = await show(page, make)
@@ -117,8 +127,8 @@ async function openPanel(page: Page) {
     const [{ CliWork }, { OverlayProvider }, { createElement }, { createRoot }] = await Promise.all([
       load('/src/canvas/CliWork.tsx'), load('/src/ui/overlays/index.ts'), load('/@id/react').then(module => module.default), load('/@id/react-dom/client').then(module => module.default),
     ])
-    const code = Array.from({ length: 2500 }, (_, i) => `  const value${i} = rows.reduce((sum, row) => sum + row, ${i}) // यह एक छोटी टिप्पणी है and it is long enough to wrap\n`).join('')
-    const chinese = ('语言'.repeat(40) + '\n').repeat(1300)
+    const code = Array.from({ length: 2500 }, (_, i) => `  const value${i} = rows.reduce((sum, row) => sum + row, ${i}) // यह एक छोटी टिप्पणी है and it is long enough to wrap\n`).join('') + 'क'.repeat(20_001) + '\n'
+    const chinese = 'क'.repeat(20_001) + '\n' + ('语言'.repeat(40) + '\n').repeat(1300)
     const root = document.body.appendChild(document.createElement('div'))
     root.id = 'answer'
     root.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:9999;width:300px;background:white'
@@ -237,30 +247,58 @@ test('text selected with clicks is copied and dragged out in full', async ({ pag
   expect(await copied()).toBe(text)
 })
 
-test('selecting past the top edge after a jump keeps the view and the selection near the reader', async ({ page }) => {
-  const { body, settle, line, selected } = await openPanel(page)
+for (const parts of [[0.5], [0.3, 0.5, 0.7]]) {
+  test('selecting past the top edge after a jump to ' + parts.join(', then ') + ', or all, keeps the view', async ({ page }) => {
+    const { body, settle, line, selected } = await openPanel(page)
+    await settle()
+    const { x, y } = (await body.boundingBox())!
+    const number = async () => Number(/value(\d+)/.exec(await line())![1])
+    for (const part of parts) {
+      await body.evaluate((node, part) => { node.scrollTop = node.scrollHeight * part }, part)
+      await settle()
+      const read = await number()
+      await page.mouse.move(x + 90, y + 400)
+      await page.mouse.down()
+      await page.mouse.move(x + 90, y + 100, { steps: 4 })
+      await page.mouse.move(x + 90, y - 15, { steps: 2 })
+      await page.waitForTimeout(300)
+      await page.mouse.move(x + 90, y + 100)
+      await page.mouse.up()
+      await settle()
+      expect(Math.abs(await number() - read)).toBeLessThan(60)
+      expect((await selected()).length).toBeLessThan(10_000)
+    }
+    await body.evaluate(node => { node.scrollTop = node.scrollHeight * 0.8 })
+    await settle()
+    const read = await number()
+    await page.keyboard.press('Control+a')
+    await settle()
+    expect(await number()).toBe(read)
+  })
+}
+
+test('selecting to the end or the start of a long file with the keyboard moves the view as in a short one', async ({ page }) => {
+  const { body, settle, line, fromEnd } = await openPanel(page)
   await settle()
   const { x, y } = (await body.boundingBox())!
-  const number = async () => Number(/value(\d+)/.exec(await line())![1])
-  await body.evaluate(node => { node.scrollTop = node.scrollHeight * 0.5 })
+  const jumpAndSelect = async () => {
+    await body.evaluate(node => { node.scrollTop = node.scrollHeight * 0.5 })
+    await settle()
+    await page.mouse.move(x + 190, y + 300)
+    await page.mouse.down()
+    await page.mouse.move(x + 90, y + 330, { steps: 3 })
+    await page.mouse.up()
+    await settle()
+  }
+  await jumpAndSelect()
+  await page.keyboard.press('Control+Shift+End')
   await settle()
-  const read = await number()
-  await page.mouse.move(x + 90, y + 400)
-  await page.mouse.down()
-  await page.mouse.move(x + 90, y + 100, { steps: 4 })
-  await page.mouse.move(x + 90, y - 15, { steps: 2 })
-  await page.waitForTimeout(300)
-  await page.mouse.move(x + 90, y + 100)
-  await page.mouse.up()
+  expect(await fromEnd()).toBeLessThan(100)
+  await jumpAndSelect()
+  const read = await line()
+  await page.keyboard.press('Control+Shift+Home')
   await settle()
-  expect(Math.abs(await number() - read)).toBeLessThan(60)
-  expect((await selected()).length).toBeLessThan(10_000)
-  await body.evaluate(node => { node.scrollTop = node.scrollHeight * 0.8 })
-  await settle()
-  const before = await number()
-  await page.keyboard.press('Control+a')
-  await settle()
-  expect(await number()).toBe(before)
+  expect(await line()).toBe(read)
 })
 
 for (const [name, note] of Object.entries({ 'an ordinary': 'é', 'a long Hindi': 'यह एक छोटी टिप्पणी है ' })) {
