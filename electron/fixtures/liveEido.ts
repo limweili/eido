@@ -76,6 +76,7 @@ export function onEachProfileMessage(step: typeof eachMessage) {
 }
 
 export const boardFile = () => path.join(root, 'board.eido')
+export const backupFile = () => path.join(root, 'backup.eido')
 
 export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
   chooseExportFile = choose
@@ -184,6 +185,7 @@ async function startEido() {
     choosePortableExportPath: () => chooseExportFile(),
     chooseIdeaExportPath: () => chooseExportFile(),
     choosePortableImportPath: async () => boardFile(),
+    choosePortableRestorePath: async () => backupFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
   })
   const route = withStepAroundEachMessage(() => eachMessage(), async (request: ProfileBridgeRequest) => {

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it } from 'vitest'
 import {
   agentAddsNote,
+  backupFile,
   boardFile,
   expectSavedAndKeptAfterRestart,
   onEachProfileMessage,
@@ -86,5 +87,36 @@ it.each(ACTIONS.flatMap((action) => [0, 1, 2, 3, 4].map((message) => [...action,
     await expectAllDone([...names])
     await store().loadIdea('first')
     expect(store().cards).toHaveLength(cards + 1)
+  },
+)
+
+const RESTORES: [string, (earlierCopyId: string) => Promise<boolean>][] = [
+  ['a backup', () => store().restoreFullBackupFromNative()],
+  ['an earlier copy', (earlierCopyId) => store().restoreEarlierCopy(earlierCopyId)],
+]
+
+it.each(RESTORES.flatMap((restore) => [0, 1, 2, 3, 4].map((message) => [...restore, message] as const)))(
+  'restores %s after the agent edit that runs when the user asks for it',
+  async (_name, restore, message) => {
+    whenChoosingAnExportFile(async () => backupFile())
+    expect(await store().exportFullBackup()).toBe(true)
+    expect(await store().restoreFullBackupFromNative()).toBe(true)
+    const [earlierCopy] = await store().listEarlierCopies()
+    await store().createIdea('Made after the backup')
+    await store().loadIdea('first')
+    await save()
+    let messages = 0
+    let restored: Promise<boolean> | undefined
+    onEachProfileMessage(async () => {
+      if (messages === message) restored = restore(earlierCopy!.id)
+      messages += 1
+      await new Promise((resolve) => { setImmediate(resolve) })
+    })
+    await agentAddsNote('first')
+    expect(await (restored ?? restore(earlierCopy!.id))).toBe(true)
+    onEachProfileMessage(() => undefined)
+
+    await expectAllDone(['first', 'second'])
+    expect(store().cards.map(({ id }) => id)).toEqual(['first-note'])
   },
 )
