@@ -106,6 +106,7 @@ describe('packaged preload boundary', () => {
       'eidoWorkspaces',
       'eidoCliSetup',
       'eidoCliMcp',
+      'eidoClosing',
     ])
     const setup = electronBoundary.exposed.find(([name]) => name === 'eidoCliSetup')?.[1] as object
     expect(Object.isFrozen(setup)).toBe(true)

@@ -8,6 +8,7 @@ import { PROFILE_REVIEW_MODEL } from '../shared/profileReviewPolicy'
 import { words } from '../shared/words'
 import {
   cancelConversation,
+  stopAllConversations,
   makeConversationVariations,
   runAgentConversation,
   runConversation,
@@ -773,15 +774,16 @@ describe('runConversation - failure and cancel keep a Provisional Version', () =
       expect(version.transcript).toMatchObject([{ text: 'partial', streaming: false }])
     })
 
-    it('does not end the answer when the person opens another Board', async () => {
+    it('does not end the answer when the person opens another Board and stops a Card with the same id there', async () => {
       board('Solo')
       useGraph.setState({ currentIdeaId: 'one' })
       let answerEnded: boolean | undefined
       const stream: ConversationStream = async (_instruction, options) => {
-        const { cards, outputs } = useGraph.getState()
-        useGraph.setState({ currentIdeaId: 'two', cards: [], outputs: [] })
+        const { cards, outputs, runs } = useGraph.getState()
+        useGraph.setState({ currentIdeaId: 'two', cards: [], outputs: [], runs: [] })
+        cancelConversation('conv')
         answerEnded ??= options.signal?.aborted
-        useGraph.setState({ currentIdeaId: 'one', cards, outputs })
+        useGraph.setState({ currentIdeaId: 'one', cards, outputs, runs })
         options.onChunk('reply')
         return 'reply'
       }
@@ -1428,6 +1430,53 @@ describe('runConversation with a changed Group', () => {
     expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
   })
 
+  it('asks for no answer when Eido closes while a Group is compacted', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async (_instruction, options) => {
+      void stopAllConversations()
+      options.onChunk('SUMMARY')
+      return 'SUMMARY'
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream }))
+      .toMatchObject({ ok: true, status: 'canceled' })
+    expect(compactionStream).toHaveBeenCalledOnce()
+    expect(fake.instructions).toEqual([])
+  })
+
+  it('ends quietly when the Result is deleted right after a variation finishes', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const stopWatching = useGraph.subscribe((state) => {
+      if (!state.runs.some(({ kind, status }) => kind === 'conversation' && status === 'done')) return
+      stopWatching()
+      queueMicrotask(deleteResult)
+    })
+    expect(await makeConversationVariations('conv', 3, { stream: fake.stream, compactionStream: shortening(() => {}) }))
+      .toMatchObject({ ok: true, status: 'canceled' })
+    expect(fake.instructions).toHaveLength(1)
+    expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
+  })
+
+  it('still says why a variation failed when the Result is deleted right after the failure', async () => {
+    changedGroup()
+    const fake = fakeStream()
+    const stream: ConversationStream = (instruction, options) => {
+      if (fake.instructions.length) throw new Error('Synthetic failure')
+      return fake.stream(instruction, options)
+    }
+    const deleted = vi.fn(deleteResult)
+    const stopWatching = useGraph.subscribe((state) => {
+      if (!state.runs.some(({ kind, status }) => kind === 'conversation' && status === 'failed')) return
+      stopWatching()
+      queueMicrotask(deleted)
+    })
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream: shortening(() => {}) }))
+      .toMatchObject({ ok: false, reason: 'failed' })
+    expect(deleted).toHaveBeenCalledOnce()
+    expect(useGraph.getState().cards.some(({ kind }) => kind === 'result')).toBe(false)
+  })
+
   it('says why it ends when another Board is opened while a Group is compacted for the next variation', async () => {
     changedGroup()
     const fake = fakeStream()
@@ -1441,7 +1490,7 @@ describe('runConversation with a changed Group', () => {
       editKept()
       return reply
     }
-    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationVersionsKept' })
     expect(fake.instructions).toHaveLength(1)
   })
 
@@ -1463,6 +1512,58 @@ describe('runConversation with a changed Group', () => {
     expect(compactionStream).toHaveBeenCalledTimes(2)
     expect(compactionStream.mock.calls[1]![0]).toContain('LONG-ONE')
     expect(fake.instructions).toEqual([])
+  })
+
+  it('leaves no empty Result when it is stopped while a Card is shortened', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({ connections: state.connections.filter(({ id }) => id !== 'c-facts') }))
+    longCard('one', 'LONG-ONE')
+    const fake = fakeStream()
+    const compactionStream = shortening(() => cancelConversation('conv'))
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toEqual({ ok: true, status: 'canceled', artifacts: [] })
+    expect(compactionStream).toHaveBeenCalledTimes(1)
+    expect(fake.instructions).toEqual([])
+    expect(useGraph.getState().runs).toEqual([])
+  })
+
+  it('says that the Board changed when the Conversation Card is deleted and the summary then fails', async () => {
+    changedGroup()
+    const compactionStream = vi.fn<CompletionStream>(async () => {
+      useGraph.getState().deleteCard('conv')
+      throw new AiError('unreachable')
+    })
+    expect(await runConversation('conv', { stream: fakeStream().stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+  })
+
+  it('goes on with a compacted Group when another Board is opened while a speaker gets its name', async () => {
+    changedGroup()
+    useGraph.setState((state) => ({
+      currentIdeaId: 'one', cards: state.cards.map((item) => item.id === 'solo' ? { ...item, title: '' } : item),
+    }))
+    const fake = fakeStream()
+    await runConversation('conv', {
+      stream: fake.stream, compactionStream: compaction('NEW SUMMARY'),
+      generateSpeakerName: async () => {
+        useGraph.setState({ currentIdeaId: 'two', cards: [], connections: [], outputs: [], runs: [] })
+        return 'Critic'
+      },
+    })
+    expect(fake.instructions).toHaveLength(1)
+  })
+
+  it('stops only the Conversation of the Board that is named, not the one of the open Board', () => {
+    changedGroup()
+    useGraph.setState({ currentIdeaId: 'two' })
+    const { runId } = useGraph.getState().beginConversationRun('conv', {
+      model: 'synthetic-model', usedCardIds: [], usedConnectionIds: [], conversation: {
+        settings: { topic: '', style: 'debate', turnsPerParticipant: 1 }, participants: [], sharedContext: [], topLevelMods: [], turns: [],
+      },
+    })
+    const status = () => useGraph.getState().runs.find(({ id }) => id === runId)?.status
+    cancelConversation('conv', 'one')
+    expect(status()).toBe('running')
+    cancelConversation('conv', 'two')
+    expect(status()).toBe('canceled')
   })
 
   it('does not call another fault a changed Board', async () => {
@@ -1780,7 +1881,7 @@ describe('runConversation with a changed Group', () => {
     const fake = fakeStream()
     const run = runConversation('conv', { stream: fake.stream })
     useGraph.setState({ currentIdeaId: 'other-board' })
-    expect(await run).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await run).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
     expect(fake.instructions).toEqual([])
     expect(useGraph.getState().runs).toEqual([])
   })
@@ -1827,7 +1928,22 @@ describe('runConversation with a changed Group', () => {
       queueMicrotask(() => useGraph.setState({ currentIdeaId: 'other-board' }))
       return 'NEW SUMMARY'
     })
-    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
+    expect(fake.instructions).toEqual([])
+  })
+
+  it.each([
+    ['a missing connection', new AiError('unreachable'), { reason: 'failed', group: { label: 'Facts', cause: words.errNoConnection } }],
+    ['a refused key', new AiError('bad-key'), { reason: 'failed', group: { label: 'Facts', cause: words.errKeyRefused } }],
+    ['an unknown error', new Error('unknown'), { reason: 'board-left', message: 'conversationBoardLeft' }],
+  ])('gives the true reason when the summary fails because of %s after another Board is opened', async (_what, error, reason) => {
+    changedGroup()
+    const fake = fakeStream()
+    const compactionStream = vi.fn<CompletionStream>(async () => {
+      useGraph.setState({ currentIdeaId: 'other-board', cards: [], connections: [], outputs: [], runs: [] })
+      throw error
+    })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, ...reason })
     expect(fake.instructions).toEqual([])
   })
 

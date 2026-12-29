@@ -10,6 +10,7 @@ import {
   useGraph,
 } from '../src/graph/store'
 import { flushDeferredPackagedProfileState, profileRendererCheckpointPersistence } from '../src/graph/store/profileCapture'
+import { runConversation } from '../src/brain/conversationRunner'
 import { ASK_V3_META_KEY } from '../src/brain/askMode'
 import type { Card, SavedBoard } from '../src/graph/types'
 import { PROFILE_OPENING_MARGIN_BYTES, PROFILE_ROOM_BYTES, profileRoomUsed } from '../src/persistence/profileRoom'
@@ -270,6 +271,36 @@ it.each([
   expect(await eido.save()).toBeNull()
   await eido.quit()
 }, 60_000)
+
+it('tells the person when an answer for a closed Board does not fit any more', async () => {
+  const boards = { talking: board([note('typed', 'x')]), other: board([note('long', 'w'.repeat(1_000))]) }
+  const { root, used } = await savedProfile(boards)
+  const eido = await start(root, boards)
+  useGraph.setState(({ settings }) => ({
+    settings: { ...settings, apiKey: 'synthetic-key', model: 'synthetic-model', models: ['synthetic-model'] },
+  }))
+  const conversation = store().addCard('conversation', { x: 0, y: 500 })
+  const speaker = store().addCard('askAi', { x: 500, y: 500 })
+  store().setCardTitle(speaker, 'One')
+  useGraph.setState({ connections: [{
+    id: 'speaks', from: { cardId: speaker }, to: { cardId: conversation }, strength: 'strong', polarity: 'helps', role: 'feeds',
+  }] })
+  let requests = 0
+  const outcome = await runConversation(conversation, {
+    rounds: 3,
+    stream: async (_instruction, { onChunk }) => {
+      requests += 1
+      if (requests === 1) await store().loadIdea('other')
+      else limitTo(used)
+      onChunk('w'.repeat(requests === 1 ? 10 : 200_000))
+      return ''
+    },
+  })
+  expect(outcome).toMatchObject({ status: 'canceled' })
+  expect(requests).toBe(2)
+  expect(store()).toMatchObject({ profileStartupState: 'failed', profileStartupErrorKind: 'too-large' })
+  expect(JSON.stringify((await eido.saved()).boards.talking!.outputs)).toContain('wwwwwwwwww')
+})
 
 it('can delete the only Board at the exact size that opens', async () => {
   const boards = { only: board([note('long', 'w'.repeat(5_000))]) }

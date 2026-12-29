@@ -113,7 +113,7 @@ export function assertTrustedProfileAgentBarrierAck(
   return assertProfileAgentBarrierWireAck(args[0])
 }
 
-function isTrustedRendererBridgeRequest(
+export function isTrustedRendererBridgeRequest(
   event: RendererBridgeEvent,
   trustedContents: RendererBridgeWebContents,
   args: readonly unknown[],

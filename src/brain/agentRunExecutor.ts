@@ -21,13 +21,16 @@ import {
   type ConversationOutcome,
   type ConversationStream,
 } from './conversationRunner'
-import { useGraph } from '../graph/store'
+import { closedBoard, useGraph } from '../graph/store'
 import { chosenVersion, isCutOffVersion } from '../graph/graphHelpers'
 import type { SavedBoard } from '../graph/types'
 
 export type AgentRunExecutorFailure =
   | 'live-required'
   | 'idea-not-live'
+  | 'board-left'
+  | 'board-deleted'
+  | 'not-saved'
   | 'plan-changed'
   | 'credential-unavailable'
   | 'execution-failed'
@@ -73,7 +76,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     execute,
     cancelActive(): void {
       if (!active) return
-      if (active.kind === 'conversation') cancelConversation(active.cardId)
+      if (active.kind === 'conversation') cancelConversation(active.cardId, active.ideaId)
       else cancelAiRun(active.cardId, active.ideaId)
     },
   })
@@ -83,6 +86,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     if (authorityFailure) return failed(authorityFailure)
 
     const baseline = options.readLiveBoard()
+    if (baseline.ideaId !== request.ideaId) return failed('idea-not-live')
     if (!sameAdmission(request.admission, baseline.board, request.ideaId, request.targetCardId)) {
       return failed('plan-changed')
     }
@@ -102,7 +106,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         guardFailure = authority
         return false
       }
-      const current = options.readLiveBoard().board
+      const current = boardOf(request)!
       if (!validateExactArtifacts(current, inFlightArtifacts, request.actor)) {
         guardFailure = 'plan-changed'
         return false
@@ -143,7 +147,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
         guardFailure = authority
         return false
       }
-      const current = options.readLiveBoard().board
+      const current = boardOf(request)!
       if (!recordOwnedArtifactChanges(current, outcomeArtifacts, request.actor, ownedChanges)) {
         guardFailure = 'plan-changed'
         return false
@@ -203,9 +207,14 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     const conversationSchedule = schedule
     for (const step of conversationSchedule.runs) {
       if (!guard(artifacts, false)) return finishFailure(guardFailure ?? 'plan-changed')
+      if (options.readLiveBoard().ideaId !== request.ideaId) return finish('failed', 'board-left')
       executedStepIds.push(step.stepId)
       const outcome = await runConversation(step, request, conversationSchedule.plan)
       if (!settle(outcome.artifacts)) return finishFailure(guardFailure ?? 'plan-changed')
+      if (!outcome.ok && outcome.reason === 'board-left') {
+        executedStepIds.pop()
+        return finish('failed', 'board-left')
+      }
       const terminal = terminalFromConversation(outcome, guardFailure)
       if (terminal) return finish(terminal.status, terminal.failure)
     }
@@ -231,7 +240,7 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
           executedStepIds: Object.freeze([...executedStepIds]),
           reusedStepIds: Object.freeze([...request.admission.reusedStepIds]),
           artifacts: Object.freeze([]),
-          failure,
+          failure: failure === 'idea-not-live' && schedule.targetKind === 'conversation' ? 'board-deleted' : failure,
         })
       }
       return finish('failed', failure)
@@ -297,7 +306,13 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
       return 'live-required'
     }
     if (!live) return 'live-required'
-    return options.readLiveBoard().ideaId === request.ideaId ? undefined : 'idea-not-live'
+    return boardOf(request) ? undefined : 'idea-not-live'
+  }
+
+  function boardOf({ ideaId, admission }: AgentRunExecutionRequest): SavedBoard | undefined {
+    const live = options.readLiveBoard()
+    if (live.ideaId === ideaId) return live.board
+    return admission.schedule.targetKind === 'conversation' ? closedBoard(ideaId) : undefined
   }
 }
 
@@ -329,6 +344,8 @@ function terminalFromConversation(
         ? 'credential-unavailable'
         : outcome.reason === 'plan-changed'
         ? guardFailure ?? 'plan-changed'
+        : outcome.reason === 'not-saved'
+        ? 'not-saved'
         : 'execution-failed',
     }
   }

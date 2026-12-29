@@ -39,6 +39,18 @@ export function publicMessages(transcript: TranscriptMessage[]): TranscriptMessa
   return transcript.filter((m) => !m.streaming)
 }
 
+export function withRoundMessages(
+  transcript: readonly TranscriptMessage[],
+  round: readonly TranscriptMessage[],
+): TranscriptMessage[] {
+  const written = new Map(round.map((message) => [message.id, message]))
+  const shown = new Set(transcript.map(({ id }) => id))
+  return [
+    ...transcript.map((message) => written.get(message.id) ?? message),
+    ...round.filter(({ id }) => !shown.has(id)),
+  ]
+}
+
 export function participantTurnCount(
   transcript: TranscriptMessage[],
   participantCardId: string,

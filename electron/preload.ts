@@ -32,6 +32,7 @@ import {
 import {
   createInstalledLinkPreviewBridge,
 } from './linkPreviewContract'
+import { CONVERSATION_STOP_CHANNEL, createConversationStopBridge } from './conversationStopBridgeContract'
 import { createInstalledUpdateBridge, UPDATE_BRIDGE_CHANNEL } from './updateBridgeContract'
 
 contextBridge.exposeInMainWorld('eidoDesktop', true)
@@ -82,6 +83,13 @@ if (!hasProfileReviewPolicyMarker(window.location?.href ?? '')) {
 contextBridge.exposeInMainWorld(
   'eidoCliMcp',
   createInstalledEidoCliMcpBridge((channel, request) => ipcRenderer.invoke(channel, request)),
+)
+contextBridge.exposeInMainWorld(
+  'eidoClosing',
+  createConversationStopBridge(
+    (listener) => { ipcRenderer.on(CONVERSATION_STOP_CHANNEL, (_event, token: unknown) => listener(token)) },
+    (token) => ipcRenderer.send(CONVERSATION_STOP_CHANNEL, token),
+  ),
 )
 
 ipcRenderer.on(PROFILE_BRIDGE_CHANNEL, (_event, candidate: unknown) => {
