@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { followUpImagesNotSent } from '../src/brain/followUpImagesNotSent'
 import { createProfileRendererPersistence } from '../src/graph/profileRendererPersistence'
 import { configureGraphPersistence, resetGraphPersistenceForTests, useGraph } from '../src/graph/store'
 import { captureCurrentProfileRendererCommitState } from '../src/graph/store/profileCapture'
@@ -423,5 +424,26 @@ it('redoes every undone Connection after an agent Run started in the open app', 
   store().redo()
 
   expect(connectionIds()).toEqual(expect.arrayContaining([...first, ...second]))
+  await expectBoardToReachDisk()
+})
+
+it.each([[[]], [['photo.png']]])('takes back a follow-up question, and moves no Card, after an agent edit when the images not sent are %j', async (names) => {
+  const { versionId } = await ask('user')
+  const resultId = store().outputs[0]!.resultCardId
+  drag({ id: resultId, position: { x: 300, y: 600 } })
+  const message = { text: 'What is on it?', createdAt: AT, status: 'complete' as const }
+  await store().beginFollowUpTurn(
+    versionId, { ...message, id: 'question', role: 'user' }, { ...message, id: 'answer', role: 'assistant', status: 'streaming' }, names,
+  )
+  store().finishFollowUpMessage(versionId, 'answer', 'complete')
+  expect(followUpImagesNotSent(cardById(resultId), message)).toEqual(names.length ? names : undefined)
+  await persistence.flush()
+  await agentAddsNote()
+
+  store().undo()
+  store().undo()
+  expect(store().outputs[0]!.versions[0]!.followUpThread).toBeUndefined()
+  expect(cardById(resultId)!.position).toEqual({ x: 300, y: 600 })
+  expect(cardById(resultId)).not.toHaveProperty('meta')
   await expectBoardToReachDisk()
 })

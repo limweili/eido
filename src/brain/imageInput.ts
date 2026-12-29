@@ -4,17 +4,18 @@ import { getOpenRouterCatalogSnapshot } from './openRouterCatalog'
 
 const MODEL_LIST_TRUSTED_MS = 30 * 24 * 60 * 60 * 1000
 
-export function readsNoImages(provider: AiProvider, model: string, at = Date.now()): boolean {
+export function readsNoImages(provider: AiProvider, model: string): boolean {
   if (provider !== 'openrouter') return false
   const { byId, fetchedAt } = getOpenRouterCatalogSnapshot()
-  return byId.get(model)?.supportsVision === false && at - fetchedAt < MODEL_LIST_TRUSTED_MS
+  const age = Date.now() - fetchedAt
+  return byId.get(model)?.supportsVision === false && age >= 0 && age < MODEL_LIST_TRUSTED_MS
 }
 
 export function imagesNotSent<T extends { kind: string }>(
-  assets: readonly T[], provider: AiProvider, model: string, at?: number,
+  assets: readonly T[], provider: AiProvider, model: string,
 ): T[] {
   const images = assets.filter((asset) => asset.kind === 'image')
-  return images.length && readsNoImages(provider, model, at) ? images : []
+  return images.length && readsNoImages(provider, model) ? images : []
 }
 
 const NOT_SENT = '\n\n(Not sent because this model cannot read pictures: '
@@ -24,7 +25,11 @@ type Outgoing<T> = Readonly<{ instruction: string; assets: T[] }>
 export function withoutImagesNotSent<T extends { kind: string; name: string }>(
   prompt: Outgoing<T>, provider: AiProvider, model: string,
 ): Outgoing<T> {
-  const notSent = new Set(imagesNotSent(prompt.assets, provider, model))
+  return withoutImages(prompt, imagesNotSent(prompt.assets, provider, model))
+}
+
+export function withoutImages<T extends { name: string }>(prompt: Outgoing<T>, images: readonly T[]): Outgoing<T> {
+  const notSent = new Set(images)
   if (!notSent.size) return prompt
   return {
     instruction: `${prompt.instruction}${NOT_SENT}${quotedNames([...notSent].map((asset) => asset.name))}.)`,

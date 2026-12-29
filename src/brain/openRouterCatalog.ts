@@ -629,6 +629,8 @@ export function useOpenRouterCatalog(): OpenRouterCatalogSnapshot {
   )
 }
 
+const isWithin = (time: number, now: number, interval: number) => time > 0 && time <= now && now - time < interval
+
 export function ensureOpenRouterCatalogFresh(
   options: Readonly<{ force?: boolean; now?: number }> = {},
 ): Promise<void> {
@@ -638,10 +640,10 @@ export function ensureOpenRouterCatalogFresh(
 
   const current = readCache()
   if (!force) {
-    if (current.fetchedAt > 0 && current.models.length > 0 && now - current.fetchedAt < CATALOG_REFRESH_INTERVAL_MS) {
+    if (current.models.length > 0 && isWithin(current.fetchedAt, now, CATALOG_REFRESH_INTERVAL_MS)) {
       return Promise.resolve()
     }
-    if (current.attemptedAt > 0 && now - current.attemptedAt < CATALOG_RETRY_INTERVAL_MS) {
+    if (isWithin(current.attemptedAt, now, CATALOG_RETRY_INTERVAL_MS)) {
       return Promise.resolve()
     }
   }

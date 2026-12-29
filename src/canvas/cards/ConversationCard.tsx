@@ -1,13 +1,14 @@
 import type { NodeProps } from '@xyflow/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { shallow } from 'zustand/shallow'
 import { useGraph } from '../../graph/store'
 import { cardTextFromBlocks } from '../../graph/graphHelpers'
 import { cancelConversation } from '../../brain/conversationRunner'
 import { conversationImagesNotSent, conversationReadsNoImages } from '../../brain/conversationCompiler'
 import { startConversation } from '../../brain/conversationStarts'
 import { useOpenRouterCatalog } from '../../brain/openRouterCatalog'
-import { CONVERSATION_STYLES, type ConversationStyle } from '../../graph/types'
+import { CONVERSATION_STYLES, type Card, type ConversationStyle } from '../../graph/types'
 import { contextImagesNotSentLine, words } from '../../shared/words'
 import { Button, Callout, Picker, StateWord, Stepper } from '../../ui/primitives'
 import { canEditSelectedCard, dragBlockingClass, useRelativeScrollPosition, useWheelGate } from '../cardInteraction'
@@ -31,13 +32,18 @@ const STYLE_LABEL: Record<ConversationStyle, string> = {
 }
 
 const READ_WHEN_QUIET_MS = 300
-const READ_WHILE_STREAMING_MS = 1000
+const READ_AT_LATEST_MS = 1000
+
+const onlyMoved = (cards: readonly Card[], before: readonly Card[]) => cards.every((card, index) => (
+  card === before[index] || shallow({ ...card, position: undefined }, { ...before[index], position: undefined })
+))
 
 function useConversationImagesNotSent(id: string): readonly string[] {
   const catalog = useOpenRouterCatalog()
   const [lines, setLines] = useState<readonly string[]>([])
   useEffect(() => {
     let timer: number | undefined
+    let readBy = Infinity
     const read = () => {
       const next = conversationReadsNoImages(useGraph.getState(), id)
         ? conversationImagesNotSent(boardSnapshotNow(), id)
@@ -45,18 +51,20 @@ function useConversationImagesNotSent(id: string): readonly string[] {
         : []
       setLines((current) => current.join('\n') === next.join('\n') ? current : next)
     }
-    const readAfter = (wait: number) => {
+    const readWhenQuiet = () => {
       window.clearTimeout(timer)
       timer = window.setTimeout(() => {
-        timer = undefined
+        readBy = Infinity
         read()
-      }, wait)
+      }, Math.min(READ_WHEN_QUIET_MS, readBy - Date.now()))
     }
-    readAfter(READ_WHEN_QUIET_MS)
+    readWhenQuiet()
     const stop = useGraph.subscribe((state, before) => {
-      if (state.cards !== before.cards || state.connections !== before.connections
-        || state.settings !== before.settings) readAfter(READ_WHEN_QUIET_MS)
-      else if (state.outputs !== before.outputs && timer === undefined) readAfter(READ_WHILE_STREAMING_MS)
+      const changed = state.connections !== before.connections || state.outputs !== before.outputs
+        || state.settings !== before.settings
+      if (!changed && state.cards === before.cards) return
+      if (changed || !onlyMoved(state.cards, before.cards)) readBy = Math.min(readBy, Date.now() + READ_AT_LATEST_MS)
+      readWhenQuiet()
     })
     return () => {
       window.clearTimeout(timer)

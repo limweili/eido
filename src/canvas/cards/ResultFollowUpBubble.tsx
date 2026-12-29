@@ -11,13 +11,13 @@ import { RunToolTrail } from './RunToolTrail'
 export type RenderedFollowUpMessage = {
   message: FollowUpMessage
   html: string
-  sentInputs?: readonly FollowUpInput[]
+  imagesNotSent?: readonly string[]
 }
 
 export const FollowUpBubble = memo(function FollowUpBubble({
   message,
   html,
-  sentInputs,
+  imagesNotSent,
   copied,
   onResend,
   onCopy,
@@ -28,8 +28,8 @@ export const FollowUpBubble = memo(function FollowUpBubble({
   onCopy: (message: FollowUpMessage) => Promise<void>
   onTurnIntoNote: (message: FollowUpMessage) => void
 }) {
-  const receiver = message.role === 'user' && message.provider && message.model
-    ? { provider: message.provider, model: message.model, at: Date.parse(message.createdAt) } : undefined
+  const notSent = imagesNotSent && message.provider && message.model
+    ? { provider: message.provider, model: message.model, names: imagesNotSent } : undefined
   return (
     <div
       className={`followup-bubble ${message.role}`}
@@ -45,9 +45,9 @@ export const FollowUpBubble = memo(function FollowUpBubble({
       ) : null}
       {message.role === 'assistant' && <CliWork workKey={message.id} text={message.text} />}
       {message.role === 'user' && !!message.inputs?.length && (
-        <InputReceipts inputs={message.inputs} onResend={onResend} receiver={receiver} />
+        <InputReceipts inputs={message.inputs} onResend={onResend} notSent={notSent} />
       )}
-      {receiver && !!sentInputs?.length && <ImagesNotSent inputs={sentInputs} {...receiver} />}
+      {notSent && <ImagesNotSent {...notSent} />}
       {html ? (
         <div
           className="bubble-text markdown e-prose t-prose-s"

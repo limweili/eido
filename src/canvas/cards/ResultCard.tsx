@@ -61,6 +61,7 @@ import { CliSkillComposer } from './CliSkillComposer'
 import { useBoardFolders } from '../useBoardFolders'
 import { ReplyInputs, ReplayReview, useReplyDraft, useReplyDrop, type ReplyDraft } from './ReplyInputs'
 import { replayedInputs } from '../../brain/followUpDelivery'
+import { followUpImagesNotSent } from '../../brain/followUpImagesNotSent'
 import { FollowUpBubble, type RenderedFollowUpMessage } from './ResultFollowUpBubble'
 
 export const ResultCard = memo(function ResultCard(props: NodeProps) {
@@ -74,6 +75,7 @@ export const ResultCard = memo(function ResultCard(props: NodeProps) {
 
 function PlainResultCard({ id, selected, data }: NodeProps) {
   const cardPresent = useGraph((s) => Boolean(s.graph().cardById(id)))
+  const cardMeta = useGraph((s) => s.graph().cardById(id)?.meta)
   const output = useOutputForResultCard(id)
   const askAiCardId = useProducingAskId(id)
   const sourceAsk = useGraph(useShallow((s) => {
@@ -186,15 +188,15 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
     const next = new Map<string, RenderedFollowUpMessage>()
     const rendered: RenderedFollowUpMessage[] = []
 
-    for (const [index, message] of followUpMessages.entries()) {
+    for (const message of followUpMessages) {
       const cached = previous.get(message.id)
-      const row = cached?.message === message
+      const imagesNotSent = message.role === 'user' ? followUpImagesNotSent({ meta: cardMeta }, message) : undefined
+      const row = cached?.message === message && cached.imagesNotSent === imagesNotSent
         ? cached
         : {
             message,
             html: message.text.trim() ? renderMarkdown(message.text) : '',
-            ...(message.role === 'user'
-              ? { sentInputs: [...replayedInputs(followUpMessages.slice(0, index)), ...(message.inputs ?? [])] } : {}),
+            imagesNotSent,
           }
       next.set(message.id, row)
       rendered.push(row)
@@ -202,7 +204,7 @@ function PlainResultCard({ id, selected, data }: NodeProps) {
 
     renderedFollowUpCacheRef.current = next
     return rendered
-  }, [followUpMessages])
+  }, [followUpMessages, cardMeta])
   const earlierInputs = useMemo(() => replayedInputs(followUpMessages), [followUpMessages])
   const retainedFollowUpRunning = useMemo(
     () => followUpMessages.some((message) => message.status === 'streaming'),

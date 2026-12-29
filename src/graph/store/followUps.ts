@@ -1,3 +1,4 @@
+import { withFollowUpImagesNotSent } from '../../brain/followUpImagesNotSent'
 import { graphIndexForBoard } from '../graphIndex'
 import type {
   FollowUpMessage,
@@ -7,7 +8,7 @@ import type {
   RunToolStep,
   SavedBoard,
 } from '../types'
-import type { CommitResult } from '../commitFunnel'
+import { findDraftItem, type CommitResult } from '../commitFunnel'
 import type { GetGraph } from './types'
 import {
   boardOperationLocks,
@@ -94,6 +95,7 @@ export type FollowUpActions = {
     versionId: string,
     userMessage: FollowUpMessage,
     assistantMessage: FollowUpMessage,
+    imagesNotSent?: readonly string[],
   ) => Promise<void>
   stopFollowUpMessageDurably: (
     versionId: string,
@@ -138,7 +140,7 @@ export function createFollowUpActions(
   
 
   return {
-    beginFollowUpTurn: async (versionId, userMessage, assistantMessage) => {
+    beginFollowUpTurn: async (versionId, userMessage, assistantMessage, imagesNotSent = []) => {
       if (!profileMutationAdmitted() || isActiveBoardReplacing()) {
         throw new Error('Board mutation admission is closed for follow-up')
       }
@@ -160,6 +162,10 @@ export function createFollowUpActions(
                 messages: [...(version.followUpThread?.messages ?? []), userMessage, assistantMessage],
               }
             })
+            if (imagesNotSent.length === 0) return
+            const resultCardId = locateVersion(versionId, draft.outputs)?.output.resultCardId
+            const result = findDraftItem(draft.cards, (card) => card.id === resultCardId)
+            if (result) result.meta = withFollowUpImagesNotSent(result, userMessage, [...new Set(imagesNotSent)]).meta
           },
           () => [
             { type: 'followup.message.added', versionId, data: followUpEventData(versionId, userMessage) },

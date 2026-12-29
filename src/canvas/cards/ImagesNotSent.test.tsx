@@ -23,9 +23,11 @@ vi.mock('../../brain/openRouterCatalog', async (importOriginal) => ({
 
 import { followUpModel } from '../../brain/cardAiSettings'
 import { runConversation } from '../../brain/conversationRunner'
-import { gatherConnectedThought } from '../../brain/compiler'
+import { privateAssets, privateBriefText } from '../../brain/askV3Prompt'
+import { contextEntryForCard, gatherConnectedThought } from '../../brain/compiler'
 import { planAiExecution } from '../../brain/executionPlan'
 import { listFollowUpInputCandidates, materializeFollowUpInput } from '../../brain/followUpInputs'
+import { runFollowUp } from '../../brain/followUpRunner'
 import { groupModeToSend } from '../../brain/groupDigestFreshness'
 import { streamCompletionWithAccess } from '../../brain/openRouter'
 import { resetOpenRouterCatalogForTests, seedOpenRouterCatalogForTests } from '../../brain/openRouterCatalog'
@@ -109,13 +111,18 @@ afterEach(() => {
 describe('a follow-up on a Result', () => {
   const LINE = 'Not sent, because Blind can’t read pictures: photo.png'
 
-  async function followUp() {
+  async function firstAnswer() {
     board([
       card('ask', 'askAi', 'What is this?', { model: BLIND }),
       card('late', 'note', 'Look at the chart.', { title: 'Photo Card', assets: [picture('photo.png')] }),
     ], [])
     expect(await runCard('ask')).toMatchObject({ ok: true })
-    const { resultCardId } = useGraph.getState().outputs[0]!
+    return useGraph.getState().outputs[0]!
+  }
+
+  const followUp = async () => askOnce((await firstAnswer()).resultCardId)
+
+  async function askOnce(resultCardId: string) {
     act(() => useGraph.setState((state) => ({ selectedCardIds: [resultCardId], connections: [...state.connections, feed('late', resultCardId)] })))
     const view = show(ResultCard, resultCardId)
     fireEvent.click(screen.getByRole('button', { name: 'Add Card' }))
@@ -154,8 +161,9 @@ describe('a follow-up on a Result', () => {
     expect(sent[2]!.images).toEqual([])
     expect(sent[2]!.instruction).toContain('cannot read pictures: "photo.png"')
     expect(document.querySelectorAll('.followup-bubble.user')[1]).toHaveTextContent(LINE)
-    act(() => models(true))
     expect(receipt()).not.toContain('Not sent')
+    act(() => models(true))
+    expect(document.querySelectorAll('.followup-bubble.user')[1]).toHaveTextContent(LINE)
     expect(document.querySelector('.followup-ask')).not.toHaveTextContent('Not sent')
   })
 
@@ -174,18 +182,86 @@ describe('a follow-up on a Result', () => {
     expect(followUpModel({ ...run, provider: 'codex' }, {}, settings)).toBe('maker/board')
   })
 
-  it('judges the receipt by the day of the message', async () => {
+  it('keeps saying what was really sent when the list of models changes later', async () => {
     const { receipt } = await followUp()
-    const age = (days: number) => act(() => useGraph.setState((state) => ({
-      outputs: state.outputs.map((output) => ({ ...output, versions: output.versions.map((version) => ({
-        ...version, followUpThread: { messages: version.followUpThread!.messages.map((message) => ({
-          ...message, createdAt: new Date(Date.now() - days * DAY).toISOString(),
-        })) },
-      })) })),
-    })))
+    act(() => models(true))
+    expect(receipt()).toContain(LINE)
     act(() => models(false, Date.now() - 40 * DAY))
+    expect(receipt()).toContain(LINE)
+  })
+
+  it('keeps the line of each question, names an image once, and opens a Card without images without the line', async () => {
+    const { resultCardId, versions } = await firstAnswer()
+    useGraph.setState((state) => ({ cards: [...state.cards, card('plain', 'note', 'No picture.'), card('other', 'note', 'Only text.'),
+      card('again', 'note', 'Same name.', { assets: [picture('photo.png')] })] }))
+    const input = (id: string) => {
+      const made = materializeFollowUpInput(useGraph.getState().snapshot(), versions[0]!.id, id)
+      return made.ok ? [made.input] : []
+    }
+    expect(await runFollowUp(versions[0]!.id, 'Without an image?', { inputs: input('plain') })).toMatchObject({ ok: true })
+    expect(useGraph.getState().graph().cardById(resultCardId)).not.toHaveProperty('meta')
+    expect(await runFollowUp(versions[0]!.id, 'With one?', { inputs: [...input('late'), ...input('again')] })).toMatchObject({ ok: true })
+    await new Promise((done) => setTimeout(done, 5))
+    expect(await runFollowUp(versions[0]!.id, 'And now?', { inputs: input('other') })).toMatchObject({ ok: true })
+    const [copyId] = useGraph.getState().duplicateCard(resultCardId)
+    expect(useGraph.getState().graph().cardById(copyId!)).not.toHaveProperty('meta')
+    show(ResultCard, resultCardId)
+    const lines = [...document.querySelectorAll('.followup-bubble.user')].map((bubble) => bubble.querySelector('.reply-not-sent')?.textContent)
+    expect(lines).toEqual([undefined, LINE, LINE])
+    fireEvent.click(document.querySelectorAll('.followup-bubble.user')[2]!.querySelector('.reply-receipts button')!)
+    expect(document.querySelector('.reply-review pre')).toHaveTextContent('Only text.')
+    expect(document.querySelector('.reply-review')).not.toHaveTextContent('Not sent')
+  })
+
+  it('does not say of an image that was sent that it was not, when the list says so later', async () => {
+    models(true)
+    const { receipt } = await followUp()
+    act(() => models())
+    expect(sent[1]!.images).toEqual(['photo.png'])
+    expect(receipt()).toContain('Photo Card')
     expect(receipt()).not.toContain('Not sent')
-    age(20)
+    fireEvent.click(screen.getByRole('button', { name: 'Photo Card' }))
+    expect(document.querySelector('.reply-review')).not.toHaveTextContent('Not sent')
+  })
+
+  it('says nothing about a question from before the names were saved', async () => {
+    const { receipt } = await followUp()
+    act(() => useGraph.setState((state) => ({ cards: state.cards.map(({ meta: _meta, ...item }) => item) })))
+    expect(receipt()).toContain('Photo Card')
+    expect(receipt()).not.toContain('Not sent')
+  })
+
+  it('decides once, so that the request and the saved names agree when the list changes in between', async () => {
+    const { resultCardId, versions } = await firstAnswer()
+    const begin = useGraph.getState().beginFollowUpTurn
+    useGraph.setState({ beginFollowUpTurn: async (...turn) => {
+      await begin(...turn)
+      models(true)
+    } })
+    const input = materializeFollowUpInput(useGraph.getState().snapshot(), versions[0]!.id, 'late')
+    expect(await runFollowUp(versions[0]!.id, 'What does it say?', { inputs: input.ok ? [input.input] : [] })).toMatchObject({ ok: true })
+    expect(sent[1]!.images).toEqual([])
+    expect(sent[1]!.instruction).toContain('cannot read pictures: "photo.png"')
+    show(ResultCard, resultCardId)
+    expect(document.querySelector('.followup-bubble.user')).toHaveTextContent(LINE)
+  })
+
+  it('keeps the line after Undo and Redo of an earlier move of the Result', async () => {
+    const { resultCardId } = await firstAnswer()
+    act(() => useGraph.getState().moveCard(resultCardId, { x: 300, y: 300 }))
+    const { receipt } = await askOnce(resultCardId)
+    const position = () => useGraph.getState().graph().cardById(resultCardId)!.position
+    const steps = useGraph.getState().undoStack.length
+    for (let step = 0; step < steps && position().x === 300; step += 1) {
+      act(() => useGraph.getState().undo())
+      if (document.querySelector('.followup-bubble.user')) expect(receipt()).toContain(LINE)
+    }
+    expect(position()).not.toEqual({ x: 300, y: 300 })
+    while (useGraph.getState().redoStack.length > 0) {
+      act(() => useGraph.getState().redo())
+      if (document.querySelector('.followup-bubble.user')) expect(receipt()).toContain(LINE)
+    }
+    expect(position()).toEqual({ x: 300, y: 300 })
     expect(receipt()).toContain(LINE)
   })
 })
@@ -263,6 +339,28 @@ describe('a Compacted Group whose own model reads only text', () => {
     expect(compacted).toHaveLength(1)
     expect(compacted[0]).toContain('one')
     expect(compacted).toEqual(scope())
+  })
+
+  it('gives an AI the Cards of its own Group in full, as a Full Group does', () => {
+    group(SEES)
+    const speaker = { id: 'crew-ask', noteId: 'crew', model: SEES, auto: false }
+    const own = () => {
+      const { cards, connections } = useGraph.getState()
+      const crew = cards.find(({ id }) => id === 'crew')!
+      const snapshot = useGraph.getState().snapshot()
+      return [
+        contextEntryForCard(snapshot, { card: crew, groupMode: connections[0]!.meta!.groupMode }),
+        privateBriefText(snapshot, crew, [speaker], { ...speaker, id: 'wire:crew-ask' }),
+        privateAssets(snapshot, crew, [speaker], { ...speaker, id: 'wire:crew-ask' }).map(({ name }) => name),
+      ] as const
+    }
+    const compacted = own()
+    expect(compacted[0].assets.map(({ name }) => name)).toEqual(['one.png', 'two.png'])
+    expect(compacted[0].text).toContain('Title: one')
+    expect(compacted[1]).toContain('Title: two')
+    expect(compacted[2]).toEqual(['one.png', 'two.png'])
+    useGraph.setState((state) => ({ connections: state.connections.map((wire) => ({ ...wire, meta: { groupMode: 'full' } })) }))
+    expect(compacted).toEqual(own())
   })
 
   it('has no note about its summary when it is sent in full', async () => {
@@ -362,34 +460,53 @@ describe('a Conversation', () => {
     await waitFor(() => expect(line()).toBeUndefined())
   })
 
-  it('follows a change while another answer is written, and reads the Board at most once a second then', () => {
+  it.each(['a Result Card', 'an Ask AI Card'])('follows a change while an answer is written in %s, and reads the Board about once a second then', (place) => {
     vi.useFakeTimers()
     try {
       talk()
       let reads = 0
       const heavy = Object.defineProperty(picture('heavy.png'), 'dataUrl', { enumerable: true, get: () => { reads += 1; return 'data:image/png;base64,AAAA' } })
       useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'faint' ? { ...item, assets: [heavy] } : item) }))
-      const write = (times: number) => {
+      const write = (times: number, stream: () => void) => {
         let rounds = 0
         for (let step = 0; step < times; step += 1) {
           const before = reads
           act(() => {
-            useGraph.setState({ outputs: [] })
+            stream()
             vi.advanceTimersByTime(50)
           })
           if (reads > before) rounds += 1
         }
         return rounds
       }
+      const change = (id: string, next: (item: Card) => Partial<Card>) => useGraph.setState((state) => (
+        { cards: state.cards.map((item) => item.id === id ? { ...item, ...next(item) } : item) }))
       show(ConversationCard, 'talk')
-      expect(write(8)).toBe(1)
+      const stream = () => place === 'a Result Card' ? useGraph.setState({ outputs: [] })
+        : change('own', ({ blocks }) => ({ blocks: [{ id: 'own-text', text: `${blocks[0]?.text ?? ''}.` }] }))
+      expect(write(22, stream)).toBe(1)
       expect(screen.getByText(/heavy\.png/).closest('.nowheel')).toBeInTheDocument()
-      const rounds = write(60)
-      expect(rounds).toBeGreaterThan(0)
+      const rounds = write(60, stream)
+      expect(rounds).toBeGreaterThanOrEqual(2)
       expect(rounds).toBeLessThanOrEqual(3)
-      act(() => useGraph.setState((state) => ({ cards: state.cards.map((item) => item.id === 'blind' ? { ...item, model: SEES } : item) })))
-      write(8)
+      act(() => change('blind', () => ({ model: SEES })))
+      write(22, stream)
       expect(screen.queryByText(/^Not sent, because/)).not.toBeInTheDocument()
+      act(() => change('blind', () => ({ model: BLIND })))
+      act(() => vi.advanceTimersByTime(300))
+      expect(screen.getByText(/heavy\.png/)).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(2000))
+      act(() => change('blind', () => ({ model: undefined })))
+      act(() => vi.advanceTimersByTime(1000))
+      expect(screen.getByText(/heavy\.png/)).toBeInTheDocument()
+      act(() => useGraph.setState((state) => ({ settings: { ...state.settings, model: SEES } })))
+      act(() => vi.advanceTimersByTime(1000))
+      expect(screen.queryByText(/^Not sent, because/)).not.toBeInTheDocument()
+      act(() => useGraph.setState((state) => ({ settings: { ...state.settings, model: BLIND } })))
+      act(() => vi.advanceTimersByTime(1000))
+      let x = 0
+      expect(write(60, () => change('own', () => ({ position: { x: x += 1, y: 0 } })))).toBe(0)
+      expect(write(8, () => {})).toBe(1)
     } finally {
       vi.useRealTimers()
     }

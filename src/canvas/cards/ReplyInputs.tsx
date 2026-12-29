@@ -4,7 +4,7 @@ import { useGraph } from '../../graph/store'
 import type { FollowUpInput } from '../../graph/types'
 import { isUnavailableAsset } from '../../graph/unreadable'
 import type { AiProvider } from '../../brain/aiProviderTypes'
-import { imagesNotSent } from '../../brain/imageInput'
+import { readsNoImages } from '../../brain/imageInput'
 import { modelLabel } from '../../brain/models'
 import { useOpenRouterCatalog } from '../../brain/openRouterCatalog'
 import type { ReplayPreview } from '../../brain/followUpDelivery'
@@ -109,7 +109,7 @@ export function ReplayReview({ review }: { review: Review }) {
 
 type SourcePreview = { input: FollowUpInput; action?: string; apply?: () => void }
 
-function PreviewInput({ preview, receiver, close }: { preview: SourcePreview; receiver?: Receiver; close: () => void }) {
+function PreviewInput({ preview, notSent, close }: { preview: SourcePreview; notSent?: NotSent; close: () => void }) {
   const { input, action, apply } = preview
   return <ModalShell open title={input.title} subtitle={input.replaces ? 'Updated Card' : 'Card snapshot'}
     dismissOnBackdrop onDismiss={close} footer={<>
@@ -122,24 +122,26 @@ function PreviewInput({ preview, receiver, close }: { preview: SourcePreview; re
         {asset.kind === 'image' && /^data:image\/(png|jpeg|webp|gif);base64,/i.test(asset.dataUrl)
           && <img alt={asset.name} src={asset.dataUrl} />}
       </div>)}
-      {receiver && <ImagesNotSent inputs={[input]} {...receiver} />}
+      {notSent && <ImagesNotSent {...notSent} names={imageNames([input]).filter(name => notSent.names.includes(name))} />}
       <p className="t-micro">This copy is saved with the question. Editing or disconnecting its source later leaves this copy unchanged.</p>
     </div>
   </ModalShell>
 }
 
-export type Receiver = Readonly<{ provider: AiProvider; model: string; at?: number }>
+type NotSent = Readonly<{ provider: AiProvider; model: string; names: readonly string[] }>
 
-export function ImagesNotSent({ inputs, provider, model, at }: Receiver & { inputs: readonly FollowUpInput[] }) {
-  useOpenRouterCatalog()
-  const images = imagesNotSent(inputs.flatMap(input => input.assets ?? []), provider, model, at)
-  return images.length > 0 && <p className="reply-not-sent nowheel t-micro">
-    {contextImagesNotSentLine(roomModelLabel(provider, model), [...new Set(images.map(image => image.name))])}
+const imageNames = (inputs: readonly FollowUpInput[]) => [...new Set(
+  inputs.flatMap(input => input.assets ?? []).filter(asset => asset.kind === 'image').map(asset => asset.name),
+)]
+
+export function ImagesNotSent({ provider, model, names }: NotSent) {
+  return names.length > 0 && <p className="reply-not-sent nowheel t-micro">
+    {contextImagesNotSentLine(roomModelLabel(provider, model), names)}
   </p>
 }
 
-export function InputReceipts({ inputs, onResend, receiver }: {
-  inputs: FollowUpInput[]; onResend?: (input: FollowUpInput) => void; receiver?: Receiver
+export function InputReceipts({ inputs, onResend, notSent }: {
+  inputs: FollowUpInput[]; onResend?: (input: FollowUpInput) => void; notSent?: NotSent
 }) {
   const [active, setActive] = useState<FollowUpInput>()
   return <div className="reply-receipts t-micro">
@@ -147,7 +149,7 @@ export function InputReceipts({ inputs, onResend, receiver }: {
     {inputs.map((input, index) => <Button key={index} size="inline" variant="quiet"
       title={input.title} onClick={() => setActive(input)}>{input.title}</Button>)}
     {active && <PreviewInput preview={{ input: active, action: 'Send again', apply: onResend && (() => onResend(active)) }}
-      receiver={receiver} close={() => setActive(undefined)} />}
+      notSent={notSent} close={() => setActive(undefined)} />}
   </div>
 }
 
@@ -204,6 +206,9 @@ export function ReplyInputs({ versionId, provider, model, earlier, inputs, chang
     if (!selected) return []
     return suggestFollowUpInputs(useGraph.getState().snapshot(), versionId, inputs)
   }, [selected, versionId, inputs, connections, cards, outputs])
+  useOpenRouterCatalog()
+  const notSentFrom = (sources: readonly FollowUpInput[]): NotSent => (
+    { provider, model, names: readsNoImages(provider, model) ? imageNames(sources) : [] })
   const first = suggestions.find(source => !inputs.some(input => input.sourceId === source.sourceId))
   const stage = (input: FollowUpInput) => {
     const next = inputs.filter(item => item.sourceId !== input.sourceId)
@@ -246,10 +251,10 @@ export function ReplyInputs({ versionId, provider, model, earlier, inputs, chang
         </div>
       })}
     </div>}
-    <ImagesNotSent inputs={[...earlier, ...inputs]} provider={provider} model={model} />
+    <ImagesNotSent {...notSentFrom([...earlier, ...inputs])} />
     {(notice || error) && <div className="t-micro" role="status">{notice || error}</div>}
     {picker && <SourcePicker versionId={versionId} inputs={inputs} inspect={inspect} close={() => setPicker(false)} />}
-    {preview && <PreviewInput preview={preview} receiver={{ provider, model }} close={() => setPreview(undefined)} />}
+    {preview && <PreviewInput preview={preview} notSent={notSentFrom([preview.input])} close={() => setPreview(undefined)} />}
   </>
 }
 

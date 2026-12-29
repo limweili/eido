@@ -45,7 +45,7 @@ import {
   compactionStep,
 } from './conversationCompaction'
 import { createAbortRegistry, plainError } from './runLifecycle'
-import { withoutImagesNotSent } from './imageInput'
+import { imagesNotSent, withoutImages } from './imageInput'
 import { eidoWebToolSetFor } from './webTools'
 
 export type FollowUpStream = (
@@ -437,6 +437,7 @@ export async function runFollowUp(
     ...replayedInputs(discussion).flatMap(input => input.assets ?? []),
     ...newAssets,
   ]
+  const notSent = imagesNotSent(replayAssets(), currentProvider, model)
   const selectedText = version.text
   const frozenInstruction = run.compiledInstruction
   const buildInstruction = (messages: FollowUpMessage[]): string =>
@@ -460,7 +461,7 @@ export async function runFollowUp(
   }
   const confirmReplay = async (instruction: string) => {
     if (!opts.confirmReplay) return true
-    const sent = withoutImagesNotSent({ instruction, assets: replayAssets() }, currentProvider, model)
+    const sent = withoutImages({ instruction, assets: replayAssets() }, notSent)
     return opts.confirmReplay({
       instruction: sent.instruction, provider: currentProvider, model, files: sent.assets.map(asset => asset.name),
       signal: controller.signal, folder: await editableFolder(),
@@ -563,7 +564,9 @@ export async function runFollowUp(
     }
 
     try {
-      await useGraph.getState().beginFollowUpTurn(versionId, userMessage, assistantMessage)
+      await useGraph.getState().beginFollowUpTurn(
+        versionId, userMessage, assistantMessage, notSent.map((image) => image.name),
+      )
     } catch (err) {
       await executionBatch.release('failed')
       await executionBatch.finish()
@@ -665,7 +668,7 @@ export async function runFollowUp(
             ? undefined
             : await visibleCheckpoint(run, selectedText, discussion)
           if (controller.signal.aborted || !stillOwnsTurn()) throw new AiError('plan-changed')
-          const sent = withoutImagesNotSent({ instruction, assets: replayAssets() }, currentProvider, model)
+          const sent = withoutImages({ instruction, assets: replayAssets() }, notSent)
           return stream(sent.instruction, {
             model,
             provider: currentProvider,
