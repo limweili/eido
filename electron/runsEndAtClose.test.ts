@@ -127,6 +127,25 @@ it.each([
   expect(store().runs.map(({ status }) => status)).toEqual(runs)
 })
 
+it('ends a Conversation and a Board action that was asked for just before Eido closes', async () => {
+  const answers = heldAnswers(1)
+  const { execute, ended } = agentRuns(addCards('askAi', 'conversation').at(-1)!, answers.stream)
+  await answers.held
+  void store().renameIdea('second', 'Renamed')
+  void store().deleteIdea('first')
+
+  await closeEido(
+    () => undefined,
+    () => { execute.cancelActive(); return execute.drain() },
+  )
+  await ended
+  await restart()
+
+  expect(answers.stopped()).toBe(true)
+  expect(store().ideas.map(({ id, name }) => [id, name])).toEqual([['second', 'Renamed']])
+  expect(refusedSaves).toEqual([])
+})
+
 it('keeps the text so far of an answer whose AI tool ends when Eido closes', async () => {
   const [ask] = addCards('askAi')
   const answers = heldAnswers(1)
