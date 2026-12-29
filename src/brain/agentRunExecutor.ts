@@ -28,6 +28,7 @@ import type { SavedBoard } from '../graph/types'
 export type AgentRunExecutorFailure =
   | 'live-required'
   | 'idea-not-live'
+  | 'board-left'
   | 'plan-changed'
   | 'credential-unavailable'
   | 'execution-failed'
@@ -204,9 +205,14 @@ export function createAgentRunExecutor(options: AgentRunExecutorOptions): AgentR
     const conversationSchedule = schedule
     for (const step of conversationSchedule.runs) {
       if (!guard(artifacts, false)) return finishFailure(guardFailure ?? 'plan-changed')
+      if (options.readLiveBoard().ideaId !== request.ideaId) return finish('failed', 'board-left')
       executedStepIds.push(step.stepId)
       const outcome = await runConversation(step, request, conversationSchedule.plan)
       if (!settle(outcome.artifacts)) return finishFailure(guardFailure ?? 'plan-changed')
+      if (!outcome.ok && outcome.reason === 'board-left') {
+        executedStepIds.pop()
+        return finish('failed', 'board-left')
+      }
       const terminal = terminalFromConversation(outcome, guardFailure)
       if (terminal) return finish(terminal.status, terminal.failure)
     }

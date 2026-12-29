@@ -103,7 +103,7 @@ export type ConversationOutcome =
     }
   | {
       ok: false
-      reason: 'no-key' | 'no-participants' | 'plan-changed' | 'failed'
+      reason: 'no-key' | 'no-participants' | 'plan-changed' | 'board-left' | 'failed'
       message: string
       group?: Readonly<{ label: string; cause: string }>
       changedCard?: string
@@ -459,6 +459,14 @@ const PLAN_CHANGED: ConversationOutcome = Object.freeze({
   ok: false, reason: 'plan-changed', message: 'chainPlanChanged', artifacts: Object.freeze([]),
 })
 
+const BOARD_LEFT: ConversationOutcome = Object.freeze({
+  ok: false, reason: 'board-left', message: 'conversationBoardLeft', artifacts: Object.freeze([]),
+})
+
+function whyGone(ideaId: string | null): ConversationOutcome {
+  return useGraph.getState().currentIdeaId === ideaId ? PLAN_CHANGED : BOARD_LEFT
+}
+
 function groupsToCompact(conversationCardId: string, settings: BoardAiSettings): string[] {
   return conversationGroupsToCompact({ ...useGraph.getState().snapshot(), aiSettings: settings }, conversationCardId)
 }
@@ -528,7 +536,7 @@ async function compactLinkedGroups(
     attempted.add(groupId)
     const outcome = await runGroupCompression(groupId, { stream: opts.compactionStream, signal })
     if (signal.aborted) return CANCELED
-    if (isGone(conversationCardId, resultVersionId, ideaId)) return PLAN_CHANGED
+    if (isGone(conversationCardId, resultVersionId, ideaId)) return whyGone(ideaId)
     if (!outcome.ok && outcome.reason === 'no-key') {
       return { ok: false, reason: 'no-key', message: outcome.message, artifacts: Object.freeze([]) }
     }
@@ -585,11 +593,12 @@ async function runAdmittedConversation(
           ? CANCELED
           : outcome
       )
-      if (isGone(conversationCardId, resultVersionId, ideaId)) return quietAfterDelete(PLAN_CHANGED)
+      if (isGone(conversationCardId, resultVersionId, ideaId)) return quietAfterDelete(whyGone(ideaId))
       if (index) {
         if (plannedReplies(conversationCardId, admission.settings, admission.rounds, Boolean(opts.triggeredBy)) !== admission.replies) return PLAN_CHANGED
         const stoppedVariation = await compactLinkedGroups(conversationCardId, opts, signal, ideaId, resultVersionId, admission.settings)
         if (stoppedVariation) return quietAfterDelete(stoppedVariation)
+        if (isGone(conversationCardId, resultVersionId, ideaId)) return quietAfterDelete(whyGone(ideaId))
       }
       try {
         last = await runConversationVariation(
@@ -724,6 +733,7 @@ async function runConversationVariation(
       const [groupId] = groupsToCompact(conversationCardId, batch.settings)
       throw groupId ? new LinkedGroupChanged(groupId) : new ConversationPlanChanged(editedCard(board, useGraph.getState().snapshot(), error.cardIds))
     })
+    if (!isProfileMutationAdmitted()) await useGraph.getState().waitForConversationBoard(startedOn)
     if (opts.admissionGuard && !opts.admissionGuard(Object.freeze([]))) {
       throw new ConversationPlanChanged()
     }
@@ -735,7 +745,7 @@ async function runConversationVariation(
     await executionBatch.release(cancelled ? 'cancelled' : 'failed')
     activeRuns.remove(runKey, controller)
     if (cancelled) return CANCELED
-    if (error instanceof ConversationGone) return PLAN_CHANGED
+    if (error instanceof ConversationGone || useGraph.getState().currentIdeaId !== startedOn) return whyGone(startedOn)
     if (error instanceof ConversationPlanChanged) {
       return { ...PLAN_CHANGED, ...(error.changedCard ? { changedCard: cardLabel(error.changedCard) } : {}) }
     }

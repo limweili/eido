@@ -5,7 +5,7 @@ import { resolveConversation } from '../src/brain/conversationCompiler'
 import { stopAllConversations } from '../src/brain/conversationRunner'
 import { InterruptedAnswerError } from '../src/brain/openRouter'
 import { runCard } from '../src/brain/runEngine'
-import { createAgentRunExecutionAdapter } from '../src/desktop/agentRunExecutionAdapter'
+import { AGENT_RUN_BOARD_LEFT_MESSAGE, createAgentRunExecutionAdapter } from '../src/desktop/agentRunExecutionAdapter'
 import { useGraph } from '../src/graph/store'
 import {
   captureCurrentProfileRendererCommitState,
@@ -56,9 +56,11 @@ function heldAnswers(heldAt: number) {
   return { stream, held, interrupt: () => interrupt(), requests: () => signals.length, stopped: () => signals.at(-1)!.aborted }
 }
 
-function agentRuns(targetCardId: string, stream: Stream) {
+function agentRuns(targetCardId: string, stream: Stream, variationCount?: number) {
   const board = store().snapshot()
-  const admission = planAgentRunAdmission(board, { ideaId: 'first', targetCardId })
+  const admission = planAgentRunAdmission(board, {
+    ideaId: 'first', targetCardId, ...(variationCount ? { mode: 'variations' as const, variationCount } : {}),
+  })
   if (!admission.ok) throw new Error('The agent run was not admitted')
   const execute = createAgentRunExecutionAdapter({
     runner: createAgentRunExecutor({
@@ -163,4 +165,27 @@ it.each(['first', 'last'])('goes on with the Conversation of an agent when the p
   await store().loadIdea('first')
   expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
   expect(store().outputs[0]!.versions[0]!.transcript).toHaveLength(planned)
+})
+
+it('tells an agent which variation is done when the person leaves during the first of three', async () => {
+  const target = addCards('askAi', 'conversation').at(-1)!
+  const planned = resolveConversation(store().snapshot(), target).settings.turnsPerParticipant
+  let requests = 0
+  const { ended } = agentRuns(target, async (_instruction, { onChunk }) => {
+    requests += 1
+    if (requests === 1) await store().loadIdea('second')
+    onChunk(`Answer ${requests}`)
+    return ''
+  }, 3)
+
+  const outcome = await ended
+  expect(outcome).toMatchObject({ status: 'failed', error: AGENT_RUN_BOARD_LEFT_MESSAGE })
+  expect(outcome.executedStepIds).toHaveLength(1)
+  expect(outcome.artifacts.map(({ kind }) => kind)).toEqual(['run-record', 'output-version'])
+  expect(requests).toBe(planned)
+  expect(store()).toMatchObject({ currentIdeaId: 'second', runs: [], outputs: [] })
+  await save()
+  await restart()
+  await store().loadIdea('first')
+  expect(store().runs.map(({ id, status }) => ({ id, status }))).toEqual([{ id: outcome.artifacts[0]!.recordId, status: 'done' }])
 })

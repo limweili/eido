@@ -1490,7 +1490,7 @@ describe('runConversation with a changed Group', () => {
       editKept()
       return reply
     }
-    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await makeConversationVariations('conv', 3, { stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
     expect(fake.instructions).toHaveLength(1)
   })
 
@@ -1829,7 +1829,7 @@ describe('runConversation with a changed Group', () => {
     const fake = fakeStream()
     const run = runConversation('conv', { stream: fake.stream })
     useGraph.setState({ currentIdeaId: 'other-board' })
-    expect(await run).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await run).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
     expect(fake.instructions).toEqual([])
     expect(useGraph.getState().runs).toEqual([])
   })
@@ -1876,7 +1876,7 @@ describe('runConversation with a changed Group', () => {
       queueMicrotask(() => useGraph.setState({ currentIdeaId: 'other-board' }))
       return 'NEW SUMMARY'
     })
-    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'plan-changed' })
+    expect(await runConversation('conv', { stream: fake.stream, compactionStream })).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
     expect(fake.instructions).toEqual([])
   })
 

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   cancelConversation,
+  makeConversationVariations,
   runConversation,
   stopAllConversations,
   type ConversationRunOptions,
@@ -9,6 +10,7 @@ import {
 import { userMessage } from '../src/brain/transcript'
 import { useGraph } from '../src/graph/store'
 import type { Connection } from '../src/graph/types'
+import { words } from '../src/shared/words'
 import { agentAddsNote, agentEdits, restart, save, store, useLiveEido } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
@@ -376,4 +378,31 @@ it('keeps the earlier rounds when the person continues a Conversation and opens 
   expect(texts()).toEqual([ALL_ANSWERS[0], ALL_ANSWERS[1], 'Synthetic remark', ALL_ANSWERS[2], ALL_ANSWERS[3]])
   expect(store().runs.at(-1)!.conversation!.turns).toHaveLength(4)
   expect(statuses()).not.toContain('running')
+})
+
+it('finishes the variation in progress and gives the true reason why the next ones were not made', async () => {
+  const { conversation, ended } = startConversation({}, { rounds: 1 })
+  expect(await ended).toMatchObject({ status: 'done' })
+  let requests = 0
+  const outcome = await makeConversationVariations(conversation, 3, {
+    stream: async (_instruction, { onChunk }) => {
+      requests += 1
+      if (requests === 1) await open('second')
+      onChunk(`Variation answer ${requests}`)
+      return ''
+    },
+  })
+  expect(outcome).toMatchObject({ ok: false, reason: 'board-left' })
+  expect(words[(outcome as { message: keyof typeof words }).message]).toContain('another Board was opened')
+  await openAfterRestart('first')
+  expect(statuses()).toEqual(['done', 'done'])
+  expect(store().outputs[0]!.versions.at(-1)!.transcript).toHaveLength(requests)
+})
+
+it('gives the true reason when the person opens another Board before the first answer', async () => {
+  const { ended, instructions } = startConversation({})
+  await open('second')
+  expect(await ended).toMatchObject({ ok: false, reason: 'board-left', message: 'conversationBoardLeft' })
+  expect(instructions).toEqual([])
+  expect(store()).toMatchObject({ outputs: [], runs: [] })
 })

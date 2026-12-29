@@ -692,6 +692,7 @@ export const words = {
   groupCompactionStopped: 'It was canceled.',
   groupNeedsCompacting: 'Compact the Group, then try again.',
   chainPlanChanged: 'The Board or its settings changed before this could run. Try again.',
+  conversationBoardLeft: 'This stopped because another Board was opened. Run it again.',
   conversationProviderChanged: 'The participants, their order, or their AI settings changed. Start a new version to continue.',
   errCouldNotReach: "Couldn't reach AI. Check your key or connection.",
   errNoConnection: "Couldn't reach AI. Check your internet connection.",
