@@ -98,8 +98,8 @@ export function replyExcerpt(parent: RoomMessage, link?: RoomReply) {
 }
 
 export function sentExcerpt(parent: RoomMessage, link: RoomReply) {
-  return replyExcerpt(parent, link).split(/(\s)/)
-    .map(word => word.length > 120 ? word.slice(0, 70) + '…' + word.slice(-40) : word).join('')
+  return replyExcerpt(parent, link).split(/([^!-~])/)
+    .map(run => run.length > 120 ? run.slice(0, 70) + '…' + run.slice(-40) : run).join('')
 }
 
 export function shownExcerpt(parent: RoomMessage, link: RoomReply) {
