@@ -452,8 +452,9 @@ it('keeps a broken-off follow-up answer and the names of its images not sent aft
   const { versionId } = await ask('user')
   const resultId = store().outputs[0]!.resultCardId
   const message = { text: 'What is on it?', createdAt: AT, status: 'complete' as const }
+  const question = { ...message, id: 'question', role: 'user' as const }
   await store().beginFollowUpTurn(
-    versionId, { ...message, id: 'question', role: 'user' },
+    versionId, question,
     { ...message, id: 'answer', role: 'assistant', text: 'Half an ', status: 'streaming' }, ['photo.png'],
   )
   store().finishFollowUpMessage(versionId, 'answer', 'failed')
@@ -463,5 +464,5 @@ it('keeps a broken-off follow-up answer and the names of its images not sent aft
   expect(store().outputs[0]!.versions[0]!.followUpThread!.messages).toMatchObject([
     { id: 'question', status: 'complete' }, { id: 'answer', text: 'Half an ', status: 'failed' },
   ])
-  expect(followUpImagesNotSent(cardById(resultId), message)).toEqual(['photo.png'])
+  expect(followUpImagesNotSent(cardById(resultId), question)).toEqual(['photo.png'])
 })
