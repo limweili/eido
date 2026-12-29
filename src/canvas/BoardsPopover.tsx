@@ -292,8 +292,8 @@ export function BoardsPopover({
     setOpenMenuId(null)
     if (typeof exportIdea === 'function') {
       setActionError('')
-      await exportIdea(idea.id)
-      reportMissingFiles()
+      if (await exportIdea(idea.id) === 'busy') setActionError(words.otherActionRuns)
+      else reportMissingFiles()
       return
     }
     if (idea.id === currentIdeaId) {
@@ -311,8 +311,8 @@ export function BoardsPopover({
     setOpenMenuId(null)
     if (typeof exportFullBackup === 'function') {
       setActionError('')
-      await exportFullBackup()
-      reportMissingFiles()
+      if (await exportFullBackup() === 'busy') setActionError(words.otherActionRuns)
+      else reportMissingFiles()
       return
     }
     const current = ideas.find((idea) => idea.id === currentIdeaId)

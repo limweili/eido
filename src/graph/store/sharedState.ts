@@ -25,6 +25,7 @@ export const shared = {
   packagedCatalogReconcileRequired: false,
   activePackagedReconcilePromise: null as Promise<boolean> | null,
   activeNativeTransferCount: 0,
+  activeRestoreCount: 0,
   packagedHydrationApplySeq: 0,
   allBoardsReplacedCount: 0,
   lastStagedDelete: Promise.resolve() as Promise<void>,

@@ -47,8 +47,8 @@ export type FileActionResult = boolean | 'busy'
 
 export type BoardTransferActions = {
   importIdea: (name: string, board: SavedBoard) => Promise<void>
-  exportIdea: (id?: string | null) => Promise<boolean>
-  exportFullBackup: () => Promise<boolean>
+  exportIdea: (id?: string | null) => Promise<FileActionResult>
+  exportFullBackup: () => Promise<FileActionResult>
   importIdeaFromNative: () => Promise<FileActionResult>
   restoreFullBackupFromNative: () => Promise<FileActionResult>
   listEarlierCopies: () => Promise<readonly ProfileRecoveryPointSummary[]>
@@ -162,9 +162,11 @@ export function createBoardTransferActions(
     }
     stopCurrentBoardFollowUps()
     shared.activeNativeTransferCount += 1
+    shared.activeRestoreCount += 1
     try {
       return await enqueueStoreCatalogOp(() => replaceAllBoardsNow(profilePersistence, restore, repairing))
     } finally {
+      shared.activeRestoreCount = Math.max(0, shared.activeRestoreCount - 1)
       shared.activeNativeTransferCount = Math.max(0, shared.activeNativeTransferCount - 1)
     }
   })
@@ -196,6 +198,7 @@ export function createBoardTransferActions(
       const targetIdea = get().ideas.find((idea) => idea.id === targetId)
       const profilePersistence = packagedProfilePersistence()
       if (profilePersistence) {
+        if (shared.activeRestoreCount > 0) return 'busy'
         return enqueueStoreCatalogOp(async () => {
           set({ saveState: 'saving', filesMissingFromExport: 0 })
           try {
@@ -248,6 +251,7 @@ export function createBoardTransferActions(
     exportFullBackup: () => duringFileOperation(async () => {
       const profilePersistence = packagedProfilePersistence()
       if (!profilePersistence) return false
+      if (shared.activeRestoreCount > 0) return 'busy'
       return enqueueStoreCatalogOp(async () => {
         const operationId = shared.pendingNativeExportOperationId ?? newId('profile-export')
         shared.pendingNativeExportOperationId = operationId

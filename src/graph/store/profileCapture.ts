@@ -437,6 +437,7 @@ export function resetGraphPersistenceForTests(): void {
     waiters.forEach((resolve) => resolve())
   }
   shared.activeNativeTransferCount = 0
+  shared.activeRestoreCount = 0
   pendingPackagedRestoreResetTokens.clear()
   forgetRestoredRunCut()
   forgetRunsLeftRunning()

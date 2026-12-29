@@ -206,6 +206,34 @@ describe('BoardsPopover visual switcher', () => {
     useGraph.setState({ filesMissingFromExport: 0 })
   })
 
+  it.each([
+    ['a Board', words.exportBoard],
+    ['all Boards', words.backupAllBoards],
+  ])('says that Eido was busy when it refuses to save %s to a file', async (_name, action) => {
+    const refuse = vi.fn(async () => 'busy' as const)
+    useGraph.setState({
+      persistenceKind: 'packaged-profile',
+      ideas: [IDEA_A, IDEA_B],
+      currentIdeaId: IDEA_A.id,
+      filesMissingFromExport: 2,
+      exportIdea: refuse,
+      exportFullBackup: refuse,
+    })
+    const user = userEvent.setup()
+    render(<BoardsPopoverHarness />)
+    const dialog = screen.getByRole('dialog', { name: words.ideas })
+    const menuName = action === words.exportBoard
+      ? `${words.boardRowActions} "${IDEA_B.name}"`
+      : words.boardCollectionActions
+    await user.click(within(dialog).getByRole('button', { name: menuName }))
+    const menu = await screen.findByRole('menu', { name: menuName })
+    await user.click(within(menu).getByRole('menuitem', { name: action }))
+
+    expect(await screen.findByText(words.otherActionRuns)).toBeInTheDocument()
+    expect(refuse).toHaveBeenCalledOnce()
+    useGraph.setState({ filesMissingFromExport: 0 })
+  })
+
   it('routes single-board export, full backup, import, and confirmed restore to store actions', async () => {
     const exportIdea = vi.fn(async () => true)
     const exportFullBackup = vi.fn(async () => true)

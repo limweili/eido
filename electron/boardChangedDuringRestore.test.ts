@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { useGraph } from '../src/graph/store'
 import { isBoardDeletionInFlight } from '../src/graph/store/catalogQueue'
 import {
@@ -7,6 +7,7 @@ import {
   save,
   store,
   useLiveEido,
+  whenChoosingAnExportFile,
 } from './fixtures/liveEido'
 
 const { refusedSaves } = useLiveEido()
@@ -175,6 +176,23 @@ it('copies a restored Board before a later delete, while an earlier delete of it
 
   expect(boardNames()).toContain('Copy')
   expect(hasBoard('second')).toBe(false)
+  await expectSavedAndKeptAfterRestart()
+})
+
+it.each<[string, () => Promise<unknown>]>([
+  ['a Board', () => store().exportIdea('second')],
+  ['a backup', () => store().exportFullBackup()],
+])('saves %s to a file only before or after a restore, not during it', async (_name, saveToFile) => {
+  const copyId = await earlierCopy()
+  const chooseFile = vi.fn(async () => undefined)
+  whenChoosingAnExportFile(chooseFile)
+  let asked: Promise<unknown> | undefined
+  await restoreWhile(copyId, 3, async () => { asked = saveToFile() })
+
+  expect(await asked).toBe('busy')
+  expect(chooseFile).not.toHaveBeenCalled()
+  expect(await saveToFile()).toBe(false)
+  expect(chooseFile).toHaveBeenCalledOnce()
   await expectSavedAndKeptAfterRestart()
 })
 
