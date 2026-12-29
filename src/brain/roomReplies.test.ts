@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RoomMessage } from './askMode'
-import { firstMatch, plainWords, readingOrder, replyExcerpt, replySelection, roomThreads, withReplyContext } from './roomReplies'
+import { firstMatch, plainWords, readingOrder, replyExcerpt, replySelection, roomThreads, shownExcerpt, withReplyContext } from './roomReplies'
 
 const root: RoomMessage = { id: 'a', role: 'user', text: '@all Plan a show', createdAt: '' }
 const answer: RoomMessage = { id: 'b', role: 'speaker', text: 'A **good** time for the show.', createdAt: '', replyTo: { id: root.id } }
@@ -27,12 +27,11 @@ describe('flat thread references', () => {
     expect(sent.text).toBe('@Claude rewrite')
   })
 
-  it('selects whole words only, and without stalling when a word repeats', () => {
+  it('prefers whole words, and without stalling when a word repeats', () => {
     const near = { ...answer, text: 'A **good** timer, some good. A **good** time' }
     expect(replySelection(near, 'good time')).toEqual({ id: near.id, range: [33, 44] })
     expect(replySelection({ ...near, text: 'a **b** a **b**' }, 'a b')).toEqual({ id: near.id, range: [0, 5] })
-    expect(replySelection(near, 'ood time')).toBeUndefined()
-    expect(replySelection(near, 'good tim')).toBeUndefined()
+    expect(replySelection(near, 'good times')).toBeUndefined()
     const repeated = { ...answer, text: '**a** '.repeat(60_000) }
     const start = performance.now()
     expect(replySelection(repeated, 'a '.repeat(30_000) + 'b')).toBeUndefined()
@@ -40,6 +39,78 @@ describe('flat thread references', () => {
     expect(replySelection(plain, 'a '.repeat(50_000) + 'b ' + 'a '.repeat(50_000))).toBeUndefined()
     const table = { ...answer, text: '0\n'.repeat(120_000) + 'Total\n' + '0\n'.repeat(80_000) }
     expect(replySelection(table, '0 '.repeat(10) + 'Total ' + '0 '.repeat(80_000))?.range).toEqual([239_980, 400_005])
+    expect(performance.now() - start).toBeLessThan(1_000)
+  })
+
+  it.each([
+    ['`inline code` here', 'ode here', 'ode` here', 'ode here'],
+    ['See [the site](https://a.test/b?c=d) now', 'See the site now', 'See [the site](https://a.test/b?c=d) now', 'See the site now'],
+    ['See [the site](https://a.test/b_(c)) now', 'e site no', 'e site](https://a.test/b_(c)) no', 'e site no'],
+    ['See **both** [the site](https://a.test) now', 'oth the si', 'oth** [the si', 'oth the si'],
+    ['See **both** list[0] now', 'oth list[0', 'oth** list[0', 'oth list[0'],
+    ['1. **One** a\n2. [Two](b) c', 'ne a\nTwo c', 'ne** a\n2. [Two](b) c', 'ne a\nTwo c'],
+    ['- [x] **do**ne\n- [ ] next', 'done\nnext', 'do**ne\n- [ ] next', 'done\n[ ] next'],
+    ['- [ ] **on**e\n- [x] next', 'e\nnext', 'e\n- [x] next', 'e\n[x] next'],
+    ['**Ru**n:\n```js\nlet a\n```\n**th**en', 'n:\nlet a\nthe', 'n:\n```js\nlet a\n```\n**th**e', 'n:\njs\nlet a\n\nthe'],
+    ['See **both** * now', 'oth * n', 'oth** * n', 'oth * n'],
+    ['Use **the** `arr[0]` now', 'he arr[0]', 'he** `arr[0]', 'he arr[0]'],
+    ['Use [0] **the** end', '[0] the e', '[0] **the** e', '[0] the e'],
+    ['Use `x >= 5` **on**ce. Use `x > 5` **on**ce.', 'x > 5 onc', 'x > 5` **on**c', 'x > 5 onc'],
+    ['Use `a === b` **on**ce. Use `a = b` **on**ce.', 'a = b onc', 'a = b` **on**c', 'a = b onc'],
+    ['Use `a = b` **on**ce. Use `a === b` **on**ce.', 'a === b onc', 'a === b` **on**c', 'a === b onc'],
+    ['See [x]() **b**c', '() bc', '() **b**c', '() bc'],
+    ['==hi==gh ~~lo~~w \\*x', 'high low *x', 'hi==gh ~~lo~~w \\*x', 'hi==gh low \\*x'],
+    ['a**bc**d\n\n## Two\n\n* e\n  + f', 'cd\n\nTwo\n\ne\nf', 'c**d\n\n## Two\n\n* e\n  + f', 'cd\nTwo\ne\nf'],
+    ['> - a**bc**d\n> - e', 'cd\ne', 'c**d\n> - e', 'cd\n- e'],
+    ['|a**bc**d|e|\n|---|:--|\n|f|g|', 'cd\te\nf\tg', 'c**d|e|\n|---|:--|\n|f|g', 'cd|e|\n|---|:--|\n|f|g'],
+    ['a**bc**d | e', 'cd | e', 'c**d | e', 'cd | e'],
+    ['See **both** list[0] and [the site](https://a.test)', 'oth list[0', 'oth** list[0', 'oth list[0'],
+    ['See **both** *', 'oth *', 'oth** *', 'oth *'],
+    ['See [0] **bo**th [the site](https://a.test) now', '[0] both the s', '[0] **bo**th [the s', '[0] both the s'],
+    ['**Ru**n:\n```\n# first\n- two\n```', 'n:\n# first\n- two', 'n:\n```\n# first\n- two', 'n:\n\nfirst\ntwo'],
+    ['one **two**\n\n---\n\n> three', 'wo\n\nthree', 'wo**\n\n---\n\n> three', 'wo\n\n---\nthree'],
+    ['| **A** | B |\n|---|:---:|\n| c | d |', 'A\tB\nc', 'A** | B |\n|---|:---:|\n| c', 'A | B |\n|---|:---:|\n| c'],
+    ['15 yz, 1.5 **y**z', '1.5 y', '1.5 **y', '1.5 y'],
+    ['no table, no**tab**le', 'notab', 'no**tab', 'notab'],
+    ['In 1987. We **sta**rted', '1987. We star', '1987. We **sta**r', 'We star'],
+    ['a \ud83d\udc4d **b**c \ud83d\udc4e', '\ud83d\udc4d bc \ud83d\udc4e', '\ud83d\udc4d **b**c \ud83d\udc4e', '\ud83d\udc4d bc \ud83d\udc4e'],
+  ])('quotes from %j the shown text %j', (text, selected, source, shown) => {
+    const message = { ...answer, text }
+    const link = replySelection(message, selected)!
+    expect(replyExcerpt(message, link)).toBe(source)
+    expect(shownExcerpt(message, link)).toBe(shown)
+  })
+
+  it.each([
+    ['See [the site](https://a.test) now', 'e site https'],
+    ['See **both** now', 'other'],
+    ['x-1 **y**z', 'x1 y'],
+    ['See **both** now', '](both, x)'],
+    ['Call `run[0](1)` before. Call `run[0](2)` before.', 'run[0](2) befo'],
+    ['Call `run[0](12)` before. Call `run[0](1)` before.', 'run[0](1) befo'],
+    ['See **both** now', '*\n```zz'],
+    ['See * **bo**th now', '* both'],
+    ['x**y**z [c](d*) d, e', 'yz c d*'],
+    ['See **both** now', 'oth _'],
+    ['See ab **c**d. See a_b **c**d.', 'a_b cd'],
+    ['**Ru**n:\n```\n# a\n```\nthen\n\n**Ru**n:\n```\n- a\n```', 'un:\n- a'],
+    ['See **both** now', '**\n**'],
+  ])('finds nothing in %j for %j', (text, selected) => {
+    expect(replySelection({ ...answer, text }, selected)).toBeUndefined()
+  })
+
+  it.each([
+    5, null, 'ab', [], [0], [0, 5, 6], [0, '5'], [0.5, 5], [-1, 5], [5, 5], [5, 0], [0, 999], [0, { toString: 1, valueOf: 1 }],
+  ])('shows the start of the message for the broken range %j', range => {
+    const message = { ...answer, text: 'See [the site](https://a.test) now' }
+    const link = { id: message.id, range } as unknown as Parameters<typeof shownExcerpt>[1]
+    expect(shownExcerpt(message, link)).toBe('See the site now')
+  })
+
+  it.each([' ', '\n', '](', '[a](', '](a(b)', '\n- ', '\n1. ', '\n```', '|', '*'])('searches a long run of %j without stalling', mark => {
+    const text = 'a ' + mark.repeat(400_000 / mark.length) + '\n**wo**rd'
+    const start = performance.now()
+    expect(replySelection({ ...answer, text }, 'zord')).toBeUndefined()
     expect(performance.now() - start).toBeLessThan(1_000)
   })
 
