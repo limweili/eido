@@ -269,7 +269,7 @@ export function createBoardTransferActions(
       const profilePersistence = packagedProfilePersistence()
       if (!profilePersistence) return false
       if (get().nativeTransferError !== null) set({ nativeTransferError: null })
-      if (packagedTransferFreezeTokens.size > 0 || shared.activeNativeTransferCount > 0) return false
+      if (shared.activeNativeTransferCount > 0) return false
       stopCurrentBoardFollowUps()
       const request = shared.pendingNativeImportRequest ?? Object.freeze({
         operationId: newId('profile-import'),
@@ -280,7 +280,7 @@ export function createBoardTransferActions(
       set({ saveState: 'saving', nativeTransferError: null })
       let transferIpcStarted = false
       try {
-        return await withPendingBoardReplacement(async (handoffToTransition) => {
+        return await enqueueStoreCatalogOp(() => withPendingBoardReplacement(async (handoffToTransition) => {
           const freezeToken = Symbol('packaged-import-freeze')
           packagedTransferFreezeTokens.add(freezeToken)
           try {
@@ -317,7 +317,7 @@ export function createBoardTransferActions(
           } finally {
             releaseTransferFreezeToken(freezeToken)
           }
-        })
+        }))
       } finally {
         shared.activeNativeTransferCount = Math.max(0, shared.activeNativeTransferCount - 1)
       }

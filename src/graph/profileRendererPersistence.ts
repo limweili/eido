@@ -1666,10 +1666,8 @@ export function createProfileRendererPersistence(
     operation: (revision: number) => Promise<Value>,
     complete: (value: Value) => Result,
   ): Promise<Result> => {
+    while (lifecycleExclusive) await waitForLifecycleRelease()
     requireHydrated()
-    if (lifecycleExclusive) {
-      throw new ProfileRendererPersistenceError('Another Profile lifecycle operation is active')
-    }
     lifecycleExclusive = true
     lifecycleEpoch += 1
     lifecycleAuthoritativeInstalled = false
@@ -2537,14 +2535,15 @@ export function createProfileRendererPersistence(
       try {
         requireStateSink()
         if (terminalError) throw terminalError
-        if (recoveryOperationActive || lifecycleExclusive) {
+        if (recoveryOperationActive) {
           throw new ProfileRendererPersistenceError('Another Profile operation is active')
         }
         if (typeof bridge.restorePortableBackup !== 'function') {
           throw new ProfileRendererPersistenceError('Full backup restore is unavailable in this desktop build')
         }
         if (!recoveryRequired) {
-          await flushIfPending()
+          do await flushIfPending()
+          while (lifecycleExclusive)
         }
         recoveryOperationActive = true
         try {
@@ -2660,10 +2659,13 @@ export function createProfileRendererPersistence(
     async restoreRecovery(candidateId) {
       requireStateSink()
       if (terminalError) throw terminalError
-      if (recoveryOperationActive || lifecycleExclusive) {
+      if (recoveryOperationActive) {
         throw new ProfileRendererPersistenceError('Another Profile recovery operation is active')
       }
-      if (!recoveryRequired) await flushIfPending()
+      if (!recoveryRequired) {
+        do await flushIfPending()
+        while (lifecycleExclusive)
+      }
       if (recoveryOperationActive || lifecycleExclusive || activeCommit || queuedCommit) {
         throw new ProfileRendererPersistenceError('Another Profile recovery operation is active')
       }

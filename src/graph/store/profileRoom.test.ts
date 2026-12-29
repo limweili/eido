@@ -43,6 +43,7 @@ const importIdeaClosure = vi.fn()
 const restoreRecovery = vi.fn()
 
 let stateSink: ProfileRendererStateSink | undefined
+let agentEdit: Promise<void> | undefined
 
 function openProfile(boards: { open: SavedBoard; other: SavedBoard }) {
   configureGraphPersistence({
@@ -58,6 +59,7 @@ function openProfile(boards: { open: SavedBoard; other: SavedBoard }) {
       getCachedBoards: () => boards,
       schedule: () => 1,
       captureAuthoritativeMutationProgress: () => false,
+      waitForProfileOperation: () => agentEdit,
       flush: async () => ({ generation: 1, nativeGeneration: 1, revision: 2 }),
       duplicateIdea,
       deleteIdea,
@@ -73,6 +75,7 @@ const assetIds = (id: string) => store().cards.find((item) => item.id === id)?.a
 beforeEach(() => resetGraphPersistenceForTests())
 afterEach(() => {
   vi.clearAllMocks()
+  agentEdit = undefined
   resetGraphPersistenceForTests()
   useGraph.setState({ profileRoomNotice: null })
 })
@@ -140,6 +143,23 @@ it('refuses a copy that no longer fits after the restore that it waited for', as
   finishRestore()
 
   expect(await restore).toBe(true)
+  await copy
+  expect(duplicateIdea).not.toHaveBeenCalled()
+  expect(store().profileRoomNotice?.kind).toBe('full')
+})
+
+it('refuses a copy that no longer fits after the agent edit that it waited for', async () => {
+  const boards = { open: board([card('note')]), other: board([card('far', file('old', 100_000))]) }
+  openProfile(boards)
+  let finishAgentEdit!: () => void
+  agentEdit = new Promise((resolve) => { finishAgentEdit = resolve })
+
+  const copy = store().duplicateIdea('other')
+  expect(store().profileRoomNotice).toBeNull()
+  await new Promise((resolve) => { setTimeout(resolve) })
+  boards.other = board([card('far', file('larger', 400_000))])
+  finishAgentEdit()
+
   await copy
   expect(duplicateIdea).not.toHaveBeenCalled()
   expect(store().profileRoomNotice?.kind).toBe('full')

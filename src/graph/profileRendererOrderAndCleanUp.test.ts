@@ -77,8 +77,9 @@ function connect(overrides: Partial<Record<keyof InstalledProfileBridge, unknown
   return { bridge, persistence }
 }
 
+type Persistence = ReturnType<typeof connect>['persistence']
+
 describe('Profile renderer persistence order', () => {
-  type Persistence = ReturnType<typeof connect>['persistence']
   const start = {
     flush: (persistence: Persistence) => persistence.flush(),
     export: (persistence: Persistence) => persistence.exportPortable({ operationId: 'export' }),
@@ -102,7 +103,7 @@ describe('Profile renderer persistence order', () => {
     { started: ['flush', 'export'], order: 'ask flush, ask export, export done, ask flush, flush done' },
     { started: ['flush', 'create'], order: 'ask authorize, ask flush, ask save, flush done, ask flush, create done' },
     { started: ['flush', 'load'], order: 'ask save, flush failed, ask flush, load done' },
-    { started: ['export', 'export'], order: 'ask flush, export failed, ask export, export done' },
+    { started: ['export', 'import', 'export'], order: 'ask flush, ask export, export done, ask flush, ask import, import done, ask flush, ask export, export done' },
     { started: ['editInBackground', 'flush'], order: 'ask save, ask flush, ask flush, flush done, editInBackground done' },
     { started: ['flush', 'duplicate'], order: 'ask flush, ask duplicate, ask hydrate, ask acknowledge, ask flush, duplicate done, flush done' },
     { started: ['import', 'editInBackground'], order: 'ask flush, ask import, ask save, import done, ask flush, editInBackground done' },
@@ -178,6 +179,37 @@ describe('Profile renderer persistence clean-up', () => {
     persistence.schedule(STATE)
     expect(bridge.commitGuiProjection).toHaveBeenCalledOnce()
     await expect(persistence.flush()).resolves.toMatchObject({ generation: 1 })
+  })
+
+  it.each([
+    ['a backup', (persistence: Persistence) => (
+      persistence.restorePortableBackup({ operationId: 'restore', idempotencyKey: 'restore' })
+    )],
+    ['an earlier copy', (persistence: Persistence) => persistence.restoreRecovery('candidate')],
+  ])('does not start a restore of %s during an agent edit, whenever that edit begins', async (_name, restore) => {
+    for (let turns = 0; turns < 20; turns += 1) {
+      let agentEdits = true
+      const agentEditsAtRestore: boolean[] = []
+      const startRestore = vi.fn(async () => {
+        agentEditsAtRestore.push(agentEdits)
+        return profileServiceFailure('internal')
+      })
+      const { persistence } = connect({ restorePortableBackup: startRestore, restoreRecovery: startRestore })
+      await persistence.hydrate()
+      await persistence.beginAuthoritativeMutation(STATE)
+      const restoring = restore(persistence).catch(() => undefined)
+      const finished = persistence.finishAuthoritativeMutation()
+      agentEdits = false
+      await finished
+      for (let turn = 0; turn < turns; turn += 1) await Promise.resolve()
+      agentEdits = startRestore.mock.calls.length === 0
+      await persistence.beginAuthoritativeMutation(STATE)
+      await persistence.finishAuthoritativeMutation()
+      agentEdits = false
+      await restoring
+
+      expect(agentEditsAtRestore, `${turns} turns`).toEqual([false])
+    }
   })
 
   it('frees recovery after a refused restore', async () => {

@@ -6158,16 +6158,18 @@ describe('installed Profile store wiring', () => {
     const exportPromise = useGraph.getState().exportFullBackup()
     await exportEnteredPromise
 
-    expect(await useGraph.getState().importIdeaFromNative()).toBe(false)
-    expect(useGraph.getState().nativeTransferError).toBeNull()
-    expect(bridge.importIdeaClosure).not.toHaveBeenCalled()
+    const importPromise = useGraph.getState().importIdeaFromNative()
 
     expect(await useGraph.getState().restoreFullBackupFromNative()).toBe(false)
     expect(useGraph.getState().nativeTransferError).toBeNull()
     expect(bridge.restorePortableBackup).not.toHaveBeenCalled()
 
+    expect(bridge.importIdeaClosure).not.toHaveBeenCalled()
     releaseExport()
     expect(await exportPromise).toBe(false)
+    expect(await importPromise).toBe(false)
+    expect(bridge.importIdeaClosure).toHaveBeenCalledTimes(1)
+    expect(useGraph.getState().nativeTransferError).toBeNull()
     expect(useGraph.getState().saveState).toBe('saved')
 
     commitEnteredPromise = new Promise<void>((res) => { commitEntered = res })
@@ -6506,10 +6508,14 @@ describe('installed Profile store wiring', () => {
 
     const create1 = useGraph.getState().createIdea('Board 1')
     await createEnteredPromise
-    expect(await useGraph.getState().importIdeaFromNative()).toBe(false)
+    const importAfterCreate = useGraph.getState().importIdeaFromNative()
     expect(useGraph.getState().nativeTransferError).toBeNull()
+    expect(bridge.importIdeaClosure).toHaveBeenCalledTimes(1)
     releaseCreate()
     await create1
+    expect(await importAfterCreate).toBe(false)
+    expect(bridge.importIdeaClosure).toHaveBeenCalledTimes(2)
+    expect(useGraph.getState().nativeTransferError).toBe('import')
 
     expect(await useGraph.getState().restoreFullBackupFromNative()).toBe(false)
     expect(useGraph.getState().nativeTransferError).toBe('restore')
@@ -16826,6 +16832,20 @@ describe('a full backup restore that the user cancels in the file picker', () =>
       ['waiting', { inOneSave: false }],
       ['staged', { inOneSave: false }],
     ])
+  })
+
+  it('ends a copy that waits for an agent edit when saving stops for good', async () => {
+    const duplicateIdea = vi.fn(async () => { throw new Error('Saving stopped') })
+    configure(fakePersistence({
+      duplicateIdea,
+      waitForProfileOperation: () => Promise.reject(new Error('Saving stopped')),
+    }))
+    useGraph.setState({ ideas: [IDEA] })
+
+    await useGraph.getState().duplicateIdea(IDEA.id, 'Copy')
+
+    expect(duplicateIdea).toHaveBeenCalledOnce()
+    expect(useGraph.getState().saveState).toBe('failed')
   })
 
   it('starts no import while the restore waits for a rename', async () => {

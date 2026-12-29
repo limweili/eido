@@ -2302,9 +2302,10 @@ describe('Profile renderer persistence', () => {
   })
 
   it.each([
-    ['once', 1, [USER_MOD]],
-    ['twice', 2, []],
-  ])('keeps what the user and the Profile service changed on one Board when a copy reads the Profile %s', async (_name, times, library) => {
+    ['once', 1, [USER_MOD], [USER_MOD]],
+    ['twice', 2, [], []],
+    ['again after a held change of the Mod library', 2, [USER_MOD], []],
+  ])('keeps what the user and the Profile service changed on one Board when a copy reads the Profile %s', async (_name, times, library, heldLibrary) => {
     const note = (id: string, x: number): SavedBoard['cards'][number] => ({
       id, kind: 'note', position: { x, y: 0 }, blocks: [{ id: `${id}-line`, kind: 'line', text: id }],
     })
@@ -2316,16 +2317,18 @@ describe('Profile renderer persistence', () => {
     const initial = { ...profileSnapshot(), boards: { 'idea-one': boardAt(0, 0, 0) } }
     let revision = initial.revision
     let generation = 0
+    let savedUserX = 0
     const readAgain = () => ({
       ...initial,
       revision,
-      boards: { 'idea-one': boardAt(0, hydrate.mock.calls.length, 1) },
+      boards: { 'idea-one': boardAt(savedUserX, hydrate.mock.calls.length, 1) },
       modTemplates: initial.modTemplates.filter(({ payload, recordId }) => (
-        payload.provenance.kind === 'built-in' || library.some(({ templateId }) => templateId === recordId)
+        payload.provenance.kind === 'built-in'
+          || (hydrate.mock.calls.length === 2 ? library : heldLibrary).some(({ templateId }) => templateId === recordId)
       )),
     })
-    const schedule = (board: SavedBoard) => persistence.schedule({
-      activeIdeaId: 'idea-one', ideas: initial.ideas, board, userModTemplates: library, newModOrigins: {},
+    const schedule = (board: SavedBoard, userModTemplates: typeof library) => persistence.schedule({
+      activeIdeaId: 'idea-one', ideas: initial.ideas, board, userModTemplates, newModOrigins: {},
     })
     const hydrate = vi.fn(async () => ({
       ok: true as const,
@@ -2333,7 +2336,8 @@ describe('Profile renderer persistence', () => {
     }))
     const bridge = bridgeWith(initial, {
       hydrate,
-      commitGuiProjection: vi.fn(async () => {
+      commitGuiProjection: vi.fn(async ({ boardReplacements }: RendererProfileProjection) => {
+        savedUserX = boardReplacements['idea-one']!.cards[0]!.position.x
         generation += 1
         revision += 1
         return { ok: true as const, value: { generation, revision, durable: true as const, dirty: false as const } }
@@ -2358,17 +2362,83 @@ describe('Profile renderer persistence', () => {
     })
     const persistence = connectStateSink(selectProfileRendererPersistence({ eidoDesktop: true, eidoProfile: bridge }))
     await persistence.hydrate()
-    schedule(boardAt(0, 0, 2))
+    schedule(boardAt(0, 0, 2), library)
 
     const copied = persistence.duplicateCurrentIdea()
     await vi.waitFor(() => expect(bridge.commitGuiProjection).toHaveBeenCalled())
-    schedule(boardAt(99, 0, 3))
+    schedule(boardAt(99, 0, 3), heldLibrary)
 
     const { hydration } = await copied
     expect(hydrate).toHaveBeenCalledTimes(1 + times)
     expect(hydration.board.cards).toEqual([
       note('moved-by-user', 99), note('moved-by-service', 1 + times), note('moved-by-both', 99),
     ])
+  })
+
+  it('opens an imported Board although the user opened and changed another Board during the import', async () => {
+    const base = profileSnapshot()
+    const ideas = ['idea-two', 'idea-imported'].map((id) => ({ ...base.ideas[0]!, id, name: id }))
+    const initial = { ...base, ideas: [...base.ideas, ideas[0]!], boards: { ...base.boards, 'idea-two': BOARD } }
+    const imported = {
+      ...initial,
+      revision: initial.revision + 1,
+      activeIdeaId: 'idea-imported',
+      ideas: [...initial.ideas, ideas[1]!],
+      boards: { ...initial.boards, 'idea-imported': BOARD },
+    }
+    const typed: SavedBoard = {
+      ...BOARD,
+      cards: [{ id: 'typed', kind: 'note', position: { x: 0, y: 0 }, blocks: [{ id: 'typed-line', kind: 'line', text: 'Typed' }] }],
+      updatedAt: '2026-07-19T00:02:00.000Z',
+    }
+    let finishImport = () => undefined as void
+    const importing = new Promise<void>((resolve) => { finishImport = resolve })
+    const submitted: RendererProfileProjection[] = []
+    let revision = initial.revision
+    const bridge = bridgeWith(initial, {
+      hydrate: vi.fn()
+        .mockResolvedValueOnce({ ok: true, value: profileHydration(initial) })
+        .mockResolvedValue({ ok: true, value: profileHydration(imported) }),
+      importIdeaClosure: vi.fn(async ({ operationId }) => {
+        await importing
+        revision = imported.revision
+        return {
+          ok: true as const,
+          value: {
+            kind: 'import-idea' as const,
+            operationId,
+            previousRevision: initial.revision,
+            revision,
+            targetIdeaId: 'idea-imported',
+            insertedRecordIds: [],
+            importedAssetIds: [],
+            replayed: false,
+          },
+        }
+      }),
+      commitGuiProjection: vi.fn(async (projection: RendererProfileProjection) => {
+        submitted.push(projection)
+        revision += 1
+        return { ok: true as const, value: { generation: submitted.length, revision, durable: true as const, dirty: false as const } }
+      }),
+      flush: vi.fn(async () => ({ ok: true as const, value: { generation: submitted.length, revision } })),
+    })
+    const persistence = connectStateSink(selectProfileRendererPersistence({ eidoDesktop: true, eidoProfile: bridge }))
+    await persistence.hydrate()
+
+    const importResult = persistence.importIdeaClosure({ operationId: 'import-one', idempotencyKey: 'import-one' })
+    await vi.waitFor(() => expect(bridge.importIdeaClosure).toHaveBeenCalled())
+    persistence.schedule({
+      activeIdeaId: 'idea-two', ideas: initial.ideas, board: typed, userModTemplates: [USER_MOD], newModOrigins: {},
+    })
+    finishImport()
+
+    expect(await importResult).toMatchObject({ hydration: { idea: { id: 'idea-imported' } } })
+    await persistence.flush()
+    expect(submitted).toMatchObject([{
+      activeIdeaId: 'idea-imported',
+      boardReplacements: { 'idea-two': { cards: typed.cards } },
+    }])
   })
 
   it('coalesces renderer schedules during Idea duplication and safely rebases the latest after rehydration', async () => {

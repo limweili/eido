@@ -76,6 +76,7 @@ export function onEachProfileMessage(step: typeof eachMessage) {
 }
 
 export const boardFile = () => path.join(root, 'board.eido')
+export const backupFile = () => path.join(root, 'backup.eido')
 
 export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
   chooseExportFile = choose
@@ -184,6 +185,7 @@ async function startEido() {
     choosePortableExportPath: () => chooseExportFile(),
     chooseIdeaExportPath: () => chooseExportFile(),
     choosePortableImportPath: async () => boardFile(),
+    choosePortableRestorePath: async () => backupFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
   })
   const route = withStepAroundEachMessage(() => eachMessage(), async (request: ProfileBridgeRequest) => {
@@ -268,6 +270,8 @@ export async function agentEditsWhile(edit: () => void, ...argv: string[]) {
     editBeforeAgentUpdate = () => undefined
   }
 }
+
+export const agentEditEnds = () => persistence.waitForProfileOperation()
 
 export const agentAddsNote = (ideaId: string) => agentEdits(
   'card', 'create', '--idea', ideaId, '--kind', 'note', '--x', '4000', '--y', '0', '--body', 'Synthetic agent Note',
