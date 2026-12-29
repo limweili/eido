@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ProfileSnapshot } from '../persistence/profileServiceContract'
+import { ProfileRendererPersistenceError } from '../graph/profileRendererPersistence'
+import { profileServiceFailure, type ProfileSnapshot } from '../persistence/profileServiceContract'
 import {
   PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT,
   PROFILE_RENDERER_AGENT_BARRIER_REQUEST_EVENT,
@@ -301,6 +302,38 @@ describe('Profile Agent mutation barrier handler', () => {
     await pause()
 
     expect(stopAgentRuns).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['ends', 'the Profile has no room for the last change of the user', profileServiceFailure('idea-remap-too-large'), true],
+    ['fails', 'the last change of the user is refused for another reason', profileServiceFailure('invalid'), false],
+    ['fails', 'the Profile service gives no reason', undefined, false],
+  ])('%s an agent edit when %s', async (_result, _reason, failure, ok) => {
+    const target = new EventTarget()
+    const checkpoint = { generation: 1, nativeGeneration: 1, revision: 7 }
+    const acknowledgements: ProfileRendererAgentBarrierAck[] = []
+    registerProfileAgentMutationBarrierHandler(
+      target,
+      {} as InstalledProfileBridge,
+      {
+        beginAuthoritativeMutation: vi.fn(async () => checkpoint),
+        sealAuthoritativeMutation: vi.fn(),
+        applyAuthoritativeSnapshot: vi.fn(),
+        finishAuthoritativeMutation: vi.fn(async () => {
+          throw new ProfileRendererPersistenceError('Synthetic refused save', failure)
+        }),
+      },
+      () => ({}) as never,
+    )
+    target.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_ACK_EVENT, (event) => {
+      acknowledgements.push((event as CustomEvent<ProfileRendererAgentBarrierAck>).detail)
+    })
+    dispatch(target, { token: 'agent-edit', phase: 'begin' })
+    await vi.waitFor(() => expect(acknowledgements).toHaveLength(1))
+    dispatch(target, { token: 'agent-edit', phase: 'cancel' })
+    await vi.waitFor(() => expect(acknowledgements).toHaveLength(2))
+
+    expect(acknowledgements[1]).toEqual({ token: 'agent-edit', phase: 'cancel', ok })
   })
 
   it('keeps the next agent edit when the wait of a cancelled one fails', async () => {

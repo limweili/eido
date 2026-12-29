@@ -295,6 +295,12 @@ export async function restart(whileClosed: (databasePath: string) => void = () =
   expect((await savedProfile()).revision, 'Eido rebuilt the Profile when it started').toBe(revision)
 }
 
+export async function startAgainAfterRefusedSave() {
+  stopListening()
+  await host.terminate()
+  await startEido()
+}
+
 export async function expectSavedAndKeptAfterRestart() {
   const ideaId = store().currentIdeaId!
   store().setCardText(`${ideaId}-note`, 'Typed after Undo')
