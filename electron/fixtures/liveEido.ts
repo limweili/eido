@@ -47,6 +47,7 @@ const submittedSaves: string[] = []
 const reasonsToClose: string[] = []
 let agentWaitMs: number | undefined
 let chooseExportFile: () => Promise<string | undefined> = async () => undefined
+let chooseBackupFile: () => Promise<string | undefined> = async () => backupFile()
 let eachMessage: () => void | Promise<void> = () => undefined
 let windowAnswersAgents = true
 
@@ -82,6 +83,10 @@ export const backupFile = () => path.join(root, 'backup.eido')
 
 export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
   chooseExportFile = choose
+}
+
+export function whenChoosingABackup(choose: typeof chooseBackupFile) {
+  chooseBackupFile = choose
 }
 
 export function loseAnswersToAgents() {
@@ -187,7 +192,7 @@ async function startEido() {
     choosePortableExportPath: () => chooseExportFile(),
     chooseIdeaExportPath: () => chooseExportFile(),
     choosePortableImportPath: async () => boardFile(),
-    choosePortableRestorePath: async () => backupFile(),
+    choosePortableRestorePath: () => chooseBackupFile(),
     onRendererAgentMutationBarrierFailure: (error) => { reasonsToClose.push(error.message) },
     utilityExitTimeoutMs: 20_000,
   })
@@ -359,6 +364,7 @@ export function useLiveEido() {
   beforeEach(async () => {
     root = mkdtempSync(path.join(tmpdir(), 'eido-live-'))
     refusedSaves.length = 0
+    chooseBackupFile = async () => backupFile()
     reasonsToClose.length = 0
     agentWaitMs = undefined
     windowAnswersAgents = true
