@@ -2,13 +2,14 @@ import { addToMarkdownExtension$, realmPlugin, syntaxExtensions$ } from '@mdxedi
 
 const angle = '<'.charCodeAt(0)
 
-const letters = new Set(['<', '='])
+const letters = new Set(['<', '=', '&'])
 
 const signsThatFormat = [
   { before: '\\(', character: '<', inConstruct: 'destinationRaw' },
   { atBreak: true, character: '=', after: '=*[\\t ]*[\\r\\n]' },
   { before: '(?<==)', character: '=', inConstruct: 'phrasing' },
   { character: '=', after: '(?==)', inConstruct: 'phrasing' },
+  { character: '&', after: '#?[\\dA-Za-z]+;', inConstruct: 'phrasing' },
 ] as const
 
 export const signsAsLettersPlugin = realmPlugin({

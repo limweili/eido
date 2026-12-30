@@ -123,7 +123,7 @@ describe('an angle bracket in a Note', () => {
   })
 })
 
-describe('an equals sign in a Note', () => {
+describe('an equals or & sign in a Note', () => {
   it.each([
     'x <= 3 and y = 4',
     '= 5',
@@ -133,7 +133,12 @@ describe('an equals sign in a Note', () => {
     '# a = b',
     '* a = b',
     '==a = b== = c',
-    '[https://example.com/?a=1](https://example.com/?a=1)',
+    '[https://example.com/?a=1&b=2](https://example.com/?a=1&b=2)',
+    '[a&b](https://example.com/?a=1&b=2 "c&d")',
+    'AT&T, a & b, c&',
+    '[a&](https://example.com)amp; b',
+    String.raw`\&amp; \&copy; \&#42; \&#x2A;`,
+    String.raw`[a](https://example.com/?a=1\&copy;)`,
   ])('stays without a backslash when the user edits: %s', async (markdown) => {
     await open(markdown)
     expect(onChange).not.toHaveBeenCalled()
@@ -142,16 +147,16 @@ describe('an equals sign in a Note', () => {
   })
 
   it('stays without a backslash in a table cell', async () => {
-    await open('| A |\n| - |\n| a = b |')
+    await open('| A |\n| - |\n| a = b&c |')
     addLine('end')
-    expect(saved).toContain('| a = b |')
+    expect(saved).toContain('| a = b&c |')
   })
 
   it('loses the backslash that Eido saved before', async () => {
-    await open(String.raw`x <\= 3`)
-    expect(field().textContent).toBe('x <= 3')
+    await open(String.raw`x <\= 3 [a\&b](https://example.com/?a\=1\&b\=2)`)
+    expect(field().textContent).toBe('x <= 3 a&b')
     addLine('end')
-    expect(saved).toBe('x <= 3\n\nend')
+    expect(saved).toBe('x <= 3 [a&b](https://example.com/?a=1&b=2)\n\nend')
   })
 
   it.each([
@@ -166,6 +171,8 @@ describe('an equals sign in a Note', () => {
     ['a line that starts with two signs', [['a\n== b']]],
     ['a highlight that starts with a sign', [['a '], ['=b', 'highlight'], [' c']]],
     ['two signs in two pieces', [['a='], ['=', 'highlight'], ['=b']]],
+    ['codes', [['&amp; &copy; &#42; &#x2A; &x;']]],
+    ['a code in two pieces', [['a&'], ['amp;', 'bold'], [' &'], ['#42', 'italic'], ['; &lt']]],
     ['signs beside bold signs', [['a='], ['=b=', 'bold'], ['=c']]],
   ] as const)('keeps typed letters and formatting in a Note that opens again: %s', async (_name, parts) => {
     await open('One')
