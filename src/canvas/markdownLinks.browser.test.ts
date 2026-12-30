@@ -455,3 +455,46 @@ async function linkAppearance(link: Locator) {
     }
   })
 }
+
+const waysOutOfACell = [
+  { place: 'first title cell', cell: 0, keys: ['ArrowRight'] },
+  { place: 'first title cell', cell: 0, keys: ['Home', 'ArrowLeft'] },
+  { place: 'first cell', cell: 2, keys: ['ArrowRight'] },
+  { place: 'first cell', cell: 2, keys: ['End', 'ArrowRight'] },
+  { place: 'first cell', cell: 2, keys: ['ArrowDown'] },
+  { place: 'first cell', cell: 2, keys: ['Home', 'ArrowLeft'] },
+  { place: 'last cell', cell: 5, keys: ['ArrowRight'] },
+  { place: 'last cell', cell: 5, keys: ['Home', 'ArrowLeft'] },
+]
+
+for (const { place, cell, keys } of waysOutOfACell) {
+  test(`${keys.join(' and ')} in the ${place} with a bold link keeps the focus in the Note`, async ({ page }) => {
+    const texts = ['A', 'B', 'one', 'two', 'three', 'four']
+    texts[cell] = '**[c](https://example.com)** d'
+    const row = (start: number) => `| ${texts[start]} | ${texts[start + 1]} |`
+    const note = await seedLinkNote(page, `Top\n\n${row(0)}\n| - | - |\n${row(2)}\n${row(4)}\n\nEnd`)
+    const { editor } = await activateAndRequireExactReadyMarkdownEditor(
+      page,
+      '.react-flow__node-note[data-id="link-edit-note"]',
+      () => note.locator('.note-render').click({ position: { x: 4, y: 8 } }),
+    )
+    const field = editor.locator(':is(td, th):not([data-tool-cell]) [contenteditable="true"]').nth(cell)
+    const box = (await field.boundingBox())!
+    await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2)
+    await expect(field).toBeFocused()
+
+    for (const key of keys) await page.keyboard.press(key)
+    await page.waitForTimeout(100)
+    await page.keyboard.type('z')
+    await page.keyboard.press('Delete')
+
+    await expect.poll(() => page.evaluate(() => (
+      Boolean(document.activeElement?.closest('.markdown-card-editor-content'))
+    ))).toBe(true)
+    await expect.poll(() => page.evaluate(() => (
+      (window as unknown as DevWindow).__eido.getState().cards
+        .flatMap((card) => card.blocks.map((block) => block.text))
+        .join('\n')
+    ))).toContain('z')
+  })
+}

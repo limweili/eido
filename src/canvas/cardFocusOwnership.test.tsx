@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
 
 import { useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useCardFocusOwnership } from './cardInteraction'
 import { focusCardWhenMounted } from './cardAccessibility'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
-function Card({ cardId, autoFocusFirst = false }: { cardId: string; autoFocusFirst?: boolean }) {
+function Card({ cardId, autoFocusFirst = false, showFirst = true }: { cardId: string; autoFocusFirst?: boolean; showFirst?: boolean }) {
   return (
     <div className="react-flow__node" data-id={cardId} tabIndex={0} role="group" aria-label={`${cardId} Card`}>
-      <button type="button" autoFocus={autoFocusFirst}>{cardId} first</button>
+      {showFirst ? <button type="button" autoFocus={autoFocusFirst}>{cardId} first</button> : null}
       <button type="button">{cardId} second</button>
     </div>
   )
@@ -23,6 +26,7 @@ function FocusOwnershipHarness({
   cardAInstance = 'stable',
   showCardA = true,
   showCardB = true,
+  showFirst = true,
   replacementAutoFocus = false,
   nestedForeignBoard = false,
   portalHost = null,
@@ -31,6 +35,7 @@ function FocusOwnershipHarness({
   cardAInstance?: string
   showCardA?: boolean
   showCardB?: boolean
+  showFirst?: boolean
   replacementAutoFocus?: boolean
   nestedForeignBoard?: boolean
   portalHost?: Element | null
@@ -59,7 +64,7 @@ function FocusOwnershipHarness({
         }}
         onBlurCapture={(event) => releaseFocusedCard(event.target, event.relatedTarget, event.currentTarget)}
       >
-        {showCardA ? <Card key={cardAKey} cardId="card-a" autoFocusFirst={replacementAutoFocus} /> : null}
+        {showCardA ? <Card key={cardAKey} cardId="card-a" autoFocusFirst={replacementAutoFocus} showFirst={showFirst} /> : null}
         {showCardB ? <Card cardId="card-b" /> : null}
         {nestedForeignBoard ? (
           <div className="board-flow" data-testid="nested-foreign-board">
@@ -149,6 +154,78 @@ describe('Board Card focus ownership', () => {
     expect(focusedCardId()).toBe('card-a')
     act(() => screen.getByRole('button', { name: 'card-b first' }).focus())
     expect(focusedCardId()).toBe('card-b')
+  })
+
+  it('leaves the focus alone when the Board is drawn while the focus moves inside one Card', async () => {
+    const view = render(<FocusOwnershipHarness />)
+    const first = screen.getByRole('button', { name: 'card-a first' })
+    const second = screen.getByRole('button', { name: 'card-a second' })
+    const onBoardFocus = vi.fn()
+    screen.getByTestId('board').addEventListener('focus', onBoardFocus)
+    let focusedDuringDraw: Element | null = null
+    first.addEventListener('blur', () => {
+      flushSync(() => view.rerender(<FocusOwnershipHarness />))
+      focusedDuringDraw = document.activeElement
+    })
+
+    act(() => first.focus())
+    act(() => second.focus())
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20) }) })
+
+    expect(focusedDuringDraw).toBe(document.body)
+    expect(onBoardFocus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(second)
+    expect(focusedCardId()).toBe('card-a')
+  })
+
+  it('gives the focus to the Board when the focused field goes away and its Card stays', async () => {
+    const view = render(<FocusOwnershipHarness />)
+    act(() => screen.getByRole('button', { name: 'card-a first' }).focus())
+
+    view.rerender(<FocusOwnershipHarness showFirst={false} />)
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('board'))
+      expect(focusedCardId()).toBe('')
+    })
+  })
+
+  it('gives the focus to the Board at once when the Card goes away during the wait', () => {
+    const view = render(<FocusOwnershipHarness />)
+    act(() => screen.getByRole('button', { name: 'card-a first' }).focus())
+
+    view.rerender(<FocusOwnershipHarness showFirst={false} />)
+    expect(document.activeElement).toBe(document.body)
+    view.rerender(<FocusOwnershipHarness showCardA={false} />)
+
+    expect(document.activeElement).toBe(screen.getByTestId('board'))
+    expect(focusedCardId()).toBe('')
+  })
+
+  it('leaves the focus where the user puts it during the wait', async () => {
+    const view = render(<FocusOwnershipHarness />)
+    act(() => screen.getByRole('button', { name: 'card-a first' }).focus())
+
+    view.rerender(<FocusOwnershipHarness showFirst={false} />)
+    const outside = screen.getByRole('button', { name: 'outside board' })
+    act(() => outside.focus())
+
+    await waitFor(() => expect(focusedCardId()).toBe(''))
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('waits once for many draws and stops waiting when the Board goes away', () => {
+    vi.useFakeTimers()
+    const view = render(<FocusOwnershipHarness />)
+    act(() => screen.getByRole('button', { name: 'card-a first' }).focus())
+    const waitingBefore = vi.getTimerCount()
+
+    view.rerender(<FocusOwnershipHarness showFirst={false} />)
+    view.rerender(<FocusOwnershipHarness showFirst={false} />)
+    expect(vi.getTimerCount()).toBe(waitingBefore + 1)
+    view.unmount()
+
+    expect(vi.getTimerCount()).toBe(waitingBefore)
   })
 
   it('clears ownership when focus leaves for Board chrome or outside the Board', () => {

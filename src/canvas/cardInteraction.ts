@@ -259,15 +259,21 @@ export function useCardFocusOwnership({
   useLayoutEffect(() => {
     const claim = focusedCardClaimRef.current
     if (!claim || typeof document === 'undefined') return
-    const activeElement = document.activeElement
-    if (
-      claim.boardRoot.isConnected &&
-      claim.node.isConnected &&
-      activeElement instanceof Element &&
-      claim.node.contains(activeElement) &&
-      cardNodeWithinBoard(activeElement, claim.boardRoot) === claim.node
-    ) return
-    clearFocusedClaim(claim, true)
+    const releaseLostFocus = () => {
+      const activeElement = document.activeElement
+      if (
+        claim.boardRoot.isConnected &&
+        claim.node.isConnected &&
+        activeElement instanceof Element &&
+        claim.node.contains(activeElement) &&
+        cardNodeWithinBoard(activeElement, claim.boardRoot) === claim.node
+      ) return
+      clearFocusedClaim(claim, true)
+    }
+    const focusMayBeMoving = claim.node.isConnected && document.activeElement === document.body
+    if (!focusMayBeMoving) return releaseLostFocus()
+    const afterTheMove = setTimeout(releaseLostFocus)
+    return () => clearTimeout(afterTheMove)
   })
 
   return {
