@@ -306,6 +306,36 @@ describe('Profile Agent mutation barrier handler', () => {
     },
   )
 
+  it('waits again for answers after each file operation, until none is left', async () => {
+    const target = new EventTarget()
+    const steps: string[] = []
+    const fileOperations = ['export', 'backup']
+    registerProfileAgentMutationBarrierHandler(
+      target,
+      {} as InstalledProfileBridge,
+      {
+        beginAuthoritativeMutation: vi.fn(async () => {
+          steps.push('agent edit')
+          return { generation: 1, nativeGeneration: 1, revision: 1 }
+        }),
+        sealAuthoritativeMutation: vi.fn(),
+        applyAuthoritativeSnapshot: vi.fn(),
+        finishAuthoritativeMutation: vi.fn(),
+        waitForProfileOperation() {
+          const operation = fileOperations.shift()
+          return operation === undefined ? undefined : Promise.resolve().then(() => { steps.push(operation) })
+        },
+      },
+      () => ({}) as never,
+      { waitForRendererTransition: async () => { steps.push('answers') } },
+    )
+
+    dispatch(target, { token: 'agent-edit', phase: 'begin' })
+    await vi.waitFor(() => expect(steps).toContain('agent edit'))
+
+    expect(steps).toEqual(['answers', 'export', 'answers', 'backup', 'answers', 'agent edit'])
+  })
+
   it('does not stop an agent run for an edit that was cancelled before its turn', async () => {
     const target = new EventTarget()
     const busy = deferred()
