@@ -74,6 +74,42 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown(transported)).toBe(expected)
   })
 
+  it.each([
+    ['a heading', String.raw`\\# Plan\n\\_one\\_`, '# Plan\n_one_'],
+    ['bold words', String.raw`\**Goal\** two\nthree`, '**Goal** two\nthree'],
+    ['a heading in a later line', String.raw`One\n\n  \\## Two \[x\]`, 'One\n\n  ## Two [x]'],
+    ['bold words in a later line', String.raw`One\n\**Two\**`, 'One\n**Two**'],
+  ])('restores text that arrived with all its line ends escaped: %s', (_, arrived, expected) => {
+    expect(normalizeMarkdownTransport(arrived)).toBe(expected)
+  })
+
+  it.each([
+    ['a path beside a star', String.raw`C:\new_folder 2\*3 end`],
+    ['a path in brackets', String.raw`\[C:\new\] and \_x`],
+    ['a typed heading sign', String.raw`\# Plan for C:\new`],
+    ['typed bold signs', String.raw`\*\*Goal\*\* C:\new`],
+    ['a formula', String.raw`\neq \_x \nu\*y`],
+    ['an escaped sign after the letters', String.raw`a\n\*b\* and\n\_c`],
+    ['a table', `| a | b |\n| - | - |\n| ${String.raw`C:\new 2\*3`} | c |`],
+    ['code', `2\\*3\n\n\`\`\`js\nprint("${String.raw`a\nb`}")\n\`\`\``],
+    ['a line of escaped text in a longer text', String.raw`\\# Plan\n\**Goal\**` + '\n\nEnd'],
+    ['the same with an old line end', String.raw`\\# Plan\n\**Goal\**` + '\rEnd'],
+    ['a tag', String.raw`\\#one C:\new 2\*3`],
+    ['a heading without a line end', String.raw`\\# Plan \*x`],
+  ])('leaves the letters that the user typed: %s', (_, text) => {
+    expect(normalizeMarkdownTransport(text)).toBe(text)
+  })
+
+  it('leaves the letters that the user typed before a space at the end of the line', () => {
+    expect(normalizeMarkdownTransport(String.raw`C:\new 2\*3&#x20;`)).toBe(String.raw`C:\new 2\*3 `)
+  })
+
+  it('shows a table with a path and code with a line end sign as they are', () => {
+    expect(renderMarkdown(`| a | b |\n| - | - |\n| ${String.raw`C:\new 2\*3`} | c |`))
+      .toContain(String.raw`<tr><td>C:\new 2*3</td><td>c</td></tr>`)
+    expect(renderMarkdown(`2\\*3\n\n\`\`\`js\nprint("${String.raw`a\nb`}")\n\`\`\``)).toContain(String.raw`a\nb`)
+  })
+
   it('restores transported numeric spaces in otherwise plain card text', () => {
     expect(renderMarkdown('Hello, how are you&#x20;\n\nhello hello???')).toBe(
       '<p>Hello, how are you</p>\n<p>hello hello???</p>',
