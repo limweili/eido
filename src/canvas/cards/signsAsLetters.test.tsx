@@ -92,6 +92,7 @@ describe('an angle bracket in a Note', () => {
   it.each([
     ['in a list', '1. ```tsx\n   <App a={1} />\n   ```'],
     ['below it in a list', '1. ```tsx\n   <App a={1} />\n   ```\n\na <kbd>b</kbd>'],
+    ['with a code in its language', '```\\&amp; \\&copy; & a==b\na == b\n```'],
     ['with backslashes', '* a\n\n  ```sh\n  grep "\\<word\\>" x\n  ```'],
   ])('does not change code or the text beside code: %s', async (_name, markdown) => {
     await open(markdown)
