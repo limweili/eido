@@ -52,6 +52,7 @@ import { MarkdownSourceEditor, type MarkdownSource } from './MarkdownSourceEdito
 import { createMarkdownReader } from './markdownReader'
 import { markdownLinkDialogPlugin } from './MarkdownLinkDialog'
 import { proseRoleClass } from './proseRoles'
+import { safeNoteLinksPlugin } from './safeNoteLinks'
 
 export type EditorFocusPoint = { x: number; y: number } | null
 
@@ -152,6 +153,7 @@ function plugins(restoreScroll: () => void) {
     quotePlugin(),
     thematicBreakPlugin(),
     linkPlugin({ validateUrl: isSafeMarkdownHref }),
+    safeNoteLinksPlugin(),
     markdownLinkDialogPlugin(),
     tablePlugin(),
     openTableCellPlugin(),
