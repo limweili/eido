@@ -8,6 +8,7 @@ import {
   $isRangeSelection,
   $isTextNode,
   $setSelection,
+  SELECTION_CHANGE_COMMAND,
   getNearestEditorFromDOMNode,
   type ElementNode,
   type LexicalEditor,
@@ -121,14 +122,19 @@ function readCursor(editor: LexicalEditor) {
   })
 }
 
-function putCursorBack({ text: before, ends, chosenFormat }: NonNullable<ReturnType<typeof readCursor>>) {
-  const { text, places } = readEditorText()
-  const { anchor, focus } = placeInNewText(before, text, ends)
+type Cursor = NonNullable<ReturnType<typeof readCursor>>
+
+function putCursor({ anchor, focus }: Ends, chosenFormat: number, places = readEditorText().places) {
   const selection = $createRangeSelection()
   setPoint(selection.anchor, anchor, places)
   setPoint(selection.focus, focus, places)
   selection.format = formatOfText(selection) ^ chosenFormat
   $setSelection(selection)
+}
+
+function putCursorBack({ text: before, ends, chosenFormat }: Cursor) {
+  const { text, places } = readEditorText()
+  putCursor(placeInNewText(before, text, ends), chosenFormat, places)
 }
 
 const cursorMark = '\u{FDD0}'
@@ -158,4 +164,32 @@ export function keepCursorWhile(field: HTMLElement | null, replaceText: () => vo
   const cursor = userIsInField ? unlessItFails(() => readCursor(editor)) : undefined
   replaceText()
   if (editor && cursor) editor.update(() => { unlessItFails(() => putCursorBack(cursor)) })
+}
+
+export function cursorInFields(openField: HTMLElement, currentFields: () => HTMLElement[]): (() => void) | undefined {
+  const readFields = () => {
+    let text = ''
+    const fields = currentFields().map((field) => {
+      const editor = getNearestEditorFromDOMNode(field)!
+      const start = text.length
+      text += editor.getEditorState().read(() => readEditorText().text)
+      return { field, editor, start }
+    })
+    return { text, fields }
+  }
+  const { text: before, fields } = readFields()
+  const open = fields.find(({ field }) => field === openField)
+  const cursor = open && readCursor(open.editor)
+  if (!open || !cursor) return undefined
+  const ends = { anchor: open.start + cursor.ends.anchor, focus: open.start + cursor.ends.focus }
+  return () => {
+    const { text, fields } = readFields()
+    const { anchor, focus } = placeInNewText(before, text, ends)
+    const place = fields.reverse().find(({ start }) => start <= focus)
+    if (!place) return
+    const { field, editor, start } = place
+    field.focus({ preventScroll: true })
+    editor.update(() => putCursor({ anchor: anchor - start, focus: focus - start }, cursor.chosenFormat))
+    editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined)
+  }
 }

@@ -26,7 +26,7 @@ import {
   type ElementNode,
   type LexicalNode,
 } from 'lexical'
-import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { NoteFontSize } from '../../graph/noteFontSize'
 import { markdownTextFromClipboard } from '../../shared/clipboardText'
@@ -47,6 +47,7 @@ import {
   focusEditorForFirstIntent,
 } from './markdownEditorReadiness'
 import { keepCursorWhile, markdownWithCursor, placeInNewText } from './editorCursor'
+import { openCellField, openTableCellPlugin, tableCellCursor } from './openTableCell'
 import { MarkdownSourceEditor, type MarkdownSource } from './MarkdownSourceEditor'
 import { createMarkdownReader } from './markdownReader'
 import { markdownLinkDialogPlugin } from './MarkdownLinkDialog'
@@ -153,6 +154,7 @@ function plugins(restoreScroll: () => void) {
     linkPlugin({ validateUrl: isSafeMarkdownHref }),
     markdownLinkDialogPlugin(),
     tablePlugin(),
+    openTableCellPlugin(),
     codeBlockPlugin({
       defaultCodeBlockLanguage: 'txt',
       codeBlockEditorDescriptors: [
@@ -517,12 +519,11 @@ function FormattedMarkdownEditor({
   const textWithCursor = () => {
     leftRef.current = true
     return markdownWithCursor(
-      findMarkdownEditor(boundaryRef.current),
+      openCellField(boundaryRef.current) ?? findMarkdownEditor(boundaryRef.current),
       () => persistedEditorMarkdown(editorRef.current!.getMarkdown()),
     )
   }
-  const leaveAtCursor = () => {
-    const shown = textWithCursor()
+  const leaveAtCursor = (shown = textWithCursor()) => {
     const place = shown && placeInNewText(
       `${shown.text}\n`,
       `${withLineFeeds(markdown)}\n`,
@@ -538,6 +539,7 @@ function FormattedMarkdownEditor({
     revision: sourceRevision,
   })
   const restoreScrollRef = useRef(restoreScroll)
+  const [, showCells] = useReducer((shown: number) => shown + 1, 0)
   restoreScrollRef.current = restoreScroll
   const editorPlugins = useMemo(() => plugins(() => restoreScrollRef.current?.()), [])
   const proseClass = proseRoleClass(proseSize)
@@ -552,10 +554,18 @@ function FormattedMarkdownEditor({
       revision: sourceRevision,
     }
     const reads = editorReads(normalizedMarkdown)
+    const putCellCursorBack = tableCellCursor(boundaryRef.current)
+    const cellText = putCellCursorBack && textWithCursor()
     if (reads) keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
     queueMicrotask(() => {
-      if (editorRef.current !== editor || (reads && showsTheSame(editor.getMarkdown()))) return
-      flushSync(leaveAtCursor)
+      if (editorRef.current !== editor) return
+      if (!reads || !showsTheSame(editor.getMarkdown())) {
+        flushSync(() => leaveAtCursor(cellText))
+      } else if (putCellCursorBack) {
+        flushSync(showCells)
+        putCellCursorBack()
+        leftRef.current = false
+      }
     })
   }, [normalizedMarkdown, sourceRevision])
 
@@ -669,6 +679,7 @@ function FormattedMarkdownEditor({
         }}
         onError={() => leave({ text: markdown })}
         onBlur={(event) => {
+          if (leftRef.current) return
           const nextFocus = event.relatedTarget
           if (
             nextFocus instanceof Element &&
