@@ -249,6 +249,27 @@ describe('a table cell while the user types in it', () => {
     expect(savedRows()).toContain(`${inTable} | two`)
   })
 
+  it('keeps a sign in a title cell', async () => {
+    await open()
+    await enterCell('A', 0)
+    fireEvent.keyDown(openCell()!, { key: '#' })
+    type('# ')
+    await settle()
+    expect(savedRows()).toEqual(['# A | B', 'one | two', 'three | four'])
+  })
+
+  it.each(['# ', '> ', '``` '])('keeps a sign when an agent edits the Note directly after it: %s', async (signs) => {
+    await open()
+    await enterCell('three', 0)
+    fireEvent.keyDown(openCell()!, { key: signs[0] })
+    type(signs)
+    await changeByAgentAtOnce('two', 'agent')
+    await settle()
+    type('X')
+    await settle()
+    expect(savedRows()).toEqual(['A | B', 'one | agent', `${signs.replace(/`/g, '\\`')}Xthree | four`])
+  })
+
   it('still makes a heading of a line outside of a table', async () => {
     await open('One\n\n| A | B |\n| - | - |\n| one | two |')
     act(() => {
