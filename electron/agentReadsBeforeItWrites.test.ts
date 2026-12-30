@@ -55,3 +55,19 @@ it('does not write over letters that were typed during its last change', async (
   expect(await agent.send(rewrite('Agent text, longer'))).toMatchObject(readAgain)
   expect(text()).toBe(joined)
 })
+
+it('changes a Mod that it stamped and colored without another read, until the user changes it', async () => {
+  const stamped = await agent.send(['mod-instance.stamp', { templateId: 'builtin-mod-slider', expectedTemplateVersion: 1, position: { x: 4000, y: 0 } }])
+  if (!stamped.ok) throw new Error(stamped.message)
+  const { cardId } = stamped.value.commandResults[0] as { cardId: string }
+  const mod = () => store().cards.find(({ id }) => id === cardId)!.modV2!
+  const configure = (title: string) => agent.send(['mod-instance.configure', { cardId, mod: { ...mod(), title } }])
+  expect(await configure('Agent')).toMatchObject({ ok: true })
+  expect(await agent.send(['card.set-identity', { card: { cardId }, identity: { preset: 'coral', fill: 'soft' } }])).toMatchObject({ ok: true })
+  expect(await configure('Agent 2')).toMatchObject({ ok: true })
+
+  store().undo()
+  await save()
+  expect(await configure('Agent 3')).toMatchObject({ ok: false, code: 'conflict', message: expect.stringContaining(`Card ${cardId}`) })
+  expect(mod().title).toBe('Agent')
+})

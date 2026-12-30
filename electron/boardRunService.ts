@@ -1,4 +1,5 @@
 import type { ProfileGatewayOperationName, ProfileGatewaySessionService } from '../src/persistence/profileAgentGateway'
+import type { ProfileAgentCommandBatchReceipt } from '../src/persistence/profileAgentCommandInstallation'
 import type { ProfileAgentCommandRequest } from '../src/persistence/profileAgentCommandPlan'
 import {
   profileServiceFailure,
@@ -12,7 +13,7 @@ import {
 } from '../src/persistence/profileServiceContract'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { isTooLongToShow, type AskHarnessPermission } from './aiHarnessPermissions'
-import { createKnownText, replacedText, TEXT_KINDS, textFieldsOf, textOf, type KnownText, type ReplacedText } from './boardRunKnownText'
+import { createKnownText, readsOf, replacedText, textOf, type KnownText, type ReplacedText } from './boardRunKnownText'
 
 export const BOARD_RUN_OPERATIONS = [
   'profile.status', 'idea.list', 'graph.query', 'record.get', 'mod-template.list', 'command.batch',
@@ -38,8 +39,8 @@ const oldReason = (connectionIds: readonly string[]) =>
   `These Connections still have a reason from when they were Avoid before: ${connectionIds.join(', ')}. For each, send your own reason in the same command, or null to remove the old one.`
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
-const readAgain = (changed: readonly string[]) =>
-  `Nothing was changed. The text of ${changed.join(', ')} is not the text that you read last, or you have not read it. Read it again in full with graph_query, keep what the person changed, then send the change with the revision from that read and a new idempotencyKey.`
+const readAgain = (changed: readonly string[], reads: readonly NormalizedProfileQuery[]) =>
+  `Nothing was changed. The text of ${changed.join(', ')} is not the text that you read last, or you have not read it. Read it again: send graph_query with exactly ${reads.map(read => JSON.stringify(read)).join(' and then with exactly ')}. If an answer is truncated, read the rest with its nextCursor as cursor. Keep what the person changed, then send the change with the revision from the first of these reads and a new idempotencyKey.`
 const TOO_LONG_TO_REPLACE = 'Nothing was changed. This text is too long for you to read in full, so Eido does not let you replace it. Add a new Card instead.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
 
@@ -196,24 +197,15 @@ export function createBoardRunService(
 
   async function textItems(replaced: readonly ReplacedText[], revision: number): Promise<ProfileServiceResult<readonly ProfileQueryItem[]>> {
     const items: ProfileQueryItem[] = []
-    for (const kind of TEXT_KINDS) {
-      const owners = [...new Set(replaced.flatMap(text => text.kind === kind ? [text.ownerId] : []))].sort()
-      const filter = kind === 'block' || kind === 'mod-instance' ? 'parentIds' : 'recordIds'
-      for (let start = 0; start < owners.length; start += PROFILE_QUERY_LIMITS.maxFilterValues) {
-        let cursor: string | undefined
-        do {
-          const page = await base.query({
-            recordKinds: [kind], ownerIds: [boardId], [filter]: owners.slice(start, start + PROFILE_QUERY_LIMITS.maxFilterValues),
-            limit: PROFILE_QUERY_LIMITS.maxItems, byteLimit: PROFILE_QUERY_LIMITS.maxBytes,
-            projection: [...textFieldsOf(kind), ...(kind === 'connection' ? ['polarity'] : [])].sort(),
-            ...(cursor === undefined ? {} : { cursor }),
-          })
-          if (!page.ok) return page.code === 'invalid' ? refuse(TOO_LONG_TO_REPLACE) : page
-          if (page.value.revision !== revision) return profileServiceFailure('conflict', { currentRevision: page.value.revision })
-          items.push(...page.value.items)
-          cursor = page.value.nextCursor
-        } while (cursor !== undefined)
-      }
+    for (const read of readsOf(replaced)) {
+      let cursor: string | undefined
+      do {
+        const page = await base.query({ ...read, ownerIds: [boardId], ...(cursor === undefined ? {} : { cursor }) })
+        if (!page.ok) return page.code === 'invalid' ? refuse(TOO_LONG_TO_REPLACE) : page
+        if (page.value.revision !== revision) return profileServiceFailure('conflict', { currentRevision: page.value.revision })
+        items.push(...page.value.items)
+        cursor = page.value.nextCursor
+      } while (cursor !== undefined)
     }
     return { ok: true, value: items }
   }
@@ -235,8 +227,28 @@ export function createBoardRunService(
       })
       if (!changed.length) return undefined
       const names = new Set(changed.map(({ kind, ownerId }) => `${kind === 'connection' ? 'Connection' : 'Card'} ${ownerId}`))
-      return { ...profileServiceFailure('conflict', { currentRevision: request.expectedRevision }), message: readAgain([...names]) }
+      return { ...profileServiceFailure('conflict', { currentRevision: request.expectedRevision }), message: readAgain([...names], readsOf(changed)) }
     })
+  }
+
+  const modsOf = (cardIds: readonly string[], revision: number) => (
+    textItems(cardIds.map(ownerId => ({ kind: 'mod-instance', ownerId, field: 'mod' })), revision)
+  )
+
+  async function knownModsToColor(request: ProfileAgentCommandRequest): Promise<ReadonlySet<string | null>> {
+    const colored = request.commands.flatMap(({ name, payload }) => (
+      name === 'card.set-identity' && 'card' in payload && 'cardId' in payload.card ? [payload.card.cardId] : []
+    ))
+    const mods = await modsOf(colored, request.expectedRevision)
+    return new Set(mods.ok ? mods.value.filter(mod => memory.knownText.isCurrent(mod, 'mod')).map(({ parentId }) => parentId) : [])
+  }
+
+  async function rememberOwnMods({ commandResults, revision }: ProfileAgentCommandBatchReceipt, knownBefore: ReadonlySet<string | null>): Promise<void> {
+    const own = commandResults.flatMap(result => (
+      result.name === 'mod-instance.stamp' || (result.name === 'card.set-identity' && knownBefore.has(result.cardId)) ? [result.cardId] : []
+    ))
+    const mods = await modsOf(own, revision)
+    if (mods.ok) memory.knownText.read(mods.value, revision)
   }
 
   async function unlessRepeat(
@@ -324,10 +336,12 @@ export function createBoardRunService(
         if (refusal) return refusal
         await rememberNames(request)
       }
+      const knownMods = request.dryRun ? new Set<string>() : await knownModsToColor(request)
       const applied = await base.applyAgentCommandBatch(request)
       if (applied.ok && !request.dryRun) {
         memory.approvedDeletes.clear()
         memory.knownText.wrote(request.commands, applied.value)
+        await rememberOwnMods(applied.value, knownMods).catch(() => undefined)
       }
       return applied
     },
