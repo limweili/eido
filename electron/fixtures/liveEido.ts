@@ -50,6 +50,7 @@ let chooseExportFile: () => Promise<string | undefined> = async () => undefined
 let chooseBackupFile: () => Promise<string | undefined> = async () => backupFile()
 let eachMessage: () => void | Promise<void> = () => undefined
 let windowAnswersAgents = true
+let agentAsks: () => void = () => undefined
 
 export function oneAfterTheOther(step: () => void | Promise<void>) {
   let last = Promise.resolve()
@@ -88,6 +89,8 @@ export function whenChoosingAnExportFile(choose: typeof chooseExportFile) {
 export function whenChoosingABackup(choose: typeof chooseBackupFile) {
   chooseBackupFile = choose
 }
+
+export const whenAnAgentAsks = () => new Promise<void>((resolve) => { agentAsks = resolve })
 
 export function loseAnswersToAgents() {
   windowAnswersAgents = false
@@ -153,6 +156,7 @@ function startUtility(): ProfileUtilityTransport {
 async function startEido() {
   const ipc = new EventEmitter()
   const page = new EventTarget()
+  page.addEventListener(PROFILE_RENDERER_AGENT_BARRIER_REQUEST_EVENT, () => { agentAsks() })
   const mainFrame = { url: 'eido://app/index.html' }
   const contents = {
     mainFrame,

@@ -166,8 +166,12 @@ export function registerProfileAgentMutationBarrierHandler(
           }
           releaseExecutionLease = release
           await options.waitForRendererTransition?.()
-          const runningOperation = persistence.waitForProfileOperation?.()
-          if (runningOperation) await runningOperation
+          let runningOperation = persistence.waitForProfileOperation?.()
+          while (runningOperation) {
+            await runningOperation
+            await options.waitForRendererTransition?.()
+            runningOperation = persistence.waitForProfileOperation?.()
+          }
         } catch (error) {
           if (!wait.stopped) throw error
         }
