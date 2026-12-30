@@ -7,8 +7,8 @@ function escapeHtml(s: string): string {
 }
 
 function restoreEscapedMarkdownTransport(md: string): string {
-  if (!/\\n|&#(?:x0*20|0*32);/i.test(md)) return md
-  if (!/\\[#*_`\[\]]/.test(md)) return md
+  if (/[\r\n]/.test(md) || !md.includes('\\n')) return md
+  if (!/(?:^|\\n) *(?:\\{2,}#{1,6} |\\+\*\*)/.test(md)) return md
 
   return md
     .replace(/\\n/g, '\n')
