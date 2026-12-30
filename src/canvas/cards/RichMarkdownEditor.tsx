@@ -34,12 +34,10 @@ import {
   createCodeLineReader,
   isDirectMarkdownHref,
   isSafeMarkdownHref,
-  neutralizeMarkdownAngles,
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
   renderMarkdown,
   restoreEncodedLetters,
-  restoreMarkdownAngles,
   startsMarkdownTable,
 } from '../../shared/markdown'
 import {
@@ -47,6 +45,7 @@ import {
   findMarkdownEditor,
   focusEditorForFirstIntent,
 } from './markdownEditorReadiness'
+import { signsAsLettersPlugin } from './signsAsLetters'
 import { cursorInFields, keepCursorWhile, markdownWithCursor, placeInNewText, plainTextField } from './editorCursor'
 import { cardShortcutPlugin, openCellField, openTableCellPlugin, tableCellCursor } from './openTableCell'
 import { MarkdownSourceEditor, type MarkdownSource } from './MarkdownSourceEditor'
@@ -155,6 +154,7 @@ function plugins(restoreScroll: () => void) {
     thematicBreakPlugin(),
     linkPlugin({ validateUrl: isSafeMarkdownHref }),
     safeNoteLinksPlugin(),
+    signsAsLettersPlugin(),
     markdownLinkDialogPlugin(),
     tablePlugin(),
     openTableCellPlugin(),
@@ -303,7 +303,7 @@ function persistedEditorMarkdown(markdown: string): string {
 
     return { line: needsHardBreak ? `${line}  ` : line }
   })
-  return restoreEncodedLetters(restoreMarkdownAngles(withHardBreaks))
+  return restoreEncodedLetters(withHardBreaks)
 }
 
 const inOneLine = (text: string) => text
@@ -347,9 +347,7 @@ function shownLetters(markdown: string): string {
 }
 
 function markdownForEditor(markdown: string): string {
-  return editorMarkdown(
-    neutralizeMarkdownAngles(neutralizeUnsafeMarkdownLinks(normalizeMarkdownTransport(markdown))),
-  )
+  return editorMarkdown(neutralizeUnsafeMarkdownLinks(normalizeMarkdownTransport(markdown)))
 }
 
 function caretBlock(node: Node, editor: HTMLElement): HTMLElement | null {
@@ -682,7 +680,7 @@ function FormattedMarkdownEditor({
         }
         const markdown = withLineFeeds(normalizeMarkdownTransport(pastedMarkdown))
         const cellLine = cellPaste ? inOneLine(markdown) : null
-        const insertedMarkdown = editorMarkdown(neutralizeMarkdownAngles(cellLine ?? markdown))
+        const insertedMarkdown = editorMarkdown(cellLine ?? markdown)
         if (cellLine !== null && !lineIsParagraph(insertedMarkdown)) {
           document.execCommand('insertText', false, cellLine)
           return

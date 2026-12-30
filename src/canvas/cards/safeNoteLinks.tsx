@@ -17,7 +17,8 @@ const isUnsafe = (address: string) => address !== '' && !isSafeMarkdownHref(addr
 
 function showAsLetters(link: LinkNode, format: number) {
   const title = link.getTitle() ? ` "${link.getTitle()}"` : ''
-  const end = $createTextNode(`](${link.getURL()}${title})`).setFormat(format).toggleUnmergeable()
+  const address = /\s/.test(link.getURL()) ? `<${link.getURL()}>` : link.getURL()
+  const end = $createTextNode(`](${address}${title})`).setFormat(format).toggleUnmergeable()
   for (const part of [$createTextNode('[').setFormat(format), ...link.getChildren(), end]) link.insertBefore(part)
   link.remove()
 }
