@@ -7,7 +7,6 @@ import {
   headingsPlugin,
   linkPlugin,
   listsPlugin,
-  markdownShortcutPlugin,
   quotePlugin,
   realmPlugin,
   tablePlugin,
@@ -48,7 +47,7 @@ import {
   focusEditorForFirstIntent,
 } from './markdownEditorReadiness'
 import { cursorInFields, keepCursorWhile, markdownWithCursor, placeInNewText, plainTextField } from './editorCursor'
-import { openCellField, openTableCellPlugin, tableCellCursor } from './openTableCell'
+import { cardShortcutPlugin, openCellField, openTableCellPlugin, tableCellCursor } from './openTableCell'
 import { MarkdownSourceEditor, type MarkdownSource } from './MarkdownSourceEditor'
 import { createMarkdownReader } from './markdownReader'
 import { markdownLinkDialogPlugin } from './MarkdownLinkDialog'
@@ -166,7 +165,7 @@ function plugins(restoreScroll: () => void) {
         },
       ],
     }),
-    markdownShortcutPlugin(),
+    cardShortcutPlugin(),
     blankParagraphPlugin(),
     caretFollowPlugin({ restoreScroll }),
   ]
@@ -685,7 +684,7 @@ function FormattedMarkdownEditor({
           document.execCommand('insertText', false, inOneLine(pastedMarkdown))
           return
         }
-        const markdown = normalizeMarkdownTransport(pastedMarkdown)
+        const markdown = withLineFeeds(normalizeMarkdownTransport(pastedMarkdown))
         const cellLine = cellPaste ? inOneLine(markdown) : null
         const insertedMarkdown = editorMarkdown(neutralizeMarkdownAngles(cellLine ?? markdown))
         if (cellLine !== null && !lineIsParagraph(insertedMarkdown)) {

@@ -12,7 +12,7 @@ export function markdownTextFromClipboard(data: ClipboardTextData): string | nul
   return copiedText(data) || null
 }
 
-const startsNewLine = 'address, article, blockquote, br, caption, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, ol, p, pre, section, table, td, th, tr, ul'
+const startsNewLine = 'address, article, aside, blockquote, br, center, dd, details, dialog, dir, div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li, main, menu, nav, ol, optgroup, option, p, pre, search, section, summary, table, td, th, ul'
 
 function textFromWebPage(html: string): string {
   const { body } = new DOMParser().parseFromString(html, 'text/html')
