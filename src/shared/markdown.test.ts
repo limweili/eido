@@ -153,6 +153,146 @@ describe('renderMarkdown', () => {
     )
   })
 
+  it.each([
+    ['list signs', '```txt\n\\- a\n\\* b\n\\+ c\n1\\. d\n```'],
+    ['list signs behind wavy marks', '~~~\n\\- a\n~~~'],
+    ['list signs in a nested list', '* a\n  * b\n\n    ```\n    \\- x &#42;\n    ```'],
+    ['list signs in a list with tabs', '1. a\n\n\t```\n\t\\- x &#42;\n\t```'],
+    ['signs in code on a line of a list', '* a\n* ```\n  \\- x &#42;\n  ```'],
+    ['signs in code on a line of a nested list', '1. - ```\n     \\- x &#42;\n     ```'],
+    ['signs in code of a list behind an empty line', '- ```\n\n  \\- x &#42;\n  ```'],
+    ['signs in code on a line of a list with tabs', '-\t```\n\t\\- x &#42;\n\t```'],
+    ['signs in code in a quote', '> ```\n> \\- x &#42;\n> ```'],
+    ['signs in code in a list in a quote', '> - a\n>   ```\n>   \\- x &#42;\n>   ```'],
+    ['signs behind a line that starts like a quote', '```\n> a\n\\- x &#42;\n```'],
+    ['signs in code in a quote behind open code of a list', '* ```\n> ```\n> \\- x &#42;\n> ```'],
+    ['signs behind a line with fewer marks', '````\n```\n\\- x &#42;\n````'],
+    ['signs in code behind a list', '* a\n\n```\n\\- x &#42;\n```'],
+    ['signs in moved in code behind a list in a quote', '> * a\n\n  ```\n\\- x &#42;\n  ```'],
+    ['signs in code on a line of a list with brackets', '1) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code in a list with a plus sign', '+ ```\n  \\- x &#42;\n  ```'],
+    ['signs in code in a quote in a quote', '> > ```\n> > \\- x &#42;\n> > ```'],
+    ['signs in code in a moved in quote', '  > ```\n  > \\- x &#42;\n  > ```'],
+    ['signs in code in a quote in a list', '- > ```\n  > \\- x &#42;\n  > ```'],
+    ['signs in code of a list in a quote, behind a line that starts like a quote', '> - ```\n>   > a\n>   \\- x &#42;\n>   ```'],
+    ['signs in code below an empty item', '-\n  ```\n  \\- x &#42;\n  ```'],
+    ['signs in code of a second item with a number', '1. a\n2. ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list below a heading', '# a\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list below a line', '***\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list behind an empty line', 'a\n\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a list below text', 'a\n- ```\n  \\- x &#42;\n  ```\nb\n1. ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list behind code', '```js\na\n```\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list on the line of a list below text', 'a\n- 2) ```\n     \\- x &#42;\n     ```'],
+    ['signs in code of a numbered list behind a quote', '> a\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs behind lines with fewer or other marks', '````\n```\n~~~~\n```` a\n\\- x &#42;\n````'],
+  ])('leaves code as it is: %s', (_name, markdown) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(markdown)
+  })
+
+  it.each([
+    ['the end of moved in code in a numbered list', '10. ```js\n    code\n    ```\n\n'],
+    ['the end of code in a nested list', '* a\n  * ```js\n    code\n    ```\n'],
+    ['the end of code on a line of a list', '* ```js\n  code\n  ```\n'],
+    ['a list that ends while its code is open', '* a\n\n    ```\n    code\n\n'],
+    ['a quote that ends while its code is open', '> ```\n> code\n'],
+    ['an item that ends while the code below its sign is open', '*\n  ```\n  code\n'],
+    ['an item with spaces that ends while the code below its sign is open', '*    \n  ```\n  code\n'],
+    ['a quote that starts while the code of a list is open', '* ```\n  code\n> '],
+    ['a quote in a list that ends while its code is open', '- > ```\n  > code\n\n'],
+    ['the end of code in a quote in a list', '- > ```\n  > code\n  > ```\n  > '],
+    ['a quote in a quote that ends while its code is open', '> > ```\n> > code\n> '],
+    ['an empty item with marks below it that are not moved in enough', '-\n ```\ncode\n ```\n'],
+    ['the end of a list in a quote while its code is open', '> - ```\n>   code\n> '],
+    ['the end of a list in a quote without a space while its code is open', '>- ```\n>   code\n>  '],
+    ['the end of a list behind the code of an inner list', '- a\n  - b\n\n  ```\n'],
+    ['a number other than 1 with marks below text', 'a\n2) ```\n   '],
+    ['a number other than 1 with marks in a quote below text', 'a\n> 2) ```\n>    '],
+    ['three marks around words of a line', '    ```x``` y\n'],
+    ['a line of marks with one mark behind them', '    ```a`b\n'],
+    ['longer marks at the end of code', '```\ncode\n`````\n'],
+  ])('reads text as text behind %s', (_name, before) => {
+    expect(neutralizeUnsafeMarkdownLinks(`${before}[a](data:x) \`b\``)).toBe(`${before}\\[a](data:x) \`b\``)
+  })
+
+  it.each([
+    ['a \\`b\\` c', 'a `b` c'],
+    ['`&#96;b` c', '<code>&amp;#96;b</code> c'],
+    ['a \\\\`b\\` c', 'a \\<code>b\\</code> c'],
+  ])('shows a tick with a backslash as a letter: %s', (markdown, shown) => {
+    expect(renderMarkdown(markdown)).toBe(`<p>${shown}</p>`)
+  })
+
+  it('leaves an escaped list sign in the code of a nested list and reads the one beside it', () => {
+    expect(normalizeMarkdownTransport('- a\n  - b\n    ```\n    \\- x\n    ```\n  \\- c')).toBe('- a\n  - b\n    ```\n    \\- x\n    ```\n  - c')
+  })
+
+  it('leaves empty list items in code when the text beside it has a number code', () => {
+    expect(normalizeMarkdownTransport('x&#8217;\n\n```\n- \n1. \n```\n\n* a\n* ')).toBe(
+      'x’\n\n```\n- \n1. \n```\n\n* a\n* ',
+    )
+  })
+
+  it.each([
+    ['a star', '&#42;a&#42; &#x2A;&#x2a;b&#42;&#42;', '\\*a\\* \\*\\*b\\*\\*', '<p>*a* **b**</p>'],
+    ['a heading sign', '&#35; a', '\\# a', '<p># a</p>'],
+    ['a tick', '&#96;a&#96;', '\\`a\\`', '<p>`a`</p>'],
+    ['a low line', '&#95;a&#95;', '\\_a\\_', '<p>_a_</p>'],
+    ['an opening bracket', '&#91;a](https://eido.test)', '\\[a](https://eido.test)', null],
+    ['a wave', '&#126;&#126;a&#126;&#126;', '\\~\\~a\\~\\~', '<p>~~a~~</p>'],
+    ['an equals sign', '&#61;&#61;a&#61;&#61;', '\\=\\=a\\=\\=', '<p>==a==</p>'],
+    ['a bracket', '[a&#93;(https://eido.test)', '[a\\](https://eido.test)', null],
+    ['a backslash', 'a &#92;&#42; b', 'a \\\\\\* b', '<p>a \\* b</p>'],
+    ['a sign behind a typed backslash', 'a \\\\&#42;b', 'a \\\\\\*b', '<p>a \\*b</p>'],
+    ['a letter behind a typed backslash', 'a \\\\&#8217;b', 'a \\\\’b', '<p>a \\’b</p>'],
+    ['a line end', 'a&#10;b', 'a\nb', '<p>a b</p>'],
+    ['no letter', '&#0; &#xD800; &#xDFFF; &#x110000;', '\ufffd \ufffd \ufffd \ufffd', '<p>\ufffd \ufffd \ufffd \ufffd</p>'],
+    ['the letters around the ones that are none', '&#xD7FF;&#xE000;&#x10FFFF;', '\ud7ff\ue000\u{10ffff}', null],
+  ])('reads the number code of a sign as a sign that is only shown: %s', (_name, markdown, normal, shown) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(normal)
+    if (shown) expect(renderMarkdown(markdown)).toBe(shown)
+    expect(normalizeMarkdownTransport(normal)).toBe(normal)
+  })
+
+  it.each([
+    ['It&#39;s &#34;a&#34;&#44; f&#40;x&#41; &#62; b&#45;c&#46;&#43;&#35;&#33;', 'It\'s "a", f(x) > b-c.+#!'],
+    ['A &#38; B', 'A & B'],
+    ['&#38;lt; &#38;#42; &#38;&#35;42;', '\\&lt; \\&#42; \\&#42;'],
+    ['&#33;[a](https://eido.test/a.png)', '\\![a](https://eido.test/a.png)'],
+    ['[a]&#40;https://eido.test)', '[a]\\(https://eido.test)'],
+    ['&#32;&#35; a', ' \\# a'],
+    ['> &#35; a', '> \\# a'],
+    ['- &#62; a', '- \\> a'],
+  ])('puts a backslash only in front of signs that would change the text: %s', (markdown, normal) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(normal)
+    expect(normalizeMarkdownTransport(normal)).toBe(normal)
+  })
+
+  it.each(['&#42; x', 'a\n&#45; x', '&#43; x\n&#43; y', '2&#46; x'])('reads the number code of a list sign in the same way each time: %s', (markdown) => {
+    const normal = normalizeMarkdownTransport(markdown)
+    expect(normalizeMarkdownTransport(normal)).toBe(normal)
+  })
+
+  it('leaves a number code that the user typed', () => {
+    const typed = 'a \\&#42; and \\&#x7C; and \\\\\\&#10; b'
+    expect(normalizeMarkdownTransport(typed)).toBe(typed)
+    expect(renderMarkdown(typed)).toBe('<p>a &amp;#42; and &amp;#x7C; and \\&amp;#10; b</p>')
+  })
+
+  it.each([
+    ['a bar', 'a &#124; b', 'a | b'],
+    ['a line end', 'a&#10;b', 'a b'],
+    ['an old line end', 'a&#xD;b', 'a b'],
+    ['a line end behind a backslash', 'a\\\\&#10;b', 'a\\ b'],
+  ])('keeps every column of a table with the number code of %s', (_name, cell, shown) => {
+    const html = renderMarkdown(`| p | q |\n| - | - |\n| ${cell} | last |\n| c | d |`)
+    expect(html).toContain(`<tr><td>${shown}</td><td>last</td></tr>`)
+    expect(html).toContain('<tr><td>c</td><td>d</td></tr>')
+  })
+
+  it('removes a list item that holds only number codes of spaces', () => {
+    expect(normalizeMarkdownTransport('* a\n* &#x9;\n1. &#160; &#32;\n* &#xa0;\n* &#x20;b')).toBe('* a\n\n\n\n* b')
+  })
+
   it('preserves explicit user-authored line breaks inside a paragraph', () => {
     expect(renderMarkdown('First line  \nSecond line\n\nThird line')).toBe(
       '<p>First line<br />Second line</p>\n<p>Third line</p>',
@@ -467,6 +607,30 @@ describe('renderMarkdown', () => {
   })
 
   it.each([
+    ['spaces', '    '],
+    ['a tab', '\t'],
+  ])('changes links and brackets beside code in a nested list, but not in the code: indented with %s', (_name, indent) => {
+    const list = (outside: string, inside: string) => [
+      '* a',
+      `  * ${outside}`,
+      '',
+      `${indent}\`\`\`md`,
+      `${indent}${inside}`,
+      `${indent}\`\`\``,
+      '',
+      `  * ${outside} and [real](https://eido.test/a_b)`,
+    ].join('\n')
+    const unsafe = '[x](javascript:run)'
+
+    expect(neutralizeUnsafeMarkdownLinks(list(unsafe, unsafe))).toBe(list(`\\${unsafe}`, unsafe))
+    expect(neutralizeMarkdownAngles(list('a <b>', 'a <b>'))).toBe(list('a \\<b>', 'a <b>'))
+    expect(restoreMarkdownAngles(list('a \\<b>', 'a \\<b>'))).toBe(list('a <b>', 'a \\<b>'))
+    expect(restoreEncodedLetters(list('&#x62;', '&#x62;'))).toBe(list('b', '&#x62;'))
+    expect(linkLocalFiles(list('[x](a.md)', '[x](a.md)'))).toBe(list('[x](#ai-file=a.md)', '[x](a.md)'))
+    expect(renderMarkdown(list('b', unsafe))).toContain('<a href="https://eido.test/a_b" target="_blank">real</a>')
+  })
+
+  it.each([
     ['a letter after bold', '**a:**&#x62;c', '**a:**bc'],
     ['a Korean letter after bold', '**\uAC00(b)**&#xB294; &#xC88B;**(c)**', '**\uAC00(b)**\uB294 \uC88B**(c)**'],
     ['an emoji', '**a:**&#x1F600;', '**a:**\u{1F600}'],
@@ -540,6 +704,7 @@ describe('long repeated text', () => {
     ['backslashes in the editor', neutralizeMarkdownAngles, run('\\')],
     ['backslashes leaving the editor', restoreMarkdownAngles, run('\\')],
     ['backslashes before letters from the editor', restoreEncodedLetters, run('\\')],
+    ['a long row of code marks with one behind it', neutralizeUnsafeMarkdownLinks, `${run('`', 150_000)} \``],
     ['blank lines between list items', renderMarkdown, `- a${run('\n')}- b`],
     ['a wide table with short rows', renderMarkdown, `${run('a|', 4_000)}\n${run('---|', 8_000)}\n${run('a|b\n', 12_000)}`],
   ])('reads %s without stalling', (_name, read, markdown) => {

@@ -16,18 +16,15 @@ function restoreEscapedMarkdownTransport(md: string): string {
 }
 
 function restoreEscapedListMarkers(md: string): string {
-  return md
-    .replace(/(^|\n)([^\S\n]*)\\(?=[-*+]\s)/g, '$1$2')
-    .replace(/(^|\n)([^\S\n]*\d+)\\\.(?=\s)/g, '$1$2.')
+  if (!/\\[-*+.]\s/.test(md)) return md
+  return rewriteMarkdownProse(md, (prose) => prose.replace(/^(\s*)(?:\\(?=[-*+]\s)|(\d+)\\(?=\.\s))/, '$1$2'))
 }
 
 export function normalizeMarkdownTransport(md: string): string {
-  const restored = restoreEscapedListMarkers(restoreEscapedMarkdownTransport(md))
-  if (!/&#(?:x[\da-f]+|\d+);/i.test(restored)) return restored
-
-  const decoded = decodeNumericCharacterReferences(restored)
-
-  return decoded.replace(/(^|\n)[^\S\n]*(?:[-*+]|\d+\.)[^\S\n]+(?=\n|$)/g, '$1')
+  const restored = restoreEscapedMarkdownTransport(md)
+  return restoreEscapedListMarkers(
+    /&#(?:x[\da-f]+|\d+);/i.test(restored) ? decodeNumericCharacterReferences(restored) : restored,
+  )
 }
 
 export function authoredBlankParagraphs(blankLines: number, betweenBlocks: boolean): number {
@@ -163,29 +160,84 @@ function replaceCodeSpans(line: string, replace: (source: string) => string): st
   return result + line.slice(copied)
 }
 
+function withSpacesForTabs(line: string): string {
+  let column = 0
+  return line.replace(/[^\t]+|\t/g, (part) => {
+    const text = part === '\t' ? ' '.repeat(4 - column % 4) : part
+    column += text.length
+    return text
+  })
+}
+
+export function createCodeLineReader(): (line: string) => boolean {
+  const quoteSign = / {0,3}> ?/y
+  const listSign = / *(?:[-*+]|\d{1,9}[.)])(?: +|$)/y
+  const listSignBelowText = / *(?:[-*+]|1[.)]) +/y
+  const fenceSign = / *(`{3,}(?!`|.*`)|~{3,})/y
+  const inQuote = 0
+  let holders: number[] = []
+  let fence = ''
+  let isBelowText = false
+
+  return (source) => {
+    const line = withSpacesForTabs(source.trimEnd())
+    let column = 0
+    const textColumn = () => column + line.slice(column).search(/\S/)
+    const reads = (sign: RegExp) => {
+      sign.lastIndex = column
+      const match = sign.exec(line)
+      if (match) column = sign.lastIndex
+      return match
+    }
+
+    let held = 0
+    let text = textColumn()
+    for (; held < holders.length; held += 1) {
+      if (holders[held] === inQuote) {
+        if (!reads(quoteSign)) break
+        text = textColumn()
+      } else if (text >= column) {
+        if (text < column + holders[held]) break
+        column += holders[held]
+      }
+    }
+    if (held < holders.length) {
+      isBelowText = false
+      holders = holders.slice(0, held)
+      fence = ''
+    }
+    if (column >= line.length) {
+      isBelowText = false
+      return Boolean(fence)
+    }
+    if (fence) {
+      const run = /^(?:`{3,}|~{3,})$/.exec(line.slice(column).trim())?.[0]
+      if (run?.startsWith(fence)) fence = ''
+      return true
+    }
+
+    for (let start = column; ; start = column) {
+      if (reads(quoteSign)) holders.push(inQuote)
+      else if (reads(isBelowText ? listSignBelowText : listSign)) {
+        holders.push(column - start + (column === line.length ? 1 : 0))
+        isBelowText = false
+      } else break
+    }
+    fence = reads(fenceSign)?.[1] ?? ''
+    isBelowText = !fence && column < line.length && !/^ *(?:#{1,6}(?: |$)|(?:---|\*\*\*|___)$)/.test(line.slice(column))
+    return Boolean(fence)
+  }
+}
+
 export function rewriteMarkdownProse(
   markdown: string,
   rewrite: (prose: string) => string,
   rewriteCode: (code: string) => string = (code) => code,
 ): string {
-  let fence = ''
+  const isCodeLine = createCodeLineReader()
 
   return replaceNulls(markdown).split('\n').map((line) => {
-    const fenceRun = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (fence) {
-      if (
-        fenceRun?.[0] === fence[0] &&
-        fenceRun.length >= fence.length &&
-        line.slice(line.indexOf(fenceRun) + fenceRun.length).trim() === ''
-      ) {
-        fence = ''
-      }
-      return rewriteCode(line)
-    }
-    if (fenceRun) {
-      fence = fenceRun
-      return rewriteCode(line)
-    }
+    if (isCodeLine(line)) return rewriteCode(line)
 
     const codeSpans: string[] = []
     const prose = replaceCodeSpans(line, (source) => (
@@ -202,22 +254,38 @@ export function markdownProseOnly(markdown: string): string {
   return rewriteMarkdownProse(markdown, (prose) => prose, (code) => ' '.repeat(code.length))
 }
 
+const encodedSpace = '&#(?:x0*(?:9|20|A0)|0*(?:9|32|160));'
+const emptyListItem = new RegExp(`^\\s*(?:[-*+]|\\d+\\.)\\s+(?:${encodedSpace}\\s*)+$`, 'i')
+
+function changesMarkdown(letter: string, startsBlock: boolean, previous: string, after: string): boolean {
+  if ('\\`*_[]~=|'.includes(letter)) return true
+  if (letter === '&') return /^(?:#|\w|&#)/.test(after)
+  if (letter === '!') return after.startsWith('[')
+  if (letter === '(') return previous === ']'
+  return startsBlock && '#+->.)'.includes(letter)
+}
+
 function decodeNumericCharacterReferences(markdown: string): string {
-  return rewriteMarkdownProse(markdown, (prose) => prose
-    .replace(/ (?=&#(?:x0*20|0*32);)/gi, '')
-    .replace(
-      /&#(?:x([\da-f]+)|(\d+));/gi,
-      (_source, hex: string | undefined, decimal: string | undefined) => {
+  return rewriteMarkdownProse(markdown, (prose) => {
+    const line = (emptyListItem.test(prose) ? '' : prose).replace(/ (?=&#(?:x0*20|0*32);)/gi, '')
+    const blockSignsEnd = /^(?:[\s\d#*+.)>-]|&#\w+;)*/.exec(line)![0].length
+    return line.replace(
+      /(?<!\\)(\\*)&#(?:x([\da-f]+)|(\d+));/gi,
+      (source, backslashes: string, hex: string | undefined, decimal: string | undefined, offset: number) => {
+        if (isEscaped(backslashes)) return source
         const codePoint = Number.parseInt(hex ?? decimal ?? '', hex === undefined ? 10 : 16)
-        if (
-          !Number.isFinite(codePoint) ||
-          codePoint === 0 ||
-          codePoint > 0x10ffff ||
-          (codePoint >= 0xd800 && codePoint <= 0xdfff)
-        ) return '\ufffd'
-        return String.fromCodePoint(codePoint)
+        const isLetter =
+          codePoint > 0 &&
+          codePoint <= 0x10ffff &&
+          (codePoint < 0xd800 || codePoint > 0xdfff)
+        const letter = isLetter ? String.fromCodePoint(codePoint) : '\ufffd'
+        if (/[\r\n]/.test(letter) && line.includes('|')) return `${backslashes} `
+        const end = offset + source.length
+        const isSign = changesMarkdown(letter, offset < blockSignsEnd, line[offset - 1], line.slice(end, end + 2))
+        return `${backslashes}${isSign ? '\\' : ''}${letter}`
       },
-    ))
+    )
+  })
 }
 
 export function neutralizeUnsafeMarkdownLinks(markdown: string): string {
@@ -259,7 +327,9 @@ function inline(s: string): string {
   const keep = (html: string) => `\u0000${kept.push(html) - 1}\u0000`
 
   let out = s
-    .replace(/`([^`]+)`/g, (_, code: string) => keep(`<code>${code}</code>`))
+    .replace(/(?<!\\)((?:\\\\)*)`([^`]+)`/g, (_, backslashes: string, code: string) => (
+      `${backslashes}${keep(`<code>${code}</code>`)}`
+    ))
     .replace(
       markdownLinkPattern,
       (markdown: string, text: string, href: string | undefined) => {

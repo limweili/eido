@@ -31,6 +31,7 @@ import type { NoteFontSize } from '../../graph/noteFontSize'
 import { markdownTextFromClipboard, tableCellTextFromClipboard } from '../../shared/clipboardText'
 import {
   authoredBlankParagraphs,
+  createCodeLineReader,
   isDirectMarkdownHref,
   isSafeMarkdownHref,
   neutralizeMarkdownAngles,
@@ -197,18 +198,6 @@ function isBlockLine(line: string): boolean {
   return isRuleLine(line) || /^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?|```|~~~|\|)/.test(line.trim())
 }
 
-function createCodeFenceReader() {
-  let openFence = ''
-  return (line: string) => {
-    const [, run = '', rest = ''] = /^(`{3,}|~{3,})(.*)$/.exec(line.trim()) ?? []
-    const isFence = openFence
-      ? run.startsWith(openFence) && rest.trim() === ''
-      : run !== ''
-    if (isFence) openFence = openFence ? '' : run
-    return { isFence, inCode: openFence !== '' }
-  }
-}
-
 type MarkdownLineEdit = {
   line: string
   replacePrevious?: boolean
@@ -221,26 +210,25 @@ function transformMarkdownLines(
     next: string | undefined
     previous: string | undefined
     inCode: boolean
+    followsCode: boolean
   }) => MarkdownLineEdit,
 ): string {
   const sourceLines = markdown.split('\n')
   const lines: string[] = []
-  const readFence = createCodeFenceReader()
+  const isCodeLine = createCodeLineReader()
+  let followsCode = false
 
   for (let index = 0; index < sourceLines.length; index += 1) {
     const line = sourceLines[index]
-    const { isFence, inCode } = readFence(line)
-    if (isFence) {
-      lines.push(line)
-      continue
-    }
-
+    const inCode = isCodeLine(line)
     const edit = transform({
       line,
       next: sourceLines[index + 1],
       previous: lines[lines.length - 1],
       inCode,
+      followsCode,
     })
+    followsCode = inCode
     if (edit.replacePrevious && lines.length > 0) lines[lines.length - 1] = edit.line
     else lines.push(edit.line)
   }
@@ -251,11 +239,11 @@ function transformMarkdownLines(
 function editorBlankParagraphs(markdown: string): string {
   const lines = markdown.split('\n')
   const out: string[] = []
-  const readFence = createCodeFenceReader()
+  const isCodeLine = createCodeLineReader()
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
-    if (readFence(line).inCode || line.trim() !== '') {
+    if (isCodeLine(line) || line.trim() !== '') {
       out.push(line)
       continue
     }
@@ -282,9 +270,9 @@ function withTableEdges(markdown: string): string {
 }
 
 function editorMarkdown(markdown: string): string {
-  return editorBlankParagraphs(transformMarkdownLines(withTableEdges(markdown), ({ line, previous, inCode }) => {
+  return editorBlankParagraphs(transformMarkdownLines(withTableEdges(markdown), ({ line, previous, inCode, followsCode }) => {
     const joinsPrevious =
-      !inCode &&
+      !followsCode &&
       previous !== undefined &&
       previous.trim() !== '' &&
       line.trim() !== '' &&
@@ -326,14 +314,20 @@ const inOneLine = (text: string) => text
 
 const withLineFeeds = (text: string) => text.replace(/\r\n?/g, '\n')
 
+const onlyLetters = (text: string) => text.replace(/[^\p{L}\p{N}\p{So}]/gu, '')
+
 const formatTags = new Set(['del', 'em', 'strong'])
 
 function shownLetters(markdown: string): string {
-  const page = renderMarkdown(
-    markdown
-      .replace(/^([ \t>*+-]*)\d+[.)](?=\s)/gm, '$1')
-      .replace(/^([ \t>]*)~{3,}/gm, '$1```'),
-  ).replace(/<a [^>]*>https?:.*?<\/a>/g, (link) => link.replace(/<[^>]+>/g, ''))
+  const isCodeLine = createCodeLineReader()
+  const codeLines: string[] = []
+  const prose = markdown.split('\n').map((line) => {
+    if (!isCodeLine(line)) return /^[\s>]*$/.test(line) ? '' : line
+    const code = line.replace(/^[^`~]*(?:`{3,}|~{3,})/, '')
+    if (/[^\s>]/.test(code)) codeLines.push(onlyLetters(code))
+    return ''
+  }).join('\n')
+  const page = renderMarkdown(prose.replace(/^([ \t>*+-]*)\d+[.)](?=\s)/gm, '$1')).replace(/<a [^>]*>https?:.*?<\/a>/g, (link) => link.replace(/<[^>]+>/g, ''))
   const formats = new Set<string>()
   let shown = ''
   let lastFormat = ''
@@ -343,13 +337,13 @@ function shownLetters(markdown: string): string {
       if (isEnd) formats.delete(tag)
       else formats.add(tag)
     }
-    const letters = tag ? '' : text.replace(/[^\p{L}\p{N}\p{So}]/gu, '')
+    const letters = tag ? '' : onlyLetters(text)
     if (!letters) continue
     const format = [...formats].sort().join()
     shown += format === lastFormat ? letters : `<${format}>${letters}`
     lastFormat = format
   }
-  return shown
+  return [shown, ...codeLines].join('\n')
 }
 
 function markdownForEditor(markdown: string): string {

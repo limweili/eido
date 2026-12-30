@@ -221,6 +221,8 @@ describe('Rich Markdown editor Graph reconciliation', () => {
   it.each([
     ['soft lines', 'First soft line\nSecond soft line'],
     ['a path beside an escaped star', String.raw`C:\new 2\*3`],
+    ['code with escaped list signs', '```txt\n\\- a\n1\\. b\n```'],
+    ['a typed number code', 'a \\&#42; and \\&#124; b'],
     ['code with a line end sign beside an escaped star', '2\\*3\n\n```js\nprint("a\\nb")\n```'],
   ])('does not rewrite ordinary Markdown solely because the editor normalized its layout: %s', async (_, markdown) => {
     const onChange = vi.fn()

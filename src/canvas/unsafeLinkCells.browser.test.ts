@@ -71,11 +71,14 @@ for (const link of ['[c](data:x "t")', '[a [n] b](data:x)']) {
       await expect.poll(() => page.evaluate(() => (
         Boolean(document.activeElement?.closest('.markdown-card-editor-content'))
       ))).toBe(true)
-      await expect.poll(() => page.evaluate(() => (
+      const savedLetters = () => page.evaluate(() => (
         (window as unknown as DevWindow).__eido.getState().cards
           .flatMap((card) => card.blocks.map((block) => block.text))
           .join('\n')
-      ))).toContain('z')
+          .replace(/\\/g, '')
+      ))
+      await expect.poll(savedLetters).toContain('z')
+      expect(await savedLetters()).toContain(link)
       await expect(editor.locator('a')).toHaveCount(0)
     })
   }
