@@ -17,14 +17,18 @@ const isUnsafe = (address: string) => address !== '' && !isSafeMarkdownHref(addr
 
 function showAsLetters(link: LinkNode, format: number) {
   const title = link.getTitle() ? ` "${link.getTitle()}"` : ''
-  const address = /\s/.test(link.getURL()) ? `<${link.getURL()}>` : link.getURL()
+  const address = /^[^<].*\s/.test(link.getURL()) ? `<${link.getURL()}>` : link.getURL()
   const end = $createTextNode(`](${address}${title})`).setFormat(format).toggleUnmergeable()
   for (const part of [$createTextNode('[').setFormat(format), ...link.getChildren(), end]) link.insertBefore(part)
   link.remove()
 }
 
-function showUnsafeLinkAsLetters(link: LinkNode) {
-  if (!isUnsafe(link.getURL())) return
+function showSafeLinkOrLetters(link: LinkNode) {
+  const address = link.getURL().replace(/^<([^<>]+)>$/, '$1')
+  if (!isUnsafe(address)) {
+    if (address !== link.getURL()) link.setURL(address)
+    return
+  }
   const formats = link.getAllTextNodes().map((text) => text.getFormat())
   showAsLetters(link, formats.length ? formats.reduce((shared, format) => shared & format) : 0)
 }
@@ -41,7 +45,7 @@ const unsafeLinkVisitor: MdastImportVisitor<Extract<MarkdownNode, { type: 'link'
 
 function UnsafeLinksAsLetters() {
   const [editor] = useLexicalComposerContext()
-  useEffect(() => editor.registerNodeTransform(LinkNode, showUnsafeLinkAsLetters), [editor])
+  useEffect(() => editor.registerNodeTransform(LinkNode, showSafeLinkOrLetters), [editor])
   return null
 }
 
