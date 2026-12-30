@@ -47,7 +47,7 @@ import {
   findMarkdownEditor,
   focusEditorForFirstIntent,
 } from './markdownEditorReadiness'
-import { keepCursorWhile, markdownWithCursor, placeInNewText } from './editorCursor'
+import { cursorInFields, keepCursorWhile, markdownWithCursor, placeInNewText, plainTextField } from './editorCursor'
 import { openCellField, openTableCellPlugin, tableCellCursor } from './openTableCell'
 import { MarkdownSourceEditor, type MarkdownSource } from './MarkdownSourceEditor'
 import { createMarkdownReader } from './markdownReader'
@@ -415,6 +415,14 @@ const caretFollowPlugin = realmPlugin<{ restoreScroll: () => void }>({
   },
 })
 
+function codeCursor(container: HTMLElement): (() => void) | undefined {
+  return cursorInFields(
+    document.activeElement as HTMLElement,
+    () => [...container.querySelectorAll<HTMLElement>('.markdown-card-code-block code')],
+    plainTextField,
+  )
+}
+
 function CardCodeBlockEditor({ code, focusEmitter }: CodeBlockEditorProps) {
   const codeRef = useRef<HTMLElement>(null)
   const { setCode } = useCodeBlockEditorContext()
@@ -423,20 +431,41 @@ function CardCodeBlockEditor({ code, focusEmitter }: CodeBlockEditorProps) {
     focusEmitter.subscribe(() => codeRef.current?.focus())
   }, [focusEmitter])
 
+  useEffect(() => {
+    const field = codeRef.current!
+    const insertLineBreak = (event: InputEvent) => {
+      if (event.inputType !== 'insertParagraph') return
+      event.preventDefault()
+      document.execCommand('insertLineBreak')
+    }
+    field.addEventListener('beforeinput', insertLineBreak)
+    return () => field.removeEventListener('beforeinput', insertLineBreak)
+  }, [])
+
+  useLayoutEffect(() => {
+    const field = codeRef.current!
+    if (field.textContent !== code) field.textContent = code
+  }, [code])
+
   return (
     <pre className="markdown-card-code-block">
       <code
         ref={codeRef}
         contentEditable
-        suppressContentEditableWarning
         role="textbox"
         aria-label="Code block"
         spellCheck={false}
         onInput={(event) => setCode(event.currentTarget.textContent ?? '')}
         onKeyDown={(event) => event.stopPropagation()}
-      >
-        {code}
-      </code>
+        onPaste={(event) => {
+          const text = event.clipboardData.getData('text/plain')
+          if (!text) return
+          event.preventDefault()
+          const plainText = document.createElement('p')
+          plainText.textContent = withLineFeeds(text)
+          document.execCommand('insertHTML', false, plainText.innerHTML)
+        }}
+      />
     </pre>
   )
 }
@@ -556,14 +585,15 @@ function FormattedMarkdownEditor({
     }
     const reads = editorReads(normalizedMarkdown)
     const putCellCursorBack = tableCellCursor(boundaryRef.current)
+    const putCursorBack = putCellCursorBack ?? codeCursor(boundaryRef.current!)
     const cellText = putCellCursorBack && textWithCursor()
     if (reads) keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
     queueMicrotask(() => {
       if (!reads || !showsTheSame(editor.getMarkdown())) {
         flushSync(() => leaveAtCursor(cellText))
-      } else if (putCellCursorBack) {
+      } else if (putCursorBack) {
         flushSync(showCells)
-        putCellCursorBack()
+        putCursorBack()
         leftRef.current = false
       }
     })
