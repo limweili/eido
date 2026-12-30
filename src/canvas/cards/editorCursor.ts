@@ -166,20 +166,62 @@ export function keepCursorWhile(field: HTMLElement | null, replaceText: () => vo
   if (editor && cursor) editor.update(() => { unlessItFails(() => putCursorBack(cursor)) })
 }
 
-export function cursorInFields(openField: HTMLElement, currentFields: () => HTMLElement[]): (() => void) | undefined {
+type FieldKind = {
+  textOf: (field: HTMLElement) => string
+  cursorIn: (field: HTMLElement) => Pick<Cursor, 'ends' | 'chosenFormat'> | undefined
+  putCursorIn: (field: HTMLElement, ends: Ends, chosenFormat: number) => void
+}
+
+export const editorField: FieldKind = {
+  textOf: (field) => getNearestEditorFromDOMNode(field)!.getEditorState().read(() => readEditorText().text),
+  cursorIn: (field) => readCursor(getNearestEditorFromDOMNode(field)!),
+  putCursorIn: (field, ends, chosenFormat) => {
+    const editor = getNearestEditorFromDOMNode(field)!
+    editor.update(() => putCursor(ends, chosenFormat))
+    editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined)
+  },
+}
+
+export const plainTextField: FieldKind = {
+  textOf: (field) => `${field.textContent}\n`,
+  cursorIn: (field) => {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection()!
+    if (!field.contains(anchorNode)) return undefined
+    const offsetOf = (node: Node, offset: number) => {
+      const textBefore = document.createRange()
+      textBefore.setStart(field, 0)
+      textBefore.setEnd(node, offset)
+      return textBefore.toString().length
+    }
+    return {
+      ends: { anchor: offsetOf(anchorNode!, anchorOffset), focus: offsetOf(focusNode!, focusOffset) },
+      chosenFormat: 0,
+    }
+  },
+  putCursorIn: (field, { anchor, focus }) => {
+    const text = field.firstChild ?? field
+    const offsetInText = (offset: number) => Math.min(Math.max(offset, 0), field.textContent!.length)
+    getSelection()!.setBaseAndExtent(text, offsetInText(anchor), text, offsetInText(focus))
+  },
+}
+
+export function cursorInFields(
+  openField: HTMLElement,
+  currentFields: () => HTMLElement[],
+  { textOf, cursorIn, putCursorIn }: FieldKind,
+): (() => void) | undefined {
   const readFields = () => {
     let text = ''
     const fields = currentFields().map((field) => {
-      const editor = getNearestEditorFromDOMNode(field)!
       const start = text.length
-      text += editor.getEditorState().read(() => readEditorText().text)
-      return { field, editor, start }
+      text += textOf(field)
+      return { field, start }
     })
     return { text, fields }
   }
   const { text: before, fields } = readFields()
   const open = fields.find(({ field }) => field === openField)
-  const cursor = open && readCursor(open.editor)
+  const cursor = open && cursorIn(openField)
   if (!open || !cursor) return undefined
   const ends = { anchor: open.start + cursor.ends.anchor, focus: open.start + cursor.ends.focus }
   return () => {
@@ -187,9 +229,8 @@ export function cursorInFields(openField: HTMLElement, currentFields: () => HTML
     const { anchor, focus } = placeInNewText(before, text, ends)
     const place = fields.reverse().find(({ start }) => start <= focus)
     if (!place) return
-    const { field, editor, start } = place
+    const { field, start } = place
     field.focus({ preventScroll: true })
-    editor.update(() => putCursor({ anchor: anchor - start, focus: focus - start }, cursor.chosenFormat))
-    editor.dispatchCommand(SELECTION_CHANGE_COMMAND, undefined)
+    putCursorIn(field, { anchor: anchor - start, focus: focus - start }, cursor.chosenFormat)
   }
 }

@@ -17,7 +17,7 @@ import {
   getNearestEditorFromDOMNode,
 } from 'lexical'
 import { useEffect } from 'react'
-import { cursorInFields } from './editorCursor'
+import { cursorInFields, editorField } from './editorCursor'
 
 type MdastTable = ReturnType<TableNode['getMdastNode']>
 
@@ -56,6 +56,7 @@ export function tableCellCursor(container: HTMLElement | null): (() => void) | u
   return openField ? cursorInFields(
     openField,
     () => [...container!.querySelectorAll<HTMLElement>(cellFieldSelector)],
+    editorField,
   ) : undefined
 }
 
