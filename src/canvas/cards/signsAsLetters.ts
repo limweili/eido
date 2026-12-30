@@ -4,14 +4,6 @@ const angle = '<'.charCodeAt(0)
 
 const letters = new Set(['<', '=', '&'])
 
-const signsThatFormat = [
-  { before: '\\(', character: '<', inConstruct: 'destinationRaw' },
-  { atBreak: true, character: '=', after: '(?==*[\\t ]*[\\r\\n])' },
-  { before: '(?<==)', character: '=', inConstruct: 'phrasing' },
-  { character: '=', after: '(?==)', inConstruct: 'phrasing' },
-  { character: '&', after: '#?[\\dA-Za-z]+;', inConstruct: 'phrasing' },
-] as const
-
 export const signsAsLettersPlugin = realmPlugin({
   init(realm) {
     realm.pub(
@@ -23,7 +15,11 @@ export const signsAsLettersPlugin = realmPlugin({
         root: (node, _parent, state, info) => {
           state.unsafe = [
             ...state.unsafe.filter(({ character }) => !letters.has(character)),
-            ...signsThatFormat,
+            { before: '\\(', character: '<', inConstruct: 'destinationRaw' },
+            { atBreak: true, character: '=', after: '(?==*[\\t ]*[\\r\\n])' },
+            { before: '(?<==)', character: '=', inConstruct: 'phrasing', notInConstruct: ['destinationRaw', 'titleQuote'] },
+            { character: '=', after: '(?==)', inConstruct: 'phrasing', notInConstruct: ['destinationRaw', 'titleQuote'] },
+            { character: '&', after: '#?[\\dA-Za-z]+;', inConstruct: 'phrasing' },
           ]
           return state.containerFlow(node, info)
         },

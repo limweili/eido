@@ -31,9 +31,31 @@ export function authoredBlankParagraphs(blankLines: number, betweenBlocks: boole
   return Math.max(0, Math.floor((blankLines - (betweenBlocks ? 1 : 0)) / 2))
 }
 
+const highlightSign = /(?<!=)==(?!=)/g
+
+const sideOf = (letter = ' ') => (
+  /\s/.test(letter) ? 'space' : /[\0\p{P}\p{S}]/u.test(letter) ? 'sign' : 'letter'
+)
+
+function markHighlights(text: string): string {
+  const openSigns: number[] = []
+  const tags = new Map<number, string>()
+  for (const { index } of text.matchAll(highlightSign)) {
+    const before = sideOf(text[index - 1])
+    const after = sideOf(text[index + 2])
+    const closes = before === 'letter' || (before === 'sign' && after !== 'letter')
+    const opens = after === 'letter' || (after === 'sign' && before !== 'letter')
+    const start = closes ? openSigns.pop() : undefined
+    if (start !== undefined) {
+      tags.set(start, '<mark>')
+      tags.set(index, '</mark>')
+    } else if (opens) openSigns.push(index)
+  }
+  return text.replace(highlightSign, (sign, index: number) => tags.get(index) ?? sign)
+}
+
 function formats(s: string): string {
-  return s
-    .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
+  return markHighlights(s)
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
     .replace(/\*\*(?!\s)([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/__(?!\s)([^_]+)__/g, '<strong>$1</strong>')
@@ -56,8 +78,10 @@ function anchor(href: string, text: string): string {
 const safeMarkdownSchemes = new Set(['http', 'https', 'mailto', 'tel', 'sms', 'eido'])
 const markdownLinkPattern = /\[([^\]\n]+)(?:\]\(((?:[^()\s]|\([^()\s]*\))+)\))?/g
 
+export const withoutAngleBrackets = (address: string) => address.replace(/^(?:<|&lt;)([^<>]+?)(?:>|&gt;)$/, '$1')
+
 export function isSafeMarkdownHref(href: string): boolean {
-  const trimmed = unescapeMarkdownPunctuation(href.trim())
+  const trimmed = withoutAngleBrackets(unescapeMarkdownPunctuation(href.trim()))
   if (
     !trimmed ||
     /[\0-\x20\x7f]|&(?:amp;)?(?:#(?:x[\da-f]+|\d+)|colon|tab|newline);/i.test(trimmed)
@@ -321,7 +345,7 @@ function inline(s: string): string {
         const label = text.replace(/\\(.)/g, (escaped: string, punctuation: string) => (
           escapableMarkdownPunctuation.has(punctuation) ? keep(punctuation) : escaped
         ))
-        return keep(anchor(unescapeMarkdownPunctuation(href), formats(label)))
+        return keep(anchor(withoutAngleBrackets(unescapeMarkdownPunctuation(href)), formats(label)))
       },
     )
   out = out.replace(

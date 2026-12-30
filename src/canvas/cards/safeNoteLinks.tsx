@@ -9,7 +9,7 @@ import {
 } from '@mdxeditor/editor'
 import { $createTextNode } from 'lexical'
 import { useEffect } from 'react'
-import { isSafeMarkdownHref } from '../../shared/markdown'
+import { isSafeMarkdownHref, withoutAngleBrackets } from '../../shared/markdown'
 
 type MarkdownNode = Parameters<Exclude<MdastImportVisitor<never>['testNode'], string>>[0]
 
@@ -24,8 +24,8 @@ function showAsLetters(link: LinkNode, format: number) {
 }
 
 function showSafeLinkOrLetters(link: LinkNode) {
-  const address = link.getURL().replace(/^<([^<>]+)>$/, '$1')
-  if (!isUnsafe(address)) {
+  if (!isUnsafe(link.getURL())) {
+    const address = withoutAngleBrackets(link.getURL())
     if (address !== link.getURL()) link.setURL(address)
     return
   }

@@ -225,7 +225,10 @@ describe('an unsafe link in a Note', () => {
   it.each([
     ['a Note', 'One [click](data:x) **[b](javascript:run)** end'],
     ['a table', '| A |\n| - |\n| [click](data:x) |'],
-  ])('leaves the saved text of %s as it is when the user only opens and leaves it', async (_name, markdown) => {
+    ['a Note with an address in angle brackets', String.raw`- see [a](\<javascript:run>)`, true],
+    ['a Note with a data address in angle brackets', String.raw`[a](\<data:x>) and [b](\<https://example.com>)`, true],
+  ])('leaves the saved text of %s as it is when the user only opens and leaves it', async (_name, markdown, isEscaped = false) => {
+    isEscapedBefore = isEscaped
     await open(markdown)
     act(() => {
       const entered = field().querySelector<Field>('td [contenteditable="true"]') ?? field()
