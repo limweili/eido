@@ -3,6 +3,7 @@ import {
   isDirectMarkdownHref,
   linkLocalFiles,
   localFileTarget,
+  markdownProseOnly,
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
   renderMarkdown,
@@ -696,6 +697,26 @@ describe('links to files on this computer', () => {
     expect(linkLocalFiles('[odd](\ud800.md)')).toBe('[odd](\ud800.md)')
     expect(localFileTarget('https://example.org')).toBeUndefined()
     expect(localFileTarget('#ai-file=%E0%A4%A')).toBeUndefined()
+  })
+})
+
+describe('the lines that are code', () => {
+  it.each([
+    ['a plus sign directly below text', 'a\n+ ~~~\n  x', 'a\n     \n   '],
+    ['a number with a bracket directly below text', 'a\n1) ~~~\n   x', 'a\n      \n    '],
+    ['a quote sign that is moved in by 3 spaces', '   > ~~~\n> x', '        \n   '],
+    ['a list number with 9 digits', '123456789. ~~~\n           x', '              \n            '],
+    ['a list sign alone directly below text', 'a\n*\n  ~~~\nx', 'a\n*\n     \n '],
+  ])('follow %s', (_name, markdown, prose) => {
+    expect(markdownProseOnly(markdown)).toBe(prose)
+  })
+
+  it.each([
+    ['a quote sign that is moved in by 4 spaces', '    > ~~~\nx'],
+    ['a list number with 10 digits', '1234567890. ~~~\nx'],
+    ['a list number other than 1 directly below text', 'a\n2. ~~~\n   x'],
+  ])('do not start after %s', (_name, markdown) => {
+    expect(markdownProseOnly(markdown)).toBe(markdown)
   })
 })
 
