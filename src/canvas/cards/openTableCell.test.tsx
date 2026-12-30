@@ -71,7 +71,7 @@ async function enterCell(words: string, anchor = words.length, focus = anchor) {
   await settle()
 }
 
-function type(letters: string) {
+function type(letters: Iterable<string>) {
   act(() => {
     for (const letter of letters) {
       openCell()!.__lexicalEditor.update(() => { $getSelection()!.insertText(letter) }, { discrete: true })
@@ -263,6 +263,111 @@ describe('a table cell while the user types in it', () => {
     fireEvent.keyDown(noteField(), { key: 'z', code: 'KeyZ', ctrlKey: true })
     await settle()
     expect(savedRows()[1]).toBe('one | two')
+  })
+})
+
+describe('a paste into a table cell', () => {
+  const insertText = vi.fn((_command: string, _ui: boolean, text: string) => { type([text]) })
+
+  async function pasteAll(target: Element, copied: Record<string, string>, files: File[] = []) {
+    const notStopped = fireEvent.paste(target, {
+      clipboardData: { getData: (kind: string) => copied[kind] ?? '', types: Object.keys(copied), files, items: [] },
+    })
+    await settle()
+    return notStopped
+  }
+
+  const paste = (target: Element, text: string) => pasteAll(target, { 'text/plain': text })
+
+  beforeEach(() => {
+    insertText.mockClear()
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: insertText })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(document, 'execCommand')
+  })
+
+  it.each([
+    ['a list', '- a\n- b', '- a - b'],
+    ['a picture between two paragraphs', 'p1\n\n![a](https://example.com/a.png)\n\np2', 'p1 !\\[a]\\(https://example.com/a.png) p2'],
+    ['a heading', '# Head', '# Head'],
+    ['numbers with a bracket', '1) a1\n2) b2', '1) a1 2) b2'],
+    ['one dash', '-', '-'],
+    ['only empty lines', '\n \n', ''],
+    ['only the mark of an empty line', '\u200b', ''],
+    ['a quote', '> said', '> said'],
+  ])('is one line of plain text that keeps all words: %s', async (_, text, expected) => {
+    await open()
+    await enterCell('one')
+    await paste(openCell()!, text)
+    expect(insertText).toHaveBeenCalledOnce()
+    type('XY')
+    expect(savedRows()).toEqual(['A | B', `one${expected}XY | two`, 'three | four'])
+  })
+
+  it.each([
+    ['a table', '| x | y |\n| - | - |\n| 1 | 2 |', '\\| x \\| y \\| \\| - \\| - \\| \\| 1 \\| 2 \\|'],
+    ['two paragraphs', '**p1**\n\np2', '**p1** p2'],
+    ['Windows line ends', 'p1\r\n\r\n  p2\r\n', 'p1 p2'],
+    ['a list after a paragraph', 'p1\n\n- a', 'p1 - a'],
+    ['paragraphs with a marked empty line', 'p1\n\n\u200b\n\np2', 'p1 p2'],
+    ['line breaks that stand as signs', 'a\\n\\n\\**b\\** c', 'a **b** c'],
+    ['bold words and a link', '**b** [l](https://example.com)', '**b** [l](https://example.com)'],
+    ['two lines', '**b** x\ny', '**b** x y'],
+    ['a code block', '```\nrun it\n```\n\nx', '`run it` x'],
+    ['a line with a forced end', 'x  \ny', 'x y'],
+  ])('keeps the format of paragraphs: %s', async (_, text, expected) => {
+    await open()
+    await enterCell('one')
+    await paste(openCell()!, text)
+    type('XY')
+    expect(insertText).not.toHaveBeenCalled()
+    expect(savedRows()).toEqual(['A | B', `one${expected}XY | two`, 'three | four'])
+  })
+
+  const picture = new File(['x'], 'a.png', { type: 'image/png' })
+
+  it.each([
+    ['a list with a picture of it', { 'text/plain': '- a\n- b', 'text/html': '<ul><li>no</li></ul>' }, [picture], '- a - b'],
+    ['a web page list with a picture of it', { 'text/html': '<ul><li>a</li><li>b</li></ul>' }, [picture], 'a b'],
+    ['a web page table', { 'text/html': '<table><tr><td>a</td><td>b</td></tr></table>' }, [], 'a b'],
+    ['web page paragraphs', { 'text/html': '<p>a</p><p>b<b>c</b></p>' }, [], 'a bc'],
+    ['web page text around a block', { 'text/html': 'a<div>b</div>c' }, [], 'a b c'],
+    ['web page line ends', { 'text/html': 'a<br>b' }, [], 'a b'],
+    ['formatted web page code', { 'text/html': '<pre>a\nb</pre>' }, [], 'a b'],
+    ['web page words that look like signs', { 'text/html': '<p>*a* b</p>' }, [], '\\*a\\* b'],
+    ['a web page with code of its own', { 'text/html': '<p>a</p><style>x{}</style><script>x()</script>' }, [], 'a'],
+    ['a web page without words', { 'text/html': '<p></p><p> </p>' }, [], ''],
+  ])('keeps the words of the clipboard: %s', async (_, copied, files, expected) => {
+    await open()
+    await enterCell('one')
+    expect(await pasteAll(openCell()!, copied, files)).toBe(false)
+    type('XY')
+    expect(savedRows()).toEqual(['A | B', `one${expected}XY | two`, 'three | four'])
+  })
+
+  it('leaves a picture without words to the editor', async () => {
+    vi.stubGlobal('DragEvent', class DragEvent extends Event {})
+    vi.stubGlobal('ClipboardEvent', class ClipboardEvent extends Event {})
+    await open()
+    await enterCell('one')
+    await pasteAll(openCell()!, {}, [picture])
+    expect(insertText).not.toHaveBeenCalled()
+    type('XY')
+    expect(savedRows()).toEqual(['A | B', 'oneXY | two', 'three | four'])
+  })
+
+  it('leaves a paste into a line of the Note as it is', async () => {
+    await open()
+    act(() => {
+      noteField().focus()
+      noteField().__lexicalEditor.update(() => { $getRoot().getFirstChildOrThrow().selectEnd() }, { discrete: true })
+    })
+    await paste(noteField(), ' x\n\ny')
+    expect(insertText).not.toHaveBeenCalled()
+    expect(saved).toContain('Topx\n\ny\n\n|')
   })
 })
 

@@ -5,9 +5,28 @@ type ClipboardTextData = {
   getData: (type: string) => string
 }
 
+const copiedText = (data: ClipboardTextData) => data.getData('text/markdown') || data.getData('text/plain')
+
 export function markdownTextFromClipboard(data: ClipboardTextData): string | null {
   if ((data.files?.length ?? 0) > 0) return null
-  return data.getData('text/markdown') || data.getData('text/plain') || null
+  return copiedText(data) || null
+}
+
+const startsNewLine = 'address, article, blockquote, br, caption, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, ol, p, pre, section, table, td, th, tr, ul'
+
+function textFromWebPage(html: string): string {
+  const { body } = new DOMParser().parseFromString(html, 'text/html')
+  for (const hidden of body.querySelectorAll('script, style')) hidden.remove()
+  for (const block of body.querySelectorAll(startsNewLine)) {
+    block.before('\n')
+    block.after('\n')
+  }
+  return body.textContent!
+}
+
+export function tableCellTextFromClipboard(data: ClipboardTextData): { text: string; isMarkdown: boolean } {
+  const text = copiedText(data)
+  return text ? { text, isMarkdown: true } : { text: textFromWebPage(data.getData('text/html')), isMarkdown: false }
 }
 
 export const writeTextToClipboard: ClipboardTextWriter = async (text) => {
