@@ -1,7 +1,7 @@
 import { isActiveBoardReplacing, isProfileMutationAdmitted, linkupKeyOf, readBoard, useGraph } from '../graph/store'
 import { SEND_TAKEN_BACK } from '../graph/store/askSends'
 import { versionChosenBeforeRun } from '../graph/store/runSettlement'
-import { keepRun, markRunTakenBack } from '../graph/store/savableOutputs'
+import { markRunTakenBack } from '../graph/store/savableOutputs'
 import { cardById, cardLabel, membersOf } from '../graph/graphHelpers'
 import type { ResultPlacementContext } from '../graph/resultCardPlacement'
 import { DEFAULT_COMPACTION_MODE } from '../graph/types'
@@ -1426,11 +1426,9 @@ async function createGroupDigestVersion(
   }
   const stopRun = async (runId: string) => {
     const state = useGraph.getState()
-    const isTakenBack = isSendTakenBack()
-      && !isActiveBoardReplacing() && state.currentIdeaId === opts.ideaId && state.takeRunBack(runId)
-    if (isTakenBack) return
-    keepRun(runId)
-    await state.cancelRun(runId, opts.ideaId, { finalText: streamedFinalText })
+    const cancel = () => state.cancelRun(runId, opts.ideaId, { finalText: streamedFinalText })
+    if (!isSendTakenBack()) return cancel()
+    await state.takeRunBack(runId, opts.ideaId).catch(cancel)
   }
   signal.addEventListener('abort', markTakenBack, { once: true })
   try {

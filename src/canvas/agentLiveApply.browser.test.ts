@@ -187,7 +187,7 @@ test('an agent commit appears live without disturbing the active editor or viewp
   expect(outcome).toMatchObject({
     result: { status: 'applied', revision: 8 },
     undoDepthBefore: 1,
-    undoDepthAfter: 1,
+    undoDepthAfter: 2,
     selection: { kind: 'card', id: 'editing-note' },
     selectedCardIds: ['editing-note'],
     editorIdentityPreserved: true,
@@ -204,4 +204,7 @@ test('an agent commit appears live without disturbing the active editor or viewp
   await expect.poll(() => page.locator('.react-flow__viewport').evaluate((element) => (
     getComputedStyle(element).transform
   ))).toBe(viewportBefore)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.locator('.react-flow__node-note[data-id="agent-created-live"]')).toHaveCount(0)
+  await expect(node).toContainText(editorTextBefore ?? '')
 })

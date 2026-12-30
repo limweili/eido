@@ -1,4 +1,4 @@
-import { isActiveBoardReplacing, linkupKeyOf, registerLiveTextFlusher, useGraph } from '../graph/store'
+import { isActiveBoardReplacing, isProfileMutationAdmitted, linkupKeyOf, registerLiveTextFlusher, useGraph } from '../graph/store'
 import { SEND_TAKEN_BACK, isSendTakenBack, newSend, type Send } from '../graph/store/askSends'
 import type { AskWriteOptions } from '../graph/store/cardAi'
 import { CONNECTED_THOUGHT_POLICY, gatherContext } from '../graph/contextQuery'
@@ -713,6 +713,11 @@ async function executeRoom(
       return handled
     })
     const unregisterAnswer = registerLiveTextFlusher(answer.flush)
+    const endWhenBoardStays = async () => {
+      do await useGraph.getState().waitForConversationBoard(origin)
+      while (isActiveBoardReplacing())
+      patch({ streaming: false, provisional: true })
+    }
     try {
       valid()
       const placeholder: RoomMessage = {
@@ -1001,6 +1006,7 @@ async function executeRoom(
       patch({ streaming: false, ...(text ? { text, error: `${words.incompleteText} ${message}` } : { error: message }) })
       return 'failed'
     } finally {
+      if (isActiveBoardReplacing() || !isProfileMutationAdmitted()) void endWhenBoardStays()
       unregisterAnswer()
       answer.close()
       unwatch()

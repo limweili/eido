@@ -222,7 +222,7 @@ async function startEido() {
   expect(store().profileStartupState).toBe('ready')
 }
 
-async function savedProfile(): Promise<ProfileSnapshot> {
+export async function savedProfile(): Promise<ProfileSnapshot> {
   const { operation, result } = await askUtility('hydrate')
   if (operation !== 'hydrate' || !result.ok) throw new Error('The saved Profile could not be read')
   return result.value as ProfileSnapshot

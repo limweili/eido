@@ -7,7 +7,7 @@ import { chosenVersion } from '../src/graph/graphHelpers'
 import { useGraph } from '../src/graph/store'
 import { SEND_TAKEN_BACK, newSend } from '../src/graph/store/askSends'
 import { shared } from '../src/graph/store/sharedState'
-import { agentAddsNote, expectSavedAndKeptAfterRestart, hasCard, restart, save, store, useLiveEido } from './fixtures/liveEido'
+import { agentAddsNote, expectSavedAndKeptAfterRestart, hasCard, restart, save, savedProfile, store, useLiveEido } from './fixtures/liveEido'
 import { request, requests, useStreamedAnswers, writing } from './fixtures/streamedAnswers'
 
 const { refusedSaves } = useLiveEido()
@@ -534,7 +534,7 @@ it('leaves no run going when another Board opens right after Undo', async () => 
   expect(refusedSaves).toEqual([])
 })
 
-it('ends the summary of a Send on its own Board when its request stops only after another Board was opened', async () => {
+it('takes the summary of a Send back on its own Board when its request stops only after another Board was opened', async () => {
   askWithGroup()
   const groupId = store().cards.find(({ kind }) => kind === 'group')!.id
   await save()
@@ -553,12 +553,15 @@ it('ends the summary of a Send on its own Board when its request stops only afte
   await save()
   controller.abort(SEND_TAKEN_BACK)
   await store().loadIdea('second')
+  await save()
+  const { updatedAt } = (await savedProfile()).boards.first!
   stop()
   await outcome
   await save()
+  expect((await savedProfile()).boards.first!.updatedAt > updatedAt).toBe(true)
   await restart()
   if (store().currentIdeaId !== 'first') await store().loadIdea('first')
-  expect(store().runs.map(({ status, errorMessage }) => ({ status, errorMessage }))).toEqual([{ status: 'canceled', errorMessage: undefined }])
+  expect([store().runs, store().outputs]).toEqual([[], []])
   expect(refusedSaves).toEqual([])
 })
 
@@ -803,7 +806,7 @@ it('ends the summary of a Send the normal way when the Board refuses the change'
   await writing('Half')
   store().undo()
   const { takeRunBack } = store()
-  useGraph.setState({ takeRunBack: () => false })
+  useGraph.setState({ takeRunBack: () => Promise.reject(new Error('Made-up refusal')) })
   try {
     await outcome
   } finally {
@@ -814,7 +817,7 @@ it('ends the summary of a Send the normal way when the Board refuses the change'
   await expectSavable()
 })
 
-it('says so when the Board takes no change while the summary of a Send is taken back', async () => {
+it('fails, and can be tried again, when the Board takes no change while the summary of a Send is taken back', async () => {
   const askId = askWithGroup()
   const outcome = runInlineAnswer(askId, 'Name three fruits', MODEL)
   ;(await request(0)).send('Half')
@@ -822,12 +825,12 @@ it('says so when the Board takes no change while the summary of a Send is taken 
   const { id } = store().runs[0]!
   shared.profileRendererMutationAdmissionFrozen = true
   try {
-    expect(store().takeRunBack(id)).toBe(false)
+    await expect(store().takeRunBack(id, 'first')).rejects.toThrow()
   } finally {
     shared.profileRendererMutationAdmissionFrozen = false
   }
   expect(store().runs.map((run) => run.id)).toEqual([id])
-  expect(store().takeRunBack(id)).toBe(true)
+  await store().takeRunBack(id, 'first')
   expect([store().runs, store().outputs]).toEqual([[], []])
   store().undo()
   await outcome
