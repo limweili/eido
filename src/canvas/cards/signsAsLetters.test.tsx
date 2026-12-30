@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render } from '@testing-library/react'
-import { $createParagraphNode, $createTextNode, $getRoot, type LexicalEditor } from 'lexical'
+import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, type LexicalEditor } from 'lexical'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import './RichMarkdownEditor'
 import { MarkdownCardEditor } from './MarkdownCardEditor'
@@ -66,7 +66,7 @@ describe('an angle bracket in a Note', () => {
     expect(field().querySelector('b, u, br:not(:only-child), iframe')).toBeNull()
     expect(onChange).not.toHaveBeenCalled()
     addLine('end')
-    expect(saved.replace(/\\=/g, '=')).toBe(`${markdown}\n\nend`)
+    expect(saved).toBe(`${markdown}\n\nend`)
   })
 
   it('keeps the backslashes that the user typed before it', async () => {
@@ -120,5 +120,79 @@ describe('an angle bracket in a Note', () => {
   it('keeps an address with a space in the open Note', async () => {
     await open('[a](<my file.md>)')
     expect(field().textContent).toBe('[a](<my file.md>)')
+  })
+})
+
+describe('an equals sign in a Note', () => {
+  it.each([
+    'x <= 3 and y = 4',
+    '= 5',
+    'a = b  \n= c',
+    '**a** = **b**',
+    '`a` = `b`',
+    '# a = b',
+    '* a = b',
+    '==a = b== = c',
+    '[https://example.com/?a=1](https://example.com/?a=1)',
+  ])('stays without a backslash when the user edits: %s', async (markdown) => {
+    await open(markdown)
+    expect(onChange).not.toHaveBeenCalled()
+    addLine('end')
+    expect(saved.replace(/\n+end$/, '')).toBe(markdown)
+  })
+
+  it('stays without a backslash in a table cell', async () => {
+    await open('| A |\n| - |\n| a = b |')
+    addLine('end')
+    expect(saved).toContain('| a = b |')
+  })
+
+  it('loses the backslash that Eido saved before', async () => {
+    await open(String.raw`x <\= 3`)
+    expect(field().textContent).toBe('x <= 3')
+    addLine('end')
+    expect(saved).toBe('x <= 3\n\nend')
+  })
+
+  it.each([
+    ['two signs', [['a ==b== c']]],
+    ['three signs', [['a ===b=== c']]],
+    ['four signs', [['a ====b==== c']]],
+    ['signs only', [['====']]],
+    ['a sign beside a highlight', [['a=='], ['b', 'highlight'], ['==c']]],
+    ['signs at the edges of a highlight', [['a '], ['=b=', 'highlight'], [' c']]],
+    ['a line of one sign', [['a\n=\nb']]],
+    ['a line of signs', [['a\n===\nb']]],
+    ['a line that starts with two signs', [['a\n== b']]],
+    ['a highlight that starts with a sign', [['a '], ['=b', 'highlight'], [' c']]],
+    ['two signs in two pieces', [['a='], ['=', 'highlight'], ['=b']]],
+    ['signs beside bold signs', [['a='], ['=b=', 'bold'], ['=c']]],
+  ] as const)('keeps typed letters and formatting in a Note that opens again: %s', async (_name, parts) => {
+    await open('One')
+    field().dispatchEvent(new KeyboardEvent('keydown', { key: '=', bubbles: true }))
+    act(() => field().__lexicalEditor.update(() => {
+      const paragraph = $createParagraphNode()
+      for (const [words, format] of parts) {
+        words.split('\n').forEach((line, index) => {
+          if (index) paragraph.append($createLineBreakNode())
+          const node = $createTextNode(line)
+          if (format) node.toggleFormat(format)
+          paragraph.append(node)
+        })
+      }
+      $getRoot().append(paragraph)
+    }, { discrete: true }))
+    const shown = () => ({
+      text: field().textContent,
+      blocks: [...field().children].map(({ tagName }) => tagName),
+      marks: [...field().querySelectorAll('mark')].map(({ textContent }) => textContent),
+    })
+    const before = shown()
+    const text = saved
+    cleanup()
+    await open(text)
+    expect(shown()).toEqual(before)
+    addLine('end')
+    expect(saved).toBe(`${text}\n\nend`)
   })
 })
