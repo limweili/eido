@@ -21,6 +21,7 @@ vi.mock('./markdownReader', async (importOriginal) => {
 type Field = HTMLElement & { __lexicalEditor: LexicalEditor }
 
 let readerIsWrong = false
+let positionIsInField = true
 let clickedPoint: { x: number; y: number } | null = null
 let saved: string
 let page: ReturnType<typeof render>
@@ -100,6 +101,7 @@ beforeEach(() => {
   Range.prototype.getBoundingClientRect = () => new DOMRect()
   readerIsWrong = false
   clickedPoint = null
+  positionIsInField = true
   onBlur.mockClear()
   insertText.mockReset()
   Object.defineProperty(document, 'execCommand', { configurable: true, value: insertText })
@@ -160,6 +162,74 @@ describe('a Note with text that the formatted editor cannot read', () => {
     expect(plainField()!.parentElement!.style.pointerEvents).toBe('')
   })
 
+  function clickOnShownWord(words: string, offset: number, nth = 0) {
+    clickedPoint = { x: 24, y: 24 }
+    const caretPositionFromPoint = () => {
+      const shownNote = document.querySelector<HTMLElement>('.markdown-card-editor-placeholder')!
+      const texts = document.createTreeWalker(shownNote, NodeFilter.SHOW_TEXT)
+      const found: Text[] = []
+      while (texts.nextNode()) {
+        const text = texts.currentNode as Text
+        if (text.data.includes(words)) found.push(text)
+      }
+      if (shownNote.style.pointerEvents === 'auto') {
+        return found[nth]
+          ? { offsetNode: found[nth], offset: found[nth].data.indexOf(words) + offset }
+          : { offsetNode: shownNote, offset: 0 }
+      }
+      const field = document.querySelector('textarea')!
+      return { offsetNode: positionIsInField ? field : document.body, offset: 1 }
+    }
+    Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: caretPositionFromPoint })
+  }
+
+  it.each([
+    ['in a word', 'three', 2, `One\n\ntwo th|ree\n\n**four**: ${image}`],
+    ['in bold words', 'four', 4, `One\n\ntwo three\n\n**four|**: ${image}`],
+    ['at its end', 'two', 3, `One\n\ntwo| three\n\n**four**: ${image}`],
+    ['at the start of a line', 'two', 0, `One\n\n|two three\n\n**four**: ${image}`],
+  ])('puts the cursor into the word that the user clicked: %s', async (_name, words, offset, expected) => {
+    clickOnShownWord(words, offset)
+    await openNote(expected.replace('|', ''))
+
+    expect(textAroundCursor()).toBe(expected)
+    expect(page.container.querySelector<HTMLElement>('.markdown-card-editor-placeholder')!.style.pointerEvents).toBe('')
+  })
+
+  it('puts the cursor into the clicked one of the same words', async () => {
+    clickOnShownWord('same', 1, 1)
+    await openNote(`same\n\nsame\n\nsame ${image}`)
+
+    expect(textAroundCursor()).toBe(`same\n\ns|ame\n\nsame ${image}`)
+  })
+
+  it.each([
+    ['a word that is also in an address', 'guide', `[a](https://example.com/guide) guide ${image}`],
+    ['a space between bold words', ' ', `**One** **two** ${image}`],
+    ['no words', 'nowhere', `One ${image}`],
+  ])('puts the cursor at the clicked place of the plain text after a click on %s', async (_name, words, markdown) => {
+    clickOnShownWord(words, 0)
+    await openNote(markdown)
+
+    expect(textAroundCursor()).toBe(`${markdown.slice(0, 1)}|${markdown.slice(1)}`)
+  })
+
+  it('puts the cursor at the end when the click has no place in the text', async () => {
+    positionIsInField = false
+    clickOnShownWord('nowhere', 0)
+    await openNote(`One ${image}`)
+
+    expect(textAroundCursor()).toBe(`One ${image}|`)
+  })
+
+  it('has nothing to undo without a paste', async () => {
+    await openNote(`One two\n\n${image}`)
+
+    expect(pressHistoryKey('z')).toBe(true)
+    expect(plainField()!.value).toBe(`One two\n\n${image}`)
+    expect(saved).toBe(`One two\n\n${image}`)
+  })
+
   it('leaves the text of an agent in the Note when the user leaves it', async () => {
     await openNote(image)
     await changeByAgent(`Agent\n\n${image}`)
@@ -204,6 +274,51 @@ describe('an open formatted Note', () => {
 
     expect(saved).toBe(text)
     expect(onBlur).toHaveBeenCalledWith(text)
+  })
+
+  it('saves a letter beside bold as a letter', async () => {
+    await openNote('\uAC00(b)\uB294')
+    fireEvent.keyDown(formattedField()!, { key: 'b', ctrlKey: true })
+    act(() => formattedField()!.__lexicalEditor.update(() => {
+      const [text] = $getRoot().getAllTextNodes()
+      text.splitText(4)[0].toggleFormat('bold')
+    }, { discrete: true }))
+    await settle()
+
+    expect(saved).toBe('**\uAC00(b)**\uB294')
+  })
+
+  it('saves a letter code that the user typed as it is', async () => {
+    await openNote('One')
+    await typeInFormattedField('&#x62; ')
+
+    expect(saved).toBe('\\&#x62; One')
+  })
+
+  it('becomes plain text when an agent writes only signs that the editor cannot read', async () => {
+    await openNote('One two')
+    putCursorAfter('One')
+    await changeByAgent('One two\n\n![](#)')
+
+    expect(textAroundCursor()).toBe('One| two\n\n![](#)')
+  })
+
+  it('does nothing more when it closes directly after an agent edit', async () => {
+    await openNote('One two')
+    const failures: unknown[] = []
+    const { queueMicrotask } = globalThis
+    vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((work) => queueMicrotask(() => {
+      try {
+        work()
+      } catch (failure) {
+        failures.push(failure)
+      }
+    }))
+    act(() => page.rerender(noteEditor(`One two\n\n${image}`)))
+    page.unmount()
+    await settle()
+
+    expect(failures).toEqual([])
   })
 
   it('saves a change that only adds format', async () => {

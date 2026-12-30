@@ -38,6 +38,7 @@ import {
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
   renderMarkdown,
+  restoreEncodedLetters,
   restoreMarkdownAngles,
   startsMarkdownTable,
 } from '../../shared/markdown'
@@ -306,7 +307,7 @@ function persistedEditorMarkdown(markdown: string): string {
 
     return { line: needsHardBreak ? `${line}  ` : line }
   })
-  return restoreMarkdownAngles(withHardBreaks)
+  return restoreEncodedLetters(restoreMarkdownAngles(withHardBreaks))
 }
 
 const withLineFeeds = (text: string) => text.replace(/\r\n?/g, '\n')
@@ -558,7 +559,6 @@ function FormattedMarkdownEditor({
     const cellText = putCellCursorBack && textWithCursor()
     if (reads) keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
     queueMicrotask(() => {
-      if (editorRef.current !== editor) return
       if (!reads || !showsTheSame(editor.getMarkdown())) {
         flushSync(() => leaveAtCursor(cellText))
       } else if (putCellCursorBack) {

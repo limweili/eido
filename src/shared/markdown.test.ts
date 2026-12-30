@@ -7,6 +7,7 @@ import {
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
   renderMarkdown,
+  restoreEncodedLetters,
   restoreMarkdownAngles,
   rewriteMarkdownProse,
 } from './markdown'
@@ -429,6 +430,19 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown(neutralized)).toBe(renderMarkdown(markdown))
   })
 
+  it.each([
+    ['a letter after bold', '**a:**&#x62;c', '**a:**bc'],
+    ['a Korean letter after bold', '**\uAC00(b)**&#xB294; &#xC88B;**(c)**', '**\uAC00(b)**\uB294 \uC88B**(c)**'],
+    ['an emoji', '**a:**&#x1F600;', '**a:**\u{1F600}'],
+    ['a letter after a typed backslash', '\\\\&#x62;', '\\\\b'],
+    ['a typed code', '\\&#x62; and \\\\\\&#x62;', '\\&#x62; and \\\\\\&#x62;'],
+    ['a space', '&#x20;a&#xA0;&#x9;', '&#x20;a&#xA0;&#x9;'],
+    ['code', '`&#x62;`\n\n```\n&#x62;\n```', '`&#x62;`\n\n```\n&#x62;\n```'],
+    ['a number that is no letter', '&#x110000;', '&#x110000;'],
+  ])('restores only letters that the editor encoded: %s', (_name, markdown, expected) => {
+    expect(restoreEncodedLetters(markdown)).toBe(expected)
+  })
+
   it('draws the empty paragraphs a writer typed instead of collapsing them', () => {
     expect(renderMarkdown('First\n\nSecond')).toBe('<p>First</p>\n<p>Second</p>')
     expect(renderMarkdown('First\n\n\n\nSecond')).toBe(
@@ -489,6 +503,7 @@ describe('long repeated text', () => {
     ['code marks before text', linkLocalFiles, `a${run('`', 10_000)}${run('x', 10_000)}`],
     ['backslashes in the editor', neutralizeMarkdownAngles, run('\\')],
     ['backslashes leaving the editor', restoreMarkdownAngles, run('\\')],
+    ['backslashes before letters from the editor', restoreEncodedLetters, run('\\')],
     ['blank lines between list items', renderMarkdown, `- a${run('\n')}- b`],
     ['a wide table with short rows', renderMarkdown, `${run('a|', 4_000)}\n${run('---|', 8_000)}\n${run('a|b\n', 12_000)}`],
   ])('reads %s without stalling', (_name, read, markdown) => {
