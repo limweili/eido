@@ -296,22 +296,6 @@ function isEscaped(backslashes: string): boolean {
   return backslashes.length % 2 === 1
 }
 
-export function neutralizeMarkdownAngles(markdown: string): string {
-  return rewriteMarkdownProse(markdown, (prose) => prose.replace(
-    /(?<!\\)(\\*)</g,
-    (source, backslashes: string) => (isEscaped(backslashes) ? source : `${backslashes}\\<`),
-  ))
-}
-
-export function restoreMarkdownAngles(markdown: string): string {
-  return rewriteMarkdownProse(markdown, (prose) => prose.replace(
-    /(?<!\\)(\\*)</g,
-    (source, backslashes: string) => (
-      isEscaped(backslashes) ? `${backslashes.slice(1)}<` : source
-    ),
-  ))
-}
-
 export function restoreEncodedLetters(markdown: string): string {
   return rewriteMarkdownProse(markdown, (prose) => prose.replace(
     /(?<!\\)(\\*)&#x([\dA-F]{1,5});/g,

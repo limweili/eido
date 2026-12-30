@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, render } from '@testing-library/react'
+import { $createParagraphNode, $createTextNode, $getRoot, type LexicalEditor } from 'lexical'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import './RichMarkdownEditor'
+import { MarkdownCardEditor } from './MarkdownCardEditor'
+
+vi.mock('prismjs', () => ({ default: {} }))
+
+type Field = HTMLElement & { __lexicalEditor: LexicalEditor }
+
+let saved: string
+let page: ReturnType<typeof render>
+const onChange = vi.fn((next: string) => { saved = next })
+
+async function open(markdown: string) {
+  saved = markdown
+  page = render(
+    <MarkdownCardEditor
+      markdown={markdown}
+      placeholder="Write"
+      ariaLabel="Note body"
+      focusPoint={null}
+      onChange={onChange}
+      onBlur={vi.fn()}
+    />,
+  )
+  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy())
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20) }) })
+}
+
+const field = () => page.container.querySelector<Field>('.markdown-card-editor-content')!
+
+function addLine(words: string) {
+  act(() => field().__lexicalEditor.update(() => {
+    $getRoot().append($createParagraphNode().append($createTextNode(words)))
+  }, { discrete: true }))
+}
+
+beforeEach(() => {
+  Range.prototype.getBoundingClientRect = () => new DOMRect()
+  onChange.mockClear()
+})
+
+afterEach(cleanup)
+
+describe('an angle bracket in a Note', () => {
+  it.each([
+    '<b>a</b>',
+    'a <u>b</u> c<br>',
+    '<a href="data:x">a</a>',
+    '<iframe src="https://example.com"></iframe>',
+    '<iframe src="https://example.com" />',
+    'a < b and c > d',
+    'a <!-- b --> c',
+    '<!-- b -->',
+    '<https://example.com/a>',
+    '<javascript:run>',
+    '<Card>a</Card>',
+    '**a <b>c</b>**',
+  ])('is a letter, and stays when the user edits: %s', async (markdown) => {
+    await open(markdown)
+    const signs = markdown.replace(/\*\*/g, '')
+    expect(field().textContent).toBe(signs)
+    expect(field().querySelector('b, u, br:not(:only-child), iframe')).toBeNull()
+    expect(onChange).not.toHaveBeenCalled()
+    addLine('end')
+    expect(saved.replace(/\\=/g, '=')).toBe(`${markdown}\n\nend`)
+  })
+
+  it('keeps the backslashes that the user typed before it', async () => {
+    await open('One')
+    addLine(String.raw`\<b> and \\<c>`)
+    const text = saved
+    cleanup()
+    await open(text)
+    expect(field().textContent).toBe(String.raw`One\<b> and \\<c>`)
+  })
+
+  it.each([
+    ['a table', '| A |\n| - |\n| a <b> c |', 'a <b> c'],
+    ['a list', '* a <b> c', 'a <b> c'],
+  ])('is a letter in %s', async (_name, markdown, line) => {
+    await open(markdown)
+    expect(field().textContent).toContain(line)
+    addLine('end')
+    expect(saved).toContain(line)
+  })
+
+  it.each([
+    ['in a list', '1. ```tsx\n   <App a={1} />\n   ```'],
+    ['below it in a list', '1. ```tsx\n   <App a={1} />\n   ```\n\na <kbd>b</kbd>'],
+    ['with backslashes', '* a\n\n  ```sh\n  grep "\\<word\\>" x\n  ```'],
+  ])('does not change code or the text beside code: %s', async (_name, markdown) => {
+    await open(markdown)
+    expect(field().textContent).not.toContain('\\<App')
+    addLine('end')
+    for (const line of markdown.split('\n')) expect(saved).toContain(line)
+  })
+
+  it('keeps links and code unchanged beside it', async () => {
+    const markdown = '`a <b>` and [c <d>](https://example.com/?a=1#b "e <f>") g'
+    await open(markdown)
+    expect(field().textContent).toBe('a <b> and c <d> g')
+    addLine('end')
+    expect(saved).toBe(`${markdown}\n\nend`)
+  })
+
+  it.each([
+    String.raw`[a](\<b)`,
+    '[a](https://example.com/?a<b)',
+  ])('does not break an address: %s', async (markdown) => {
+    await open(markdown)
+    expect(field().querySelector('a')?.textContent).toBe('a')
+    addLine('end')
+    expect(saved).toBe(`${markdown}\n\nend`)
+  })
+
+  it('keeps an address with a space in the open Note', async () => {
+    await open('[a](<my file.md>)')
+    expect(field().textContent).toBe('[a](<my file.md>)')
+  })
+})

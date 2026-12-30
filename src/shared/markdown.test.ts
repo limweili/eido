@@ -3,12 +3,10 @@ import {
   isDirectMarkdownHref,
   linkLocalFiles,
   localFileTarget,
-  neutralizeMarkdownAngles,
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
   renderMarkdown,
   restoreEncodedLetters,
-  restoreMarkdownAngles,
   rewriteMarkdownProse,
 } from './markdown'
 
@@ -581,35 +579,10 @@ describe('renderMarkdown', () => {
     expect(neutralizeUnsafeMarkdownLinks(neutralized)).toBe(neutralized)
   })
 
-  it('neutralizes prose angle brackets and restores the body unchanged', () => {
-    const markdown = [
-      '"fast" no LLM.\t<1s',
-      'Use the <div> element.',
-      '`a <1s` stays code',
-      '~~~md',
-      '<1s fenced',
-      '~~~',
-    ].join('\n')
-    const neutralized = neutralizeMarkdownAngles(markdown)
-    expect(neutralized).toBe(
-      [
-        '"fast" no LLM.\t\\<1s',
-        'Use the \\<div> element.',
-        '`a <1s` stays code',
-        '~~~md',
-        '<1s fenced',
-        '~~~',
-      ].join('\n'),
-    )
-    expect(neutralizeMarkdownAngles(neutralized)).toBe(neutralized)
-    expect(restoreMarkdownAngles(neutralized)).toBe(markdown)
-    expect(renderMarkdown(neutralized)).toBe(renderMarkdown(markdown))
-  })
-
   it.each([
     ['spaces', '    '],
     ['a tab', '\t'],
-  ])('changes links and brackets beside code in a nested list, but not in the code: indented with %s', (_name, indent) => {
+  ])('changes links beside code in a nested list, but not in the code: indented with %s', (_name, indent) => {
     const list = (outside: string, inside: string) => [
       '* a',
       `  * ${outside}`,
@@ -623,8 +596,6 @@ describe('renderMarkdown', () => {
     const unsafe = '[x](javascript:run)'
 
     expect(neutralizeUnsafeMarkdownLinks(list(unsafe, unsafe))).toBe(list(`\\${unsafe}`, unsafe))
-    expect(neutralizeMarkdownAngles(list('a <b>', 'a <b>'))).toBe(list('a \\<b>', 'a <b>'))
-    expect(restoreMarkdownAngles(list('a \\<b>', 'a \\<b>'))).toBe(list('a <b>', 'a \\<b>'))
     expect(restoreEncodedLetters(list('&#x62;', '&#x62;'))).toBe(list('b', '&#x62;'))
     expect(linkLocalFiles(list('[x](a.md)', '[x](a.md)'))).toBe(list('[x](#ai-file=a.md)', '[x](a.md)'))
     expect(renderMarkdown(list('b', unsafe))).toContain('<a href="https://eido.test/a_b" target="_blank">real</a>')
@@ -701,8 +672,6 @@ describe('long repeated text', () => {
     ['opening brackets', renderMarkdown, run('[')],
     ['opening brackets beside local files', linkLocalFiles, run('[')],
     ['code marks before text', linkLocalFiles, `a${run('`', 10_000)}${run('x', 10_000)}`],
-    ['backslashes in the editor', neutralizeMarkdownAngles, run('\\')],
-    ['backslashes leaving the editor', restoreMarkdownAngles, run('\\')],
     ['backslashes before letters from the editor', restoreEncodedLetters, run('\\')],
     ['a long row of code marks with one behind it', neutralizeUnsafeMarkdownLinks, `${run('`', 150_000)} \``],
     ['blank lines between list items', renderMarkdown, `- a${run('\n')}- b`],
