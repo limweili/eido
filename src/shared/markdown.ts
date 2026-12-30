@@ -16,18 +16,13 @@ function restoreEscapedMarkdownTransport(md: string): string {
 }
 
 function restoreEscapedListMarkers(md: string): string {
-  return md
-    .replace(/(^|\n)([^\S\n]*)\\(?=[-*+]\s)/g, '$1$2')
-    .replace(/(^|\n)([^\S\n]*\d+)\\\.(?=\s)/g, '$1$2.')
+  if (!/\\[-*+.]\s/.test(md)) return md
+  return rewriteMarkdownProse(md, (prose) => prose.replace(/^(\s*)(?:\\(?=[-*+]\s)|(\d+)\\(?=\.\s))/, '$1$2'))
 }
 
 export function normalizeMarkdownTransport(md: string): string {
   const restored = restoreEscapedListMarkers(restoreEscapedMarkdownTransport(md))
-  if (!/&#(?:x[\da-f]+|\d+);/i.test(restored)) return restored
-
-  const decoded = decodeNumericCharacterReferences(restored)
-
-  return decoded.replace(/(^|\n)[^\S\n]*(?:[-*+]|\d+\.)[^\S\n]+(?=\n|$)/g, '$1')
+  return /&#(?:x[\da-f]+|\d+);/i.test(restored) ? decodeNumericCharacterReferences(restored) : restored
 }
 
 export function authoredBlankParagraphs(blankLines: number, betweenBlocks: boolean): number {
@@ -171,7 +166,7 @@ export function rewriteMarkdownProse(
   let fence = ''
 
   return replaceNulls(markdown).split('\n').map((line) => {
-    const fenceRun = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    const fenceRun = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
       if (
         fenceRun?.[0] === fence[0] &&
@@ -202,20 +197,24 @@ export function markdownProseOnly(markdown: string): string {
   return rewriteMarkdownProse(markdown, (prose) => prose, (code) => ' '.repeat(code.length))
 }
 
+const encodedSpace = '&#(?:x0*(?:9|20|A0)|0*(?:9|32|160));'
+const emptyListItem = new RegExp(`^\\s*(?:[-*+]|\\d+\\.)\\s+(?:${encodedSpace}\\s*)+$`, 'i')
+
 function decodeNumericCharacterReferences(markdown: string): string {
-  return rewriteMarkdownProse(markdown, (prose) => prose
+  return rewriteMarkdownProse(markdown, (prose) => (emptyListItem.test(prose) ? '' : prose)
     .replace(/ (?=&#(?:x0*20|0*32);)/gi, '')
     .replace(
-      /&#(?:x([\da-f]+)|(\d+));/gi,
-      (_source, hex: string | undefined, decimal: string | undefined) => {
+      /(?<!\\)(\\*)&#(?:x([\da-f]+)|(\d+));/gi,
+      (source, backslashes: string, hex: string | undefined, decimal: string | undefined) => {
+        if (isEscaped(backslashes)) return source
         const codePoint = Number.parseInt(hex ?? decimal ?? '', hex === undefined ? 10 : 16)
-        if (
-          !Number.isFinite(codePoint) ||
-          codePoint === 0 ||
-          codePoint > 0x10ffff ||
-          (codePoint >= 0xd800 && codePoint <= 0xdfff)
-        ) return '\ufffd'
-        return String.fromCodePoint(codePoint)
+        const isLetter =
+          codePoint > 0 &&
+          codePoint <= 0x10ffff &&
+          (codePoint < 0xd800 || codePoint > 0xdfff)
+        const letter = isLetter ? String.fromCodePoint(codePoint) : '\ufffd'
+        if (/[\r\n]/.test(letter) && prose.includes('|')) return `${backslashes} `
+        return `${backslashes}${escapableMarkdownPunctuation.has(letter) ? '\\' : ''}${letter}`
       },
     ))
 }
