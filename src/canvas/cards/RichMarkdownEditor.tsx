@@ -29,7 +29,7 @@ import {
 import { Component, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { NoteFontSize } from '../../graph/noteFontSize'
-import { markdownTextFromClipboard } from '../../shared/clipboardText'
+import { markdownTextFromClipboard, tableCellTextFromClipboard } from '../../shared/clipboardText'
 import {
   authoredBlankParagraphs,
   isDirectMarkdownHref,
@@ -174,11 +174,18 @@ function plugins(restoreScroll: () => void) {
 
 const userActions = ['beforeinput', 'compositionstart', 'cut', 'drop', 'keydown', 'paste', 'pointerdown'] as const
 
-let markdownReader: ((markdown: string) => boolean) | undefined
+let markdownReader: ReturnType<typeof createMarkdownReader> | undefined
 
-function editorReads(markdown: string): boolean {
+function editorBlocks(markdown: string) {
   markdownReader ??= createMarkdownReader(plugins(() => undefined))
   return markdownReader(markdown)
+}
+
+const editorReads = (markdown: string) => Boolean(editorBlocks(markdown))
+
+function lineIsParagraph(line: string): boolean {
+  const block = editorBlocks(line)?.[0]
+  return block?.type === 'paragraph' && block.children!.length > 0
 }
 
 function isRuleLine(line: string): boolean {
@@ -309,6 +316,12 @@ function persistedEditorMarkdown(markdown: string): string {
   })
   return restoreEncodedLetters(restoreMarkdownAngles(withHardBreaks))
 }
+
+const inOneLine = (text: string) => text
+  .split('\n')
+  .map((line) => line.trim())
+  .filter((line) => line && line !== blankParagraphMark)
+  .join(' ')
 
 const withLineFeeds = (text: string) => text.replace(/\r\n?/g, '\n')
 
@@ -662,12 +675,23 @@ function FormattedMarkdownEditor({
           boundaryRef.current?.contains(selection.getRangeAt(0).commonAncestorContainer)
         const directHref = event.clipboardData.getData('text/plain').trim()
         if (selectedTextIsInsideEditor && isDirectMarkdownHref(directHref)) return
-        const pastedMarkdown = withLineFeeds(markdownTextFromClipboard(event.clipboardData) ?? '')
+        const cellPaste = openCellField(boundaryRef.current) && tableCellTextFromClipboard(event.clipboardData)
+        const pastedMarkdown = withLineFeeds(cellPaste ? cellPaste.text : markdownTextFromClipboard(event.clipboardData) ?? '')
         const editor = editorRef.current
         if (!pastedMarkdown || !editor) return
         event.preventDefault()
         event.stopPropagation()
-        const insertedMarkdown = editorMarkdown(neutralizeMarkdownAngles(normalizeMarkdownTransport(pastedMarkdown)))
+        if (cellPaste && !cellPaste.isMarkdown) {
+          document.execCommand('insertText', false, inOneLine(pastedMarkdown))
+          return
+        }
+        const markdown = normalizeMarkdownTransport(pastedMarkdown)
+        const cellLine = cellPaste ? inOneLine(markdown) : null
+        const insertedMarkdown = editorMarkdown(neutralizeMarkdownAngles(cellLine ?? markdown))
+        if (cellLine !== null && !lineIsParagraph(insertedMarkdown)) {
+          document.execCommand('insertText', false, cellLine)
+          return
+        }
         if (editorReads(insertedMarkdown)) {
           editor.insertMarkdown(insertedMarkdown)
           return
