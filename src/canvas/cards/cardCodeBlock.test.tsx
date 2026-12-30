@@ -129,6 +129,19 @@ describe('a code block of a Note', () => {
     expect([...written.mock.contexts, ...nodeWritten.mock.contexts].filter((node) => codeFields()[0].contains(node as Node))).toEqual([])
   })
 
+  it('takes Enter as a line break and not as a new paragraph', async () => {
+    await open()
+    await enterCode(3)
+    const execCommand = vi.fn()
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+    const press = (inputType: string) => fireEvent(codeFields()[0], new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }))
+    expect(press('insertText')).toBe(true)
+    expect(press('insertLineBreak')).toBe(true)
+    expect(execCommand).not.toHaveBeenCalled()
+    expect(press('insertParagraph')).toBe(false)
+    expect(execCommand).toHaveBeenCalledExactlyOnceWith('insertLineBreak')
+  })
+
   it('takes a paste as plain text with all its lines', async () => {
     await open()
     await enterCode(3)

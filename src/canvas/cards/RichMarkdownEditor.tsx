@@ -431,6 +431,17 @@ function CardCodeBlockEditor({ code, focusEmitter }: CodeBlockEditorProps) {
     focusEmitter.subscribe(() => codeRef.current?.focus())
   }, [focusEmitter])
 
+  useEffect(() => {
+    const field = codeRef.current!
+    const insertLineBreak = (event: InputEvent) => {
+      if (event.inputType !== 'insertParagraph') return
+      event.preventDefault()
+      document.execCommand('insertLineBreak')
+    }
+    field.addEventListener('beforeinput', insertLineBreak)
+    return () => field.removeEventListener('beforeinput', insertLineBreak)
+  }, [])
+
   useLayoutEffect(() => {
     const field = codeRef.current!
     if (field.textContent !== code) field.textContent = code
@@ -575,7 +586,6 @@ function FormattedMarkdownEditor({
     const reads = editorReads(normalizedMarkdown)
     const putCellCursorBack = tableCellCursor(boundaryRef.current)
     const putCursorBack = putCellCursorBack ?? codeCursor(boundaryRef.current!)
-    if (putCursorBack) leftRef.current = true
     const cellText = putCellCursorBack && textWithCursor()
     if (reads) keepCursorWhile(findMarkdownEditor(boundaryRef.current), () => editor.setMarkdown(normalizedMarkdown))
     queueMicrotask(() => {
