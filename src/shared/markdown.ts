@@ -15,9 +15,21 @@ function restoreEscapedMarkdownTransport(md: string): string {
     .replace(/(?<!\\)\\+(?=[#*_`\[\]])/g, '')
 }
 
+const escapedListMarker = /^(\s*)(?:\\(?=[-*+]\s)|(\d+)\\(?=\.\s))/
+
 function restoreEscapedListMarkers(md: string): string {
   if (!/\\[-*+.]\s/.test(md)) return md
-  return rewriteMarkdownProse(md, (prose) => prose.replace(/^(\s*)(?:\\(?=[-*+]\s)|(\d+)\\(?=\.\s))/, '$1$2'))
+
+  const lines = md.split('\n')
+  const isEscapedItem = markdownProseOnly(md).split('\n').map((line) => escapedListMarker.test(line))
+  const continues = lines.map((line) => line.trim() !== '' && !/(?: {2}|\\)\r?$/.test(line))
+  return lines.map((line, index) => {
+    const followsPlainLine = continues[index - 1] && !/^\s*(?:\||[-*+]\s|\d+\.\s)/.test(lines[index - 1])
+    const leadsItem = continues[index] && isEscapedItem[index + 1]
+    return isEscapedItem[index] && (followsPlainLine || leadsItem)
+      ? line.replace(escapedListMarker, '$1$2')
+      : line
+  }).join('\n')
 }
 
 export function normalizeMarkdownTransport(md: string): string {
