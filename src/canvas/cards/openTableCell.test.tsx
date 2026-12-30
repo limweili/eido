@@ -8,6 +8,7 @@ import {
   $isRangeSelection,
   $setSelection,
   type LexicalEditor,
+  type TextNode,
 } from 'lexical'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MarkdownCardEditor } from './MarkdownCardEditor'
@@ -199,6 +200,65 @@ describe('a table cell while the user types in it', () => {
     type(' https://example.com/x')
     await settle()
     expect(saved).toContain('one\\|a [https://example.com/x](https://example.com/x)')
+  })
+
+  it.each([
+    ['# a', '# a'],
+    ['###### a', '###### a'],
+    ['> a', '> a'],
+    ['--- a', '--- a'],
+    ['*** a', String.raw`\*\*\* a`],
+    ['___ a', String.raw`\_\_\_ a`],
+    ['``` a', '\\`\\`\\` a'],
+    ['```js a', '\\`\\`\\`js a'],
+    ['- a', '- a'],
+    ['1. a', '1. a'],
+    ['- [ ] a', String.raw`- \[ ] a`],
+  ])('keeps signs that start a block outside of a table: %s', async (typed, inTable) => {
+    await open()
+    await enterCell('one', 0, 3)
+    type(typed)
+    await settle()
+    expect(savedRows()).toContain(`${inTable} | two`)
+
+    await enterCell('three', 0)
+    type(typed.slice(0, -1))
+    await settle()
+    expect(openCell()!.textContent).toBe(`${typed.slice(0, -1)}three`)
+    act(() => openCell()!.blur())
+    await settle()
+    expect(savedRows()).toContain(`${inTable.slice(0, -1)}three | four`)
+    expect(savedRows()).toContain(`${inTable} | two`)
+  })
+
+  it.each([
+    ['**b** c', '**b** c'],
+    ['__b__ c', '**b** c'],
+    ['*b* c', '*b* c'],
+    ['_b_ c', '*b* c'],
+    ['***b*** c', '***b*** c'],
+    ['___b___ c', '***b*** c'],
+    ['`b` c', '`b` c'],
+    ['[b](https://example.com) c', '[b](https://example.com) c'],
+  ])('formats words and makes links as the user types: %s', async (typed, inTable) => {
+    await open()
+    await enterCell('one', 0, 3)
+    type(typed)
+    await settle()
+    expect(savedRows()).toContain(`${inTable} | two`)
+  })
+
+  it('still makes a heading of a line outside of a table', async () => {
+    await open('One\n\n| A | B |\n| - | - |\n| one | two |')
+    act(() => {
+      noteField().focus()
+      noteField().__lexicalEditor.update(() => { $getRoot().getFirstDescendant<TextNode>()!.select(0, 0) }, { discrete: true })
+    })
+    for (const letter of '# ') {
+      act(() => noteField().__lexicalEditor.update(() => { $getSelection()!.insertText(letter) }, { discrete: true }))
+    }
+    await settle()
+    expect(noteField().querySelector('h1')?.textContent).toBe('One')
   })
 
   it('is empty in the Note when the user removes its text', async () => {

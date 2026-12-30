@@ -4,13 +4,26 @@ import {
   addTableCellEditorChild$,
   exportLexicalTreeToMdast,
   exportVisitors$,
+  markdownShortcutPlugin,
   realmPlugin,
   rootEditor$,
+  tableCellEditorChildren$,
   useCellValue,
   type LexicalExportVisitor,
   type TableNode,
 } from '@mdxeditor/editor'
+import {
+  BOLD_ITALIC_STAR,
+  BOLD_ITALIC_UNDERSCORE,
+  BOLD_STAR,
+  BOLD_UNDERSCORE,
+  INLINE_CODE,
+  ITALIC_STAR,
+  ITALIC_UNDERSCORE,
+  LINK,
+} from '@lexical/markdown'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
+import { MarkdownShortcutPlugin } from '@lexical/react/LexicalMarkdownShortcutPlugin'
 import {
   $getRoot,
   SKIP_DOM_SELECTION_TAG,
@@ -98,5 +111,28 @@ export const openTableCellPlugin = realmPlugin({
       [addTableCellEditorChild$]: OpenTableCell,
       [addExportVisitor$]: tableVisitor,
     })
+  },
+})
+
+const cellShortcuts = [
+  BOLD_ITALIC_STAR,
+  BOLD_ITALIC_UNDERSCORE,
+  BOLD_STAR,
+  BOLD_UNDERSCORE,
+  INLINE_CODE,
+  ITALIC_STAR,
+  ITALIC_UNDERSCORE,
+  LINK,
+]
+
+function CellShortcuts() {
+  return <MarkdownShortcutPlugin transformers={cellShortcuts} />
+}
+
+export const cardShortcutPlugin = realmPlugin({
+  init(realm) {
+    const cellChildren = realm.getValue(tableCellEditorChildren$)
+    markdownShortcutPlugin().init?.(realm)
+    realm.pub(tableCellEditorChildren$, [...cellChildren, CellShortcuts])
   },
 })
