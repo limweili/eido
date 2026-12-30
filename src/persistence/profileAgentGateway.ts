@@ -1458,7 +1458,7 @@ function commandBatchInputSchema(commandNames: readonly string[]): ProfileGatewa
       type: 'integer',
       minimum: 0,
       maximum: Number.MAX_SAFE_INTEGER,
-      description: 'Required optimistic Profile revision; inspect first and pin every mutation.',
+      description: 'Required Profile revision. Each read returns one: use the revision that came with the text you replace. After a conflict, read the text again and keep what changed, then write. A newer revision with old text removes what a person typed.',
     },
     idempotencyKey: boundedUtf8StringSchema(
       PROFILE_AGENT_COMMAND_LIMITS.maxIdempotencyKeyBytes,

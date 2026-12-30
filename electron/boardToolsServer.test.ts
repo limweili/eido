@@ -389,7 +389,8 @@ describe('Board tools server', () => {
 
   it('shows the name a Card had before the agent renamed it', async () => {
     const { tools, asked } = await openBoard(false)
-    const { change } = await connect(tools)
+    const { call, change } = await connect(tools)
+    await call('graph_query', { recordKinds: ['block'], limit: 50, byteLimit: 65_536 })
     for (const body of ['Scratch', 'Rubbish']) {
       expect(await change(body, { name: 'card.update-content', payload: { ideaId: 'idea-main', cardId: 'main-1', body } })).toMatchObject({ ok: true })
     }

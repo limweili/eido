@@ -81,7 +81,7 @@ export const PROFILE_SERVICE_FAILURE_CONTRACTS: Record<ProfileServiceErrorCode, 
   },
   conflict: {
     retryable: true,
-    message: 'The Profile changed. Read the current revision and the content again before you retry.',
+    message: 'The Profile changed. Read the content again and keep what changed, then retry with the revision from that read.',
   },
   'unsupported-future-version': {
     retryable: false,

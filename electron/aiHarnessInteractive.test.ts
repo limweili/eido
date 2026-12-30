@@ -518,6 +518,8 @@ describe('interactive CLI transport', () => {
       const turn = JSON.stringify(frames.find(frame => frame.method === 'turn/start'))
       expect(turn).toContain('"approvalPolicy":"never"')
       expect(turn).toContain('THIS BOARD')
+      expect(turn).toContain('with the revision from that read as expectedRevision')
+      expect(turn).toContain('read the Card again, put your change into the text that is there now')
       expect(turn).not.toContain('request approval for it')
       expect(JSON.stringify(frames.find(frame => frame.method === 'thread/start'))).toContain('eido_board')
       expect(frames.find(frame => frame.method === 'thread/start')).toMatchObject({ params: { config: { mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } } } })

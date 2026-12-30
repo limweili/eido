@@ -647,11 +647,13 @@ function boardGuidance(ideaId: string, cardId: string | undefined, moreAccess: b
     '## THIS BOARD',
     `You are answering in ${cardId ? `Card ${JSON.stringify(cardId)}` : 'a Card'} on an open Eido Board. Its ideaId is ${JSON.stringify(ideaId)}. `
       + `The ${BOARD_TOOLS_SERVER_NAME} tools read and change this Board, and only this Board. Use them when the person asks about its Cards or asks you to add, edit, move or connect Cards. Do not use the eido command or another Eido server for this.`,
-    'To change the Board, get the revision from profile_status, then send command_batch exactly in this form with that expectedRevision:',
+    'To change the Board, read what you will change first. Each read returns the revision of the text in it. Then send command_batch exactly in this form, with the revision from that read as expectedRevision. If you only add Cards or Connections, use the revision from profile_status:',
     JSON.stringify(example),
     `To find Cards, send graph_query with ${JSON.stringify({ recordKinds: ['block', 'card', 'connection'], projection: ['from', 'kind', 'position', 'text', 'title', 'to'], limit: 100, byteLimit: 131_072 })}. A block holds the text of the Card whose id is its parentId.`,
     'Other payloads, each also with ideaId: card.update-content {cardId, body}; cards.arrange {frames: [{card: {cardId}, position: {x, y}}]}; card.delete {cardId}; connection.delete {connectionId}. '
-      + 'After a conflict, get the revision again and send the change with a new idempotencyKey. Eido asks the person before a delete.',
+      + 'After you change text, use the revision that command_batch returned for the next change. '
+      + 'After a conflict, the person may have changed the same text: read the Card again, put your change into the text that is there now, and send it with the revision from that read and a new idempotencyKey. Do not send your old text again with only a newer revision. '
+      + 'Eido asks the person before a delete.',
     ...(moreAccess ? ['If the person asks for something that needs a file, command or network access you do not have, request approval for it with your own tool instead of refusing. Eido shows the request to the person and gives you their answer.'] : []),
   ].join('\n\n')
 }

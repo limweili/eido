@@ -765,7 +765,7 @@ export function mutationIdentity(
     recordEidoCliUsageDetail(supplied === undefined
       ? {
           code: 'cli.usage',
-          message: 'Every mutation needs --expected-revision N. Read N from `eido status`.',
+          message: 'Every mutation needs --expected-revision N. To replace text, use the revision that came with the text you read. Otherwise read N from `eido status`.',
         }
       : invalidOptionValueDetail('--expected-revision', supplied))
     return null

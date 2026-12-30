@@ -12,6 +12,7 @@ import {
 } from '../src/persistence/profileServiceContract'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { isTooLongToShow, type AskHarnessPermission } from './aiHarnessPermissions'
+import { createKnownText, replacedText, TEXT_KINDS, textFieldsOf, textOf, type KnownText, type ReplacedText } from './boardRunKnownText'
 
 export const BOARD_RUN_OPERATIONS = [
   'profile.status', 'idea.list', 'graph.query', 'record.get', 'mod-template.list', 'command.batch',
@@ -37,10 +38,13 @@ const oldReason = (connectionIds: readonly string[]) =>
   `These Connections still have a reason from when they were Avoid before: ${connectionIds.join(', ')}. For each, send your own reason in the same command, or null to remove the old one.`
 const DELETE_REFUSED = 'Eido did not allow this delete: the person did not say yes. Do not try it again unless they ask for it.'
 const DELETE_TOO_LONG = 'Eido did not ask the person about this delete because the list is too long to show. Use smaller batches.'
+const readAgain = (changed: readonly string[]) =>
+  `Nothing was changed. The text of ${changed.join(', ')} is not the text that you read last, or you have not read it. Read it again in full with graph_query, keep what the person changed, then send the change with the revision from that read and a new idempotencyKey.`
+const TOO_LONG_TO_REPLACE = 'Nothing was changed. This text is too long for you to read in full, so Eido does not let you replace it. Add a new Card instead.'
 const UNREADABLE_CARD = 'A Card Eido could not read'
 
 type Described = Readonly<{ key: string; line: string; content?: string }>
-export type BoardRunMemory = Readonly<{ approvedDeletes: Map<string, string>; firstNames: Map<string, string> }>
+export type BoardRunMemory = Readonly<{ approvedDeletes: Map<string, string>; firstNames: Map<string, string>; knownText: KnownText }>
 
 export function describeBoardTool(tool: Tool): Tool {
   if (tool.name === 'result.inspect') return { ...tool, description: 'Inspect the versions, transcripts and follow-ups of a Result at one revision.' }
@@ -52,7 +56,7 @@ export function describeBoardTool(tool: Tool): Tool {
   } } }
 }
 
-export const createBoardRunMemory = (): BoardRunMemory => ({ approvedDeletes: new Map(), firstNames: new Map() })
+export const createBoardRunMemory = (): BoardRunMemory => ({ approvedDeletes: new Map(), firstNames: new Map(), knownText: createKnownText() })
 
 export function createBoardRunService(
   base: ProfileGatewaySessionService,
@@ -180,17 +184,70 @@ export function createBoardRunService(
       if (polarity === 'pushesAgainst' && !reasoned.has(connectionId)) unexplained.add(connectionId)
     }
     if (!unexplained.size) return undefined
+    return unlessRepeat(request, async () => {
+      const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
+      if (!connections.ok) return connections
+      const withOldReason = connections.value
+        .filter(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
+        .map(({ recordId }) => recordId)
+      return withOldReason.length ? { ...profileServiceFailure('invalid'), message: oldReason(withOldReason) } : undefined
+    })
+  }
+
+  async function textItems(replaced: readonly ReplacedText[], revision: number): Promise<ProfileServiceResult<readonly ProfileQueryItem[]>> {
+    const items: ProfileQueryItem[] = []
+    for (const kind of TEXT_KINDS) {
+      const owners = [...new Set(replaced.flatMap(text => text.kind === kind ? [text.ownerId] : []))].sort()
+      const filter = kind === 'block' || kind === 'mod-instance' ? 'parentIds' : 'recordIds'
+      for (let start = 0; start < owners.length; start += PROFILE_QUERY_LIMITS.maxFilterValues) {
+        let cursor: string | undefined
+        do {
+          const page = await base.query({
+            recordKinds: [kind], ownerIds: [boardId], [filter]: owners.slice(start, start + PROFILE_QUERY_LIMITS.maxFilterValues),
+            limit: PROFILE_QUERY_LIMITS.maxItems, byteLimit: PROFILE_QUERY_LIMITS.maxBytes,
+            projection: [...textFieldsOf(kind), ...(kind === 'connection' ? ['polarity'] : [])].sort(),
+            ...(cursor === undefined ? {} : { cursor }),
+          })
+          if (!page.ok) return page.code === 'invalid' ? refuse(TOO_LONG_TO_REPLACE) : page
+          if (page.value.revision !== revision) return profileServiceFailure('conflict', { currentRevision: page.value.revision })
+          items.push(...page.value.items)
+          cursor = page.value.nextCursor
+        } while (cursor !== undefined)
+      }
+    }
+    return { ok: true, value: items }
+  }
+
+  async function refusalToReplaceUnreadText(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
+    const replaced = replacedText(request.commands)
+    if (!replaced.length) return undefined
+    return unlessRepeat(request, async () => {
+      const items = await textItems(replaced, request.expectedRevision)
+      if (!items.ok) return items
+      const changed = replaced.filter(({ kind, ownerId, field: name, blockId }) => {
+        const item = items.value.find(({ kind: itemKind, recordId, parentId, ordinal }) => itemKind === kind && (
+          kind === 'block' ? parentId === ownerId && (blockId === undefined ? ordinal === 0 : recordId === blockId)
+            : (kind === 'mod-instance' ? parentId : recordId) === ownerId
+        ))
+        if (!item) return false
+        if (kind === 'connection' && textOf(currentConnection(item.payload), name) === undefined) return false
+        return !memory.knownText.isCurrent(item, name)
+      })
+      if (!changed.length) return undefined
+      const names = new Set(changed.map(({ kind, ownerId }) => `${kind === 'connection' ? 'Connection' : 'Card'} ${ownerId}`))
+      return { ...profileServiceFailure('conflict', { currentRevision: request.expectedRevision }), message: readAgain([...names]) }
+    })
+  }
+
+  async function unlessRepeat(
+    request: ProfileAgentCommandRequest,
+    check: () => Promise<ProfileServiceFailure | undefined>,
+  ): Promise<ProfileServiceFailure | undefined> {
     const status = await base.status()
     if (!status.ok) return status
     if (request.expectedRevision > status.value.revision) return profileServiceFailure('conflict', { currentRevision: status.value.revision })
     const mayBeRepeat = request.expectedRevision < status.value.revision
-    if (mayBeRepeat) return undefined
-    const connections = await byId('connection', [...unexplained].sort(), ['polarity', 'reason'])
-    if (!connections.ok) return connections
-    const withOldReason = connections.value
-      .filter(({ payload }) => field(payload, 'polarity') !== 'pushesAgainst' && field(payload, 'reason'))
-      .map(({ recordId }) => recordId)
-    return withOldReason.length ? { ...profileServiceFailure('invalid'), message: oldReason(withOldReason) } : undefined
+    return mayBeRepeat ? undefined : check()
   }
 
   async function refusalToDelete(request: ProfileAgentCommandRequest): Promise<ProfileServiceFailure | undefined> {
@@ -235,8 +292,9 @@ export function createBoardRunService(
       if (!scoped) return profileServiceFailure('capability-denied')
       if (scoped.recordKinds?.some(kind => !READABLE_KINDS.includes(kind) && !PROFILE_KINDS.includes(kind))) return refuse(HISTORY_REFUSED)
       if (scoped.recordKinds?.some(kind => PROFILE_KINDS.includes(kind)) && scoped.recordKinds.length > 1) return { ...profileServiceFailure('invalid'), message: ASK_ALONE }
-      const page = await base.query(scoped)
-      return withCurrentItems(page)
+      const page = await withCurrentItems(await base.query(scoped))
+      if (page.ok) memory.knownText.read(page.value.items, page.value.revision, scoped.projection)
+      return page
     },
     inspectResult: onBoard(base.inspectResult && (async (request: Parameters<NonNullable<typeof base.inspectResult>>[0]) => {
       const page = await base.inspectResult!(request)
@@ -245,10 +303,12 @@ export function createBoardRunService(
     agentCardNeighbors: onBoard(base.agentCardNeighbors && (async (request: Parameters<NonNullable<typeof base.agentCardNeighbors>>[0]) => {
       const read = await base.agentCardNeighbors!(request)
       if (!read.ok) return read
-      return { ok: true, value: { ...read.value, items: read.value.items.map((item) => {
+      const items = read.value.items.map((item) => {
         const { reason, ...connection } = item.connection
         return reason === undefined || connection.polarity === 'pushesAgainst' ? item : { ...item, connection }
-      }) } }
+      })
+      memory.knownText.read(items.map(({ connection }) => ({ kind: 'connection', recordId: connection.id, payload: connection })), read.value.revision)
+      return { ok: true, value: { ...read.value, items } }
     })),
     agentCardSetBounds: onBoard(base.agentCardSetBounds),
     applyAgentCommandBatch: async (request: ProfileAgentCommandRequest) => {
@@ -257,13 +317,18 @@ export function createBoardRunService(
       )) || request.commands.some(({ name }) => name === 'idea.activate')) return profileServiceFailure('capability-denied')
       const oldReason = await refusalOfOldReason(request)
       if (oldReason) return oldReason
+      const unread = await refusalToReplaceUnreadText(request)
+      if (unread) return unread
       if (!request.dryRun) {
         const refusal = await refusalToDelete(request)
         if (refusal) return refusal
         await rememberNames(request)
       }
       const applied = await base.applyAgentCommandBatch(request)
-      if (applied.ok && !request.dryRun) memory.approvedDeletes.clear()
+      if (applied.ok && !request.dryRun) {
+        memory.approvedDeletes.clear()
+        memory.knownText.wrote(request.commands, applied.value)
+      }
       return applied
     },
     close: async () => undefined,

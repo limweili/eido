@@ -104,6 +104,7 @@ export function createBoardToolsServer({ openService, keepAliveMs = KEEP_ALIVE_M
       close() {
         runs.delete(key)
         ending.abort()
+        memory.knownText.forget()
         closing ??= base.close()
         return closing
       },
