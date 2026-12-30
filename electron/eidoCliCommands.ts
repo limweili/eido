@@ -36,7 +36,7 @@ export type EidoCliHelpTopic =
 const MUTATION_OPTIONS: readonly EidoCliOptionSpec[] = Object.freeze([
   Object.freeze({
     flag: '--expected-revision N',
-    summary: 'Required. Refuse a stale Profile head. Read N from `eido status`.',
+    summary: 'Required. Refuse a stale Profile head. When you replace text, use the revision that came with the text you read. Otherwise read N from `eido status`.',
   }),
   Object.freeze({
     flag: '--dry-run | --apply',
@@ -69,9 +69,10 @@ const EIDO_CLI_VALUE_SOURCE_NOTES: readonly string[] = Object.freeze([
   'Escaping: `--` is the literal `-`, and `@@text` is the literal `@text`.',
 ])
 
-function safeSequence(invocation: string): string {
+function safeSequence(invocation: string, read?: string): string {
   return [
     'eido status',
+    ...(read === undefined ? [] : [read]),
     `${invocation} --expected-revision 12 --dry-run`,
     `${invocation} --expected-revision 12 --apply`,
   ].join('\n')
@@ -132,7 +133,10 @@ export const EIDO_CLI_COMMANDS: readonly EidoCliCommandSpec[] = Object.freeze([
     synopsis: 'eido status [--pretty]',
     options: [],
     examples: ['eido status', 'eido status --pretty'],
-    notes: ['Read --expected-revision for any mutation from this command.'],
+    notes: [
+      'Use this revision as --expected-revision when you only add something.',
+      'To replace text, use the revision that came with the text you read. A newer revision from this command does not show that your text is still current.',
+    ],
   }),
   command({
     path: ['idea', 'list'],
@@ -323,10 +327,17 @@ export const EIDO_CLI_COMMANDS: readonly EidoCliCommandSpec[] = Object.freeze([
       ...MUTATION_OPTIONS,
     ],
     examples: [
-      safeSequence('eido card update card-7 --idea idea-main --body "Sharper thought"'),
+      safeSequence(
+        'eido card update card-7 --idea idea-main --body "Sharper thought"',
+        'eido graph query --idea idea-main --kind block --parent card-7',
+      ),
       'eido card update card-7 --idea idea-main --body @rewrite.md --expected-revision 12 --apply',
     ],
-    notes: [...EIDO_CLI_VALUE_SOURCE_NOTES],
+    notes: [
+      'This replaces the text. Read it first, and use the revision from that read.',
+      'After a conflict, read the text again and keep what the person changed before you write.',
+      ...EIDO_CLI_VALUE_SOURCE_NOTES,
+    ],
   }),
   command({
     path: ['card', 'delete'],
@@ -578,7 +589,7 @@ export const EIDO_CLI_COMMANDS: readonly EidoCliCommandSpec[] = Object.freeze([
       IDEA_OPTION,
       ...MUTATION_OPTIONS,
     ],
-    examples: [safeSequence('eido mod configure mod-card-1 --idea idea-main --spec \'{"version":1,"kind":"switch","title":"EVIDENCE LENS","identity":"mint","treatment":null,"state":{"items":[{"label":"SKEPTICAL","on":false,"frame":"Challenge every claim."}]}}\''),
+    examples: [safeSequence('eido mod configure mod-card-1 --idea idea-main --spec \'{"version":1,"kind":"switch","title":"EVIDENCE LENS","identity":"mint","treatment":null,"state":{"items":[{"label":"SKEPTICAL","on":false,"frame":"Challenge every claim."}]}}\'', 'eido mod inspect mod-card-1 --idea idea-main'),
       'eido mod inspect mod-card-1 --idea idea-main | jq .result.spec > spec.json',
       'eido mod configure mod-card-1 --idea idea-main --spec @spec.json --expected-revision 12 --apply',
     ],
@@ -712,7 +723,7 @@ export const EIDO_CLI_COMMANDS: readonly EidoCliCommandSpec[] = Object.freeze([
 
 const EIDO_CLI_MUTATION_SAFETY_LINES: readonly string[] = Object.freeze([
   'Mutation safety (every mutating command):',
-  '  --expected-revision N   Required. Read N from `eido status`.',
+  '  --expected-revision N   Required. The revision of the text you read, or `eido status`.',
   '  --dry-run | --apply     Required, exactly one. --apply is the confirmation bypass.',
   '  Rerunning the exact same command is a safe retry, never a second change.',
 ])
@@ -724,6 +735,8 @@ const EIDO_CLI_MUTATION_RETRY_LINES: readonly string[] = Object.freeze([
   '  a second change. Change any value and it is a new operation with a new key.',
   '  To see what landed instead, read `eido changes --since REVISION` with the',
   '  revision `eido status` reported before the mutation.',
+  '  After a conflict, read the text again and keep what the person changed. Do not',
+  '  send the old text again with only a newer revision.',
 ])
 
 

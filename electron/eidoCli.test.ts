@@ -790,6 +790,19 @@ describe('eido command planning', () => {
     }
   })
 
+  it('teaches a reader to take the revision from the text that a change replaces', () => {
+    for (const [path, read] of [[['card', 'update'], 'eido graph query'], [['mod', 'configure'], 'eido mod inspect']] as const) {
+      const spec = EIDO_CLI_COMMANDS.find(candidate => candidate.path.join(' ') === path.join(' '))!
+      const [status, reading, ...writes] = spec.examples[0]!.split('\n')
+      expect(status).toBe('eido status')
+      expect(reading).toContain(read)
+      expect(writes.every(line => line.includes('--expected-revision'))).toBe(true)
+      const help = renderEidoCliCommandHelp(spec)
+      expect(help).toContain('use the revision that came with the text you read')
+      expect(help).toContain('After a conflict, read the text again and keep what the person changed.')
+    }
+  })
+
   it('plans every example in the table, so the help never teaches a rejected command', () => {
     for (const spec of EIDO_CLI_COMMANDS) {
       for (const example of spec.examples) {

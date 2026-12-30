@@ -291,24 +291,45 @@ type AgentCall = {
   [Name in ProfileAgentCommand['name']]: readonly [name: Name, payload: WithoutBoard<CommandOf<Name>['payload']>]
 }[ProfileAgentCommand['name']]
 
-export async function agentInCard(...calls: readonly AgentCall[]): Promise<readonly string[]> {
+export function startAgentInCard() {
   const ideaId = store().currentIdeaId!
   const tools = createBoardRunService(openAgentService().value, {
     ideaId, memory: createBoardRunMemory(), ask: async () => true,
   })
+  return {
+    async readBoard() {
+      let cursor: string | undefined
+      do {
+        const page = await tools.query({
+          recordKinds: ['block', 'card', 'connection', 'mod-instance'], limit: 200, byteLimit: 256 * 1024,
+          ...(cursor === undefined ? {} : { cursor }),
+        })
+        if (!page.ok) return
+        cursor = page.value.nextCursor
+      } while (cursor !== undefined)
+    },
+    async send(...calls: readonly AgentCall[]) {
+      const status = await tools.status()
+      if (!status.ok) throw new Error(status.message)
+      return tools.applyAgentCommandBatch!({
+        version: 1,
+        schemaVersion: 1,
+        expectedRevision: status.value.revision,
+        idempotencyKey: randomUUID(),
+        dryRun: false,
+        commands: calls.map(([name, payload], index) => (
+          { version: 1, id: `call-${index}`, name, payload: { ideaId, ...payload } } as unknown as ProfileAgentCommand
+        )),
+      })
+    },
+  }
+}
+
+export async function agentInCard(...calls: readonly AgentCall[]): Promise<readonly string[]> {
+  const agent = startAgentInCard()
   const send = async () => {
-    const status = await tools.status()
-    if (!status.ok) throw new Error(status.message)
-    return tools.applyAgentCommandBatch!({
-      version: 1,
-      schemaVersion: 1,
-      expectedRevision: status.value.revision,
-      idempotencyKey: randomUUID(),
-      dryRun: false,
-      commands: calls.map(([name, payload], index) => (
-        { version: 1, id: `call-${index}`, name, payload: { ideaId, ...payload } } as unknown as ProfileAgentCommand
-      )),
-    })
+    await agent.readBoard()
+    return agent.send(...calls)
   }
   let applied = await send()
   for (let retry = 0; retry < 5 && !applied.ok && applied.code === 'conflict'; retry += 1) applied = await send()
