@@ -1,7 +1,7 @@
 import type { ProfileAgentCommandBatchReceipt } from '../src/persistence/profileAgentCommandInstallation'
 import type { ProfileAgentCommand } from '../src/persistence/profileAgentCommandPlan'
 import { canonicalProfileJson } from '../src/persistence/profileRevisionKernel'
-import type { ProfileJsonValue, ProfileQueryItem } from '../src/persistence/profileServiceContract'
+import { PROFILE_QUERY_LIMITS, type NormalizedProfileQuery, type ProfileJsonValue, type ProfileQueryItem } from '../src/persistence/profileServiceContract'
 import { sha256Hex } from './sqliteProfileRowValues'
 
 const TEXT_FIELDS = {
@@ -18,9 +18,6 @@ const WRITES_TEXT: readonly ProfileAgentCommand['name'][] = [
 type TextKind = keyof typeof TEXT_FIELDS
 type TextField = (typeof TEXT_FIELDS)[TextKind][number]
 type TextItem = Pick<ProfileQueryItem, 'recordId' | 'kind' | 'payload'>
-
-export const TEXT_KINDS = Object.keys(TEXT_FIELDS) as readonly TextKind[]
-export const textFieldsOf = (kind: TextKind): readonly TextField[] => TEXT_FIELDS[kind]
 
 export type ReplacedText = Readonly<{
   kind: TextKind
@@ -50,7 +47,7 @@ export function createKnownText(): KnownText {
     read(items, revision, projection) {
       for (const { kind, recordId, payload } of items) {
         if (!isTextKind(kind)) continue
-        for (const field of textFieldsOf(kind)) {
+        for (const field of TEXT_FIELDS[kind]) {
           if (!projection || projection.includes(field)) remember(recordId, field, textOf(payload, field), revision)
         }
       }
@@ -100,6 +97,22 @@ export function replacedText(commands: readonly ProfileAgentCommand[]): readonly
       return [{ kind: 'connection', ownerId: command.payload.connectionId, field: 'reason' }]
     }
     return []
+  })
+}
+
+export function readsOf(texts: readonly ReplacedText[]): readonly NormalizedProfileQuery[] {
+  return (Object.keys(TEXT_FIELDS) as TextKind[]).flatMap((kind) => {
+    const wanted = texts.filter(text => text.kind === kind)
+    const owners = [...new Set(wanted.map(({ ownerId }) => ownerId))].sort()
+    const projection = [...new Set([...wanted.map(({ field }) => field), ...(kind === 'connection' ? ['polarity'] : [])])].sort()
+    return Array.from({ length: Math.ceil(owners.length / PROFILE_QUERY_LIMITS.maxFilterValues) }, (_, index) => ({
+      recordKinds: [kind],
+      [kind === 'block' || kind === 'mod-instance' ? 'parentIds' : 'recordIds']:
+        owners.slice(index * PROFILE_QUERY_LIMITS.maxFilterValues, (index + 1) * PROFILE_QUERY_LIMITS.maxFilterValues),
+      projection,
+      limit: PROFILE_QUERY_LIMITS.maxItems,
+      byteLimit: PROFILE_QUERY_LIMITS.maxBytes,
+    }))
   })
 }
 
