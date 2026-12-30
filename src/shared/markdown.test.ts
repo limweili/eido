@@ -153,6 +153,58 @@ describe('renderMarkdown', () => {
     )
   })
 
+  it.each([
+    ['list signs', '```txt\n\\- a\n\\* b\n\\+ c\n1\\. d\n```'],
+    ['list signs behind wavy marks', '~~~\n\\- a\n~~~'],
+    ['list signs in a nested list', '* a\n  * b\n\n    ```\n    \\- x &#42;\n    ```'],
+    ['list signs in a list with tabs', '1. a\n\n\t```\n\t\\- x &#42;\n\t```'],
+  ])('leaves code as it is: %s', (_name, markdown) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(markdown)
+  })
+
+  it('leaves empty list items in code when the text beside it has a number code', () => {
+    expect(normalizeMarkdownTransport('x&#8217;\n\n```\n- \n1. \n```\n\n* a\n* ')).toBe(
+      'x’\n\n```\n- \n1. \n```\n\n* a\n* ',
+    )
+  })
+
+  it.each([
+    ['a star', '&#42;a&#42; &#x2A;&#x2a;b&#42;&#42;', '\\*a\\* \\*\\*b\\*\\*', '<p>*a* **b**</p>'],
+    ['a heading sign', '&#35; a', '\\# a', '<p># a</p>'],
+    ['a bracket', '[a&#93;(https://eido.test)', '[a\\](https://eido.test)', null],
+    ['a backslash', 'a &#92;&#42; b', 'a \\\\\\* b', '<p>a \\* b</p>'],
+    ['a sign behind a typed backslash', 'a \\\\&#42;b', 'a \\\\\\*b', '<p>a \\*b</p>'],
+    ['a letter behind a typed backslash', 'a \\\\&#8217;b', 'a \\\\’b', '<p>a \\’b</p>'],
+    ['a line end', 'a&#10;b', 'a\nb', '<p>a b</p>'],
+    ['no letter', '&#0; &#xD800; &#xDFFF; &#x110000;', '\ufffd \ufffd \ufffd \ufffd', '<p>\ufffd \ufffd \ufffd \ufffd</p>'],
+    ['the letters around the ones that are none', '&#xD7FF;&#xE000;&#x10FFFF;', '\ud7ff\ue000\u{10ffff}', null],
+  ])('reads the number code of a sign as a sign that is only shown: %s', (_name, markdown, normal, shown) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(normal)
+    if (shown) expect(renderMarkdown(markdown)).toBe(shown)
+    expect(normalizeMarkdownTransport(normal)).toBe(normal)
+  })
+
+  it('leaves a number code that the user typed', () => {
+    const typed = 'a \\&#42; and \\&#x7C; and \\\\\\&#10; b'
+    expect(normalizeMarkdownTransport(typed)).toBe(typed)
+    expect(renderMarkdown(typed)).toBe('<p>a &amp;#42; and &amp;#x7C; and \\&amp;#10; b</p>')
+  })
+
+  it.each([
+    ['a bar', 'a &#124; b', 'a | b'],
+    ['a line end', 'a&#10;b', 'a b'],
+    ['an old line end', 'a&#xD;b', 'a b'],
+    ['a line end behind a backslash', 'a\\\\&#10;b', 'a\\ b'],
+  ])('keeps every column of a table with the number code of %s', (_name, cell, shown) => {
+    const html = renderMarkdown(`| p | q |\n| - | - |\n| ${cell} | last |\n| c | d |`)
+    expect(html).toContain(`<tr><td>${shown}</td><td>last</td></tr>`)
+    expect(html).toContain('<tr><td>c</td><td>d</td></tr>')
+  })
+
+  it('removes a list item that holds only number codes of spaces', () => {
+    expect(normalizeMarkdownTransport('* a\n* &#x9;\n1. &#160; &#32;\n* &#xa0;\n* &#x20;b')).toBe('* a\n\n\n\n* b')
+  })
+
   it('preserves explicit user-authored line breaks inside a paragraph', () => {
     expect(renderMarkdown('First line  \nSecond line\n\nThird line')).toBe(
       '<p>First line<br />Second line</p>\n<p>Third line</p>',
@@ -464,6 +516,30 @@ describe('renderMarkdown', () => {
     expect(neutralizeMarkdownAngles(neutralized)).toBe(neutralized)
     expect(restoreMarkdownAngles(neutralized)).toBe(markdown)
     expect(renderMarkdown(neutralized)).toBe(renderMarkdown(markdown))
+  })
+
+  it.each([
+    ['spaces', '    '],
+    ['a tab', '\t'],
+  ])('changes links and brackets beside code in a nested list, but not in the code: indented with %s', (_name, indent) => {
+    const list = (outside: string, inside: string) => [
+      '* a',
+      `  * ${outside}`,
+      '',
+      `${indent}\`\`\`md`,
+      `${indent}${inside}`,
+      `${indent}\`\`\``,
+      '',
+      `  * ${outside} and [real](https://eido.test/a_b)`,
+    ].join('\n')
+    const unsafe = '[x](javascript:run)'
+
+    expect(neutralizeUnsafeMarkdownLinks(list(unsafe, unsafe))).toBe(list(`\\${unsafe}`, unsafe))
+    expect(neutralizeMarkdownAngles(list('a <b>', 'a <b>'))).toBe(list('a \\<b>', 'a <b>'))
+    expect(restoreMarkdownAngles(list('a \\<b>', 'a \\<b>'))).toBe(list('a <b>', 'a \\<b>'))
+    expect(restoreEncodedLetters(list('&#x62;', '&#x62;'))).toBe(list('b', '&#x62;'))
+    expect(linkLocalFiles(list('[x](a.md)', '[x](a.md)'))).toBe(list('[x](#ai-file=a.md)', '[x](a.md)'))
+    expect(renderMarkdown(list('b', unsafe))).toContain('<a href="https://eido.test/a_b" target="_blank">real</a>')
   })
 
   it.each([
