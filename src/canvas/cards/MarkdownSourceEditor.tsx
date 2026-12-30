@@ -11,11 +11,35 @@ type MarkdownSourceEditorProps = Omit<MountedRichMarkdownEditorProps, 'onContent
   onReady?: () => void
 }
 
-function offsetAtPoint(field: HTMLTextAreaElement, point: { x: number; y: number }): number | undefined {
-  const { style } = field.parentElement!
-  style.pointerEvents = 'auto'
-  const position = field.ownerDocument.caretPositionFromPoint?.(point.x, point.y)
-  style.pointerEvents = ''
+type Point = { x: number; y: number }
+
+function positionIn(element: HTMLElement, { x, y }: Point): CaretPosition | null | undefined {
+  element.style.pointerEvents = 'auto'
+  const position = element.ownerDocument.caretPositionFromPoint?.(x, y)
+  element.style.pointerEvents = ''
+  return position
+}
+
+function offsetOfShownWord(shownNote: HTMLElement, markdown: string, point: Point): number | undefined {
+  const { offsetNode: node, offset = 0 } = positionIn(shownNote, point) ?? {}
+  if (!(node instanceof Text)) return undefined
+  const start = node.data.slice(0, offset).search(/\S*$/)
+  const word = node.data.slice(start).match(/^\S+/)?.[0]
+  if (!word) return undefined
+  const textBefore = shownNote.ownerDocument.createRange()
+  textBefore.setStart(shownNote, 0)
+  textBefore.setEnd(node, start)
+  const parts = markdown.split(word)
+  if (parts.length !== shownNote.textContent!.split(word).length) return undefined
+  const wordsBefore = textBefore.toString().split(word).length
+  return parts.slice(0, wordsBefore).join(word).length + offset - start
+}
+
+function offsetAtPoint(field: HTMLTextAreaElement, point: Point): number | undefined {
+  const boundary = field.parentElement!
+  const offset = offsetOfShownWord(boundary.previousElementSibling as HTMLElement, field.value, point)
+  if (offset !== undefined) return offset
+  const position = positionIn(boundary, point)
   return position?.offsetNode === field ? position.offset : undefined
 }
 

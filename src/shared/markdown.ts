@@ -244,6 +244,16 @@ export function restoreMarkdownAngles(markdown: string): string {
   ))
 }
 
+export function restoreEncodedLetters(markdown: string): string {
+  return rewriteMarkdownProse(markdown, (prose) => prose.replace(
+    /(?<!\\)(\\*)&#x([\dA-F]{1,5});/g,
+    (source, backslashes: string, code: string) => {
+      const letter = String.fromCodePoint(Number.parseInt(code, 16))
+      return isEscaped(backslashes) || !letter.trim() ? source : `${backslashes}${letter}`
+    },
+  ))
+}
+
 function inline(s: string): string {
   const kept: string[] = []
   const keep = (html: string) => `\u0000${kept.push(html) - 1}\u0000`

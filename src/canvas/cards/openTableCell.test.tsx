@@ -394,6 +394,26 @@ describe('an agent edit while the user is in a table cell', () => {
     expect(onBlur).toHaveBeenCalledExactlyOnceWith(note.replace('End', 'End more'))
   })
 
+  it('does nothing more when the Note closes directly after it', async () => {
+    await open()
+    await enterCell('one')
+    const failures: unknown[] = []
+    const { queueMicrotask } = globalThis
+    vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((work) => queueMicrotask(() => {
+      try {
+        work()
+      } catch (failure) {
+        failures.push(failure)
+      }
+    }))
+    act(() => page.rerender(noteEditor(note.replace('End', 'End more'))))
+    page.unmount()
+    await settle()
+
+    expect(failures).toEqual([])
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('leaves the Note open and saves on when it removes the table', async () => {
     await open()
     await enterCell('one')
