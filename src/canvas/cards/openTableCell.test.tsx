@@ -11,6 +11,7 @@ import {
   type TextNode,
 } from 'lexical'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { tableCellTextFromClipboard } from '../../shared/clipboardText'
 import { MarkdownCardEditor } from './MarkdownCardEditor'
 import './RichMarkdownEditor'
 
@@ -378,6 +379,8 @@ describe('a paste into a table cell', () => {
     ['two lines', '**b** x\ny', '**b** x y'],
     ['a code block', '```\nrun it\n```\n\nx', '`run it` x'],
     ['a line with a forced end', 'x  \ny', 'x y'],
+    ['a number code of an old line end', 'x&#13;y', 'x y'],
+    ['a number code of a line end', 'x&#10;y', 'x y'],
   ])('keeps the format of paragraphs: %s', async (_, text, expected) => {
     await open()
     await enterCell('one')
@@ -406,6 +409,31 @@ describe('a paste into a table cell', () => {
     expect(await pasteAll(openCell()!, copied, files)).toBe(false)
     type('XY')
     expect(savedRows()).toEqual(['A | B', `one${expected}XY | two`, 'three | four'])
+  })
+
+  it('puts no signs of its own into plain text', async () => {
+    await open()
+    await enterCell('one')
+    await paste(openCell()!, '- a <b>x</b>\n- [l](javascript:run) c')
+    expect(insertText).toHaveBeenCalledExactlyOnceWith('insertText', false, '- a <b>x</b> - [l](javascript:run) c')
+  })
+
+  it.each([
+    ...'address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure footer'.split(' '),
+    ...'form h1 h2 h3 h4 h5 h6 header hgroup legend li main menu nav ol optgroup option p pre search section summary ul'.split(' '),
+  ])('keeps a space between the words of web page blocks: %s', (tag) => {
+    const page = `a<${tag}>b</${tag}><${tag}>c</${tag}>d<i>e</i>`
+    const { text } = tableCellTextFromClipboard({ getData: (kind) => (kind === 'text/html' ? page : '') })
+    expect(text.split(/\s+/)).toEqual(['a', 'b', 'c', 'de'])
+  })
+
+  it.each([
+    ['a line', 'a<hr>b', 'a b'],
+    ['a table with a title', '<table><caption>a</caption><tr><th>b</th><th>c</th></tr><tr><td>d</td></tr></table>e', 'a b c d e'],
+    ['a table beside words', 'a<table></table>b', 'a b'],
+  ])('keeps a space between the words around %s', (_, page, expected) => {
+    const { text } = tableCellTextFromClipboard({ getData: (kind) => (kind === 'text/html' ? page : '') })
+    expect(text.split(/\s+/).filter(Boolean).join(' ')).toBe(expected)
   })
 
   it('leaves a picture without words to the editor', async () => {

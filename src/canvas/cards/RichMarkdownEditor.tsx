@@ -684,7 +684,7 @@ function FormattedMarkdownEditor({
           document.execCommand('insertText', false, inOneLine(pastedMarkdown))
           return
         }
-        const markdown = normalizeMarkdownTransport(pastedMarkdown)
+        const markdown = withLineFeeds(normalizeMarkdownTransport(pastedMarkdown))
         const cellLine = cellPaste ? inOneLine(markdown) : null
         const insertedMarkdown = editorMarkdown(neutralizeMarkdownAngles(cellLine ?? markdown))
         if (cellLine !== null && !lineIsParagraph(insertedMarkdown)) {
