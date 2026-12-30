@@ -202,4 +202,49 @@ describe('an equals or & sign in a Note', () => {
     addLine('end')
     expect(saved).toBe(`${text}\n\nend`)
   })
+
+  it.each(([
+    ['a Note', 'One', () => field()],
+    ['a list', '* One', () => field()],
+    ['a quote', '> One', () => field()],
+    ['a list in a quote', '> * One', () => field()],
+    ['a table cell', '| A |\n| - |\n| One |', () => field().querySelector<Field>('td [contenteditable="true"]')!],
+  ] as const).flatMap(([place, markdown, target]) => [
+    'a\n=\n=',
+    'a\n=\n=\n=',
+    'a\n=\n=\nb',
+    'a\n=\n=\n=\nb',
+    'a\n==\n=\nb',
+    'a\n=\n==\n===\nb',
+    'a\n=  \n= \n=',
+    '=\n=\n=',
+    'a\n=\nb\n=\n=',
+    'a &&amp;&amp;&#42;&#x2A;&copy; && &&',
+    'a =\n= b\n= c =',
+  ].map((typed) => [place, typed, markdown, target] as const)))('keeps lines that the user types into %s: %j', async (_place, typed, markdown, target) => {
+    await open(markdown)
+    const lines = () => target().__lexicalEditor.getEditorState().read(() => $getRoot().getTextContent())
+      .replace(/[^\S\n]+$/gm, '').trim()
+    act(() => target().focus())
+    target().dispatchEvent(new KeyboardEvent('keydown', { key: '=', bubbles: true }))
+    act(() => target().__lexicalEditor.update(() => {
+      const last = $getRoot().getAllTextNodes()[0].getParentOrThrow()
+      typed.split('\n').forEach((line, index) => {
+        if (index) last.append($createLineBreakNode())
+        last.append($createTextNode(line))
+      })
+    }, { discrete: true }))
+    const shown = `One${typed}`.replace(/ +$/gm, '')
+    expect(lines()).toBe(shown)
+    const kept = markdown.startsWith('|') ? `One${typed}`.replace(/\n/g, ' ') : shown
+    const text = saved
+    cleanup()
+    await open(text)
+    expect(field().querySelector('h1, h2, mark')).toBeNull()
+    expect(lines()).toBe(kept)
+    addLine('end')
+    cleanup()
+    await open(saved)
+    expect(lines().replace(/\n+end$/, '')).toBe(kept)
+  })
 })
