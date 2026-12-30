@@ -21,8 +21,10 @@ function restoreEscapedListMarkers(md: string): string {
 }
 
 export function normalizeMarkdownTransport(md: string): string {
-  const restored = restoreEscapedListMarkers(restoreEscapedMarkdownTransport(md))
-  return /&#(?:x[\da-f]+|\d+);/i.test(restored) ? decodeNumericCharacterReferences(restored) : restored
+  const restored = restoreEscapedMarkdownTransport(md)
+  return restoreEscapedListMarkers(
+    /&#(?:x[\da-f]+|\d+);/i.test(restored) ? decodeNumericCharacterReferences(restored) : restored,
+  )
 }
 
 export function authoredBlankParagraphs(blankLines: number, betweenBlocks: boolean): number {
@@ -158,29 +160,64 @@ function replaceCodeSpans(line: string, replace: (source: string) => string): st
   return result + line.slice(copied)
 }
 
+function withSpacesForTabs(line: string): string {
+  let column = 0
+  return line.replace(/[^\t]+|\t/g, (part) => {
+    const text = part === '\t' ? ' '.repeat(4 - column % 4) : part
+    column += text.length
+    return text
+  })
+}
+
+function createCodeLineReader(): (line: string) => boolean {
+  const listSign = / *(?:[-*+]|\d{1,9}[.)])(?: +|$)/y
+  let fence = ''
+  let codeColumn = 0
+  let isInQuote = false
+  let itemColumns: number[] = []
+
+  return (source) => {
+    const line = withSpacesForTabs(source.trimEnd())
+    const isQuoteSignInCode = fence && !isInQuote && line.search(/\S/) >= codeColumn
+    const quoteSigns = isQuoteSignInCode ? '' : /^(?: {0,3}> ?)*/.exec(line)![0]
+    const text = line.slice(quoteSigns.length)
+    const column = text.search(/\S/)
+
+    if (isInQuote !== Boolean(quoteSigns)) {
+      isInQuote = !isInQuote
+      fence = ''
+      itemColumns = []
+    }
+    if (column < 0) return Boolean(fence)
+    if (column < codeColumn) fence = ''
+    if (fence) {
+      const run = /^(?:`{3,}|~{3,})$/.exec(text.trim())?.[0]
+      if (run?.startsWith(fence)) fence = ''
+      return true
+    }
+
+    itemColumns = itemColumns.filter((itemColumn) => itemColumn <= column)
+    let start = 0
+    listSign.lastIndex = 0
+    while (listSign.test(text)) {
+      start = listSign.lastIndex
+      itemColumns.push(start)
+    }
+    fence = /^ *(`{3,}(?!.*`)|~{3,})/.exec(text.slice(start))?.[1] ?? ''
+    codeColumn = itemColumns[itemColumns.length - 1] ?? 0
+    return Boolean(fence)
+  }
+}
+
 export function rewriteMarkdownProse(
   markdown: string,
   rewrite: (prose: string) => string,
   rewriteCode: (code: string) => string = (code) => code,
 ): string {
-  let fence = ''
+  const isCodeLine = createCodeLineReader()
 
   return replaceNulls(markdown).split('\n').map((line) => {
-    const fenceRun = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1]
-    if (fence) {
-      if (
-        fenceRun?.[0] === fence[0] &&
-        fenceRun.length >= fence.length &&
-        line.slice(line.indexOf(fenceRun) + fenceRun.length).trim() === ''
-      ) {
-        fence = ''
-      }
-      return rewriteCode(line)
-    }
-    if (fenceRun) {
-      fence = fenceRun
-      return rewriteCode(line)
-    }
+    if (isCodeLine(line)) return rewriteCode(line)
 
     const codeSpans: string[] = []
     const prose = replaceCodeSpans(line, (source) => (
@@ -200,12 +237,21 @@ export function markdownProseOnly(markdown: string): string {
 const encodedSpace = '&#(?:x0*(?:9|20|A0)|0*(?:9|32|160));'
 const emptyListItem = new RegExp(`^\\s*(?:[-*+]|\\d+\\.)\\s+(?:${encodedSpace}\\s*)+$`, 'i')
 
+function changesMarkdown(letter: string, startsBlock: boolean, previous: string, after: string): boolean {
+  if ('\\`*_[]~=|'.includes(letter)) return true
+  if (letter === '&') return /^(?:#|\w|&#)/.test(after)
+  if (letter === '!') return after.startsWith('[')
+  if (letter === '(') return previous === ']'
+  return startsBlock && '#+->.)'.includes(letter)
+}
+
 function decodeNumericCharacterReferences(markdown: string): string {
-  return rewriteMarkdownProse(markdown, (prose) => (emptyListItem.test(prose) ? '' : prose)
-    .replace(/ (?=&#(?:x0*20|0*32);)/gi, '')
-    .replace(
+  return rewriteMarkdownProse(markdown, (prose) => {
+    const line = (emptyListItem.test(prose) ? '' : prose).replace(/ (?=&#(?:x0*20|0*32);)/gi, '')
+    const blockSignsEnd = /^(?:[\s\d#*+.)>-]|&#\w+;)*/.exec(line)![0].length
+    return line.replace(
       /(?<!\\)(\\*)&#(?:x([\da-f]+)|(\d+));/gi,
-      (source, backslashes: string, hex: string | undefined, decimal: string | undefined) => {
+      (source, backslashes: string, hex: string | undefined, decimal: string | undefined, offset: number) => {
         if (isEscaped(backslashes)) return source
         const codePoint = Number.parseInt(hex ?? decimal ?? '', hex === undefined ? 10 : 16)
         const isLetter =
@@ -213,10 +259,13 @@ function decodeNumericCharacterReferences(markdown: string): string {
           codePoint <= 0x10ffff &&
           (codePoint < 0xd800 || codePoint > 0xdfff)
         const letter = isLetter ? String.fromCodePoint(codePoint) : '\ufffd'
-        if (/[\r\n]/.test(letter) && prose.includes('|')) return `${backslashes} `
-        return `${backslashes}${escapableMarkdownPunctuation.has(letter) ? '\\' : ''}${letter}`
+        if (/[\r\n]/.test(letter) && line.includes('|')) return `${backslashes} `
+        const end = offset + source.length
+        const isSign = changesMarkdown(letter, offset < blockSignsEnd, line[offset - 1], line.slice(end, end + 2))
+        return `${backslashes}${isSign ? '\\' : ''}${letter}`
       },
-    ))
+    )
+  })
 }
 
 export function neutralizeUnsafeMarkdownLinks(markdown: string): string {
