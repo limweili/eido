@@ -313,7 +313,7 @@ describe('a paste into a table cell', () => {
     ['Windows line ends', 'p1\r\n\r\n  p2\r\n', 'p1 p2'],
     ['a list after a paragraph', 'p1\n\n- a', 'p1 - a'],
     ['paragraphs with a marked empty line', 'p1\n\n\u200b\n\np2', 'p1 p2'],
-    ['line breaks that stand as signs', 'a\\n\\nb \\*c\\* d', 'a b *c* d'],
+    ['line breaks that stand as signs', 'a\\n\\n\\**b\\** c', 'a **b** c'],
     ['bold words and a link', '**b** [l](https://example.com)', '**b** [l](https://example.com)'],
     ['two lines', '**b** x\ny', '**b** x y'],
     ['a code block', '```\nrun it\n```\n\nx', '`run it` x'],
