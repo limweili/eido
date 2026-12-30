@@ -170,6 +170,20 @@ describe('renderMarkdown', () => {
     ['signs in code behind a list', '* a\n\n```\n\\- x &#42;\n```'],
     ['signs in moved in code behind a list in a quote', '> * a\n\n  ```\n\\- x &#42;\n  ```'],
     ['signs in code on a line of a list with brackets', '1) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code in a list with a plus sign', '+ ```\n  \\- x &#42;\n  ```'],
+    ['signs in code in a quote in a quote', '> > ```\n> > \\- x &#42;\n> > ```'],
+    ['signs in code in a moved in quote', '  > ```\n  > \\- x &#42;\n  > ```'],
+    ['signs in code in a quote in a list', '- > ```\n  > \\- x &#42;\n  > ```'],
+    ['signs in code of a list in a quote, behind a line that starts like a quote', '> - ```\n>   > a\n>   \\- x &#42;\n>   ```'],
+    ['signs in code below an empty item', '-\n  ```\n  \\- x &#42;\n  ```'],
+    ['signs in code of a second item with a number', '1. a\n2. ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list below a heading', '# a\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list below a line', '***\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list behind an empty line', 'a\n\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a list below text', 'a\n- ```\n  \\- x &#42;\n  ```\nb\n1. ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list behind code', '```js\na\n```\n2) ```\n   \\- x &#42;\n   ```'],
+    ['signs in code of a numbered list on the line of a list below text', 'a\n- 2) ```\n     \\- x &#42;\n     ```'],
+    ['signs in code of a numbered list behind a quote', '> a\n2) ```\n   \\- x &#42;\n   ```'],
     ['signs behind lines with fewer or other marks', '````\n```\n~~~~\n```` a\n\\- x &#42;\n````'],
   ])('leaves code as it is: %s', (_name, markdown) => {
     expect(normalizeMarkdownTransport(markdown)).toBe(markdown)
@@ -184,11 +198,32 @@ describe('renderMarkdown', () => {
     ['an item that ends while the code below its sign is open', '*\n  ```\n  code\n'],
     ['an item with spaces that ends while the code below its sign is open', '*    \n  ```\n  code\n'],
     ['a quote that starts while the code of a list is open', '* ```\n  code\n> '],
+    ['a quote in a list that ends while its code is open', '- > ```\n  > code\n\n'],
+    ['the end of code in a quote in a list', '- > ```\n  > code\n  > ```\n  > '],
+    ['a quote in a quote that ends while its code is open', '> > ```\n> > code\n> '],
+    ['an empty item with marks below it that are not moved in enough', '-\n ```\ncode\n ```\n'],
+    ['the end of a list in a quote while its code is open', '> - ```\n>   code\n> '],
+    ['the end of a list in a quote without a space while its code is open', '>- ```\n>   code\n>  '],
+    ['the end of a list behind the code of an inner list', '- a\n  - b\n\n  ```\n'],
+    ['a number other than 1 with marks below text', 'a\n2) ```\n   '],
+    ['a number other than 1 with marks in a quote below text', 'a\n> 2) ```\n>    '],
     ['three marks around words of a line', '    ```x``` y\n'],
     ['a line of marks with one mark behind them', '    ```a`b\n'],
     ['longer marks at the end of code', '```\ncode\n`````\n'],
   ])('reads text as text behind %s', (_name, before) => {
     expect(neutralizeUnsafeMarkdownLinks(`${before}[a](data:x) \`b\``)).toBe(`${before}\\[a](data:x) \`b\``)
+  })
+
+  it.each([
+    ['a \\`b\\` c', 'a `b` c'],
+    ['`&#96;b` c', '<code>&amp;#96;b</code> c'],
+    ['a \\\\`b\\` c', 'a \\<code>b\\</code> c'],
+  ])('shows a tick with a backslash as a letter: %s', (markdown, shown) => {
+    expect(renderMarkdown(markdown)).toBe(`<p>${shown}</p>`)
+  })
+
+  it('leaves an escaped list sign in the code of a nested list and reads the one beside it', () => {
+    expect(normalizeMarkdownTransport('- a\n  - b\n    ```\n    \\- x\n    ```\n  \\- c')).toBe('- a\n  - b\n    ```\n    \\- x\n    ```\n  - c')
   })
 
   it('leaves empty list items in code when the text beside it has a number code', () => {
@@ -200,6 +235,11 @@ describe('renderMarkdown', () => {
   it.each([
     ['a star', '&#42;a&#42; &#x2A;&#x2a;b&#42;&#42;', '\\*a\\* \\*\\*b\\*\\*', '<p>*a* **b**</p>'],
     ['a heading sign', '&#35; a', '\\# a', '<p># a</p>'],
+    ['a tick', '&#96;a&#96;', '\\`a\\`', '<p>`a`</p>'],
+    ['a low line', '&#95;a&#95;', '\\_a\\_', '<p>_a_</p>'],
+    ['an opening bracket', '&#91;a](https://eido.test)', '\\[a](https://eido.test)', null],
+    ['a wave', '&#126;&#126;a&#126;&#126;', '\\~\\~a\\~\\~', '<p>~~a~~</p>'],
+    ['an equals sign', '&#61;&#61;a&#61;&#61;', '\\=\\=a\\=\\=', '<p>==a==</p>'],
     ['a bracket', '[a&#93;(https://eido.test)', '[a\\](https://eido.test)', null],
     ['a backslash', 'a &#92;&#42; b', 'a \\\\\\* b', '<p>a \\* b</p>'],
     ['a sign behind a typed backslash', 'a \\\\&#42;b', 'a \\\\\\*b', '<p>a \\*b</p>'],
@@ -664,6 +704,7 @@ describe('long repeated text', () => {
     ['backslashes in the editor', neutralizeMarkdownAngles, run('\\')],
     ['backslashes leaving the editor', restoreMarkdownAngles, run('\\')],
     ['backslashes before letters from the editor', restoreEncodedLetters, run('\\')],
+    ['a long row of code marks with one behind it', neutralizeUnsafeMarkdownLinks, `${run('`', 150_000)} \``],
     ['blank lines between list items', renderMarkdown, `- a${run('\n')}- b`],
     ['a wide table with short rows', renderMarkdown, `${run('a|', 4_000)}\n${run('---|', 8_000)}\n${run('a|b\n', 12_000)}`],
   ])('reads %s without stalling', (_name, read, markdown) => {

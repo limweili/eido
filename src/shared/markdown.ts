@@ -169,42 +169,62 @@ function withSpacesForTabs(line: string): string {
   })
 }
 
-function createCodeLineReader(): (line: string) => boolean {
+export function createCodeLineReader(): (line: string) => boolean {
+  const quoteSign = / {0,3}> ?/y
   const listSign = / *(?:[-*+]|\d{1,9}[.)])(?: +|$)/y
+  const listSignBelowText = / *(?:[-*+]|1[.)]) +/y
+  const fenceSign = / *(`{3,}(?!`|.*`)|~{3,})/y
+  const inQuote = 0
+  let holders: number[] = []
   let fence = ''
-  let codeColumn = 0
-  let isInQuote = false
-  let itemColumns: number[] = []
+  let isBelowText = false
 
   return (source) => {
     const line = withSpacesForTabs(source.trimEnd())
-    const isQuoteSignInCode = fence && !isInQuote && line.search(/\S/) >= codeColumn
-    const quoteSigns = isQuoteSignInCode ? '' : /^(?: {0,3}> ?)*/.exec(line)![0]
-    const text = line.slice(quoteSigns.length)
-    const column = text.search(/\S/)
-
-    if (isInQuote !== Boolean(quoteSigns)) {
-      isInQuote = !isInQuote
-      fence = ''
-      itemColumns = []
+    let column = 0
+    const textColumn = () => column + line.slice(column).search(/\S/)
+    const reads = (sign: RegExp) => {
+      sign.lastIndex = column
+      const match = sign.exec(line)
+      if (match) column = sign.lastIndex
+      return match
     }
-    if (column < 0) return Boolean(fence)
-    if (column < codeColumn) fence = ''
+
+    let held = 0
+    let text = textColumn()
+    for (; held < holders.length; held += 1) {
+      if (holders[held] === inQuote) {
+        if (!reads(quoteSign)) break
+        text = textColumn()
+      } else if (text >= column) {
+        if (text < column + holders[held]) break
+        column += holders[held]
+      }
+    }
+    if (held < holders.length) {
+      isBelowText = false
+      holders = holders.slice(0, held)
+      fence = ''
+    }
+    if (column >= line.length) {
+      isBelowText = false
+      return Boolean(fence)
+    }
     if (fence) {
-      const run = /^(?:`{3,}|~{3,})$/.exec(text.trim())?.[0]
+      const run = /^(?:`{3,}|~{3,})$/.exec(line.slice(column).trim())?.[0]
       if (run?.startsWith(fence)) fence = ''
       return true
     }
 
-    itemColumns = itemColumns.filter((itemColumn) => itemColumn <= column)
-    let start = 0
-    listSign.lastIndex = 0
-    while (listSign.test(text)) {
-      start = listSign.lastIndex
-      itemColumns.push(start)
+    for (let start = column; ; start = column) {
+      if (reads(quoteSign)) holders.push(inQuote)
+      else if (reads(isBelowText ? listSignBelowText : listSign)) {
+        holders.push(column - start + (column === line.length ? 1 : 0))
+        isBelowText = false
+      } else break
     }
-    fence = /^ *(`{3,}(?!.*`)|~{3,})/.exec(text.slice(start))?.[1] ?? ''
-    codeColumn = itemColumns[itemColumns.length - 1] ?? 0
+    fence = reads(fenceSign)?.[1] ?? ''
+    isBelowText = !fence && column < line.length && !/^ *(?:#{1,6}(?: |$)|(?:---|\*\*\*|___)$)/.test(line.slice(column))
     return Boolean(fence)
   }
 }
@@ -307,7 +327,9 @@ function inline(s: string): string {
   const keep = (html: string) => `\u0000${kept.push(html) - 1}\u0000`
 
   let out = s
-    .replace(/`([^`]+)`/g, (_, code: string) => keep(`<code>${code}</code>`))
+    .replace(/(?<!\\)((?:\\\\)*)`([^`]+)`/g, (_, backslashes: string, code: string) => (
+      `${backslashes}${keep(`<code>${code}</code>`)}`
+    ))
     .replace(
       markdownLinkPattern,
       (markdown: string, text: string, href: string | undefined) => {
