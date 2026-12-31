@@ -231,6 +231,7 @@ describe('an equals or & sign in a Note', () => {
 
   it.each([
     [[['===b '], ['c', 'highlight']], String.raw`\=\=\=b ==c==`],
+    [[['==*b '], ['c', 'highlight']], String.raw`\=\=\*b ==c==`],
     [[['*='], ['=b=', 'highlight']], String.raw`\*\===\=b\===`],
     [[['a = b ==c == '], ['d', 'highlight'], [' = e']], String.raw`a = b \=\=c \=\= ==d== = e`],
   ] as const)('does not mix letters with the signs of a highlight: %j', async (parts, text) => {
