@@ -7,6 +7,7 @@ import './RichMarkdownEditor'
 import { MarkdownCardEditor } from './MarkdownCardEditor'
 import { migrateLegacyHighlights } from '../../graph/highlights'
 import type { Card, SavedBoard } from '../../graph/types'
+import { renderMarkdown } from '../../shared/markdown'
 
 vi.mock('prismjs', () => ({ default: {} }))
 
@@ -135,7 +136,8 @@ describe('an equals or & sign in a Note', () => {
     '`a` = `b`',
     '# a = b',
     '* a = b',
-    '==a = b== = c',
+    String.raw`==a \= b&c== = d`,
+    String.raw`==a \= b== [==c \= d==](https://example.com/?a=1) = e`,
     '[https://example.com/?a=1&b=2](https://example.com/?a=1&b=2)',
     '[a&b](https://example.com/?a=1&b=2 "c&d")',
     'AT&T, a & b, c&',
@@ -204,6 +206,12 @@ describe('an equals or & sign in a Note', () => {
     expect(shown()).toEqual(before)
     addLine('end')
     expect(saved).toBe(`${text}\n\nend`)
+  })
+
+  it('keeps the color of a highlight with an equals sign on the closed Card', async () => {
+    await open('a ==x = 3== b')
+    addLine('end')
+    expect(renderMarkdown(saved)).toBe('<p>a <mark>x = 3</mark> b</p>\n<p>end</p>')
   })
 
   it.each([
