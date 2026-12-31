@@ -23,7 +23,7 @@ export const signsAsLettersPlugin = realmPlugin({
             { atBreak: true, character: '=', after: '(?==*[\\t ]*[\\r\\n])' },
             { before: '(?<==)|(?===)', character: '=', inConstruct: 'phrasing' },
             { character: '=', after: '(?<===)|(?==)', inConstruct: 'phrasing' },
-            { character: '=', inConstruct: 'highlight', notInConstruct: ['destinationRaw', 'titleQuote'] },
+            { character: '=', inConstruct: 'highlight' },
             { character: '&', after: '#?[\\dA-Za-z]+;', inConstruct: ['phrasing', 'codeFencedLangGraveAccent', 'codeFencedMetaGraveAccent'] },
           ]
           return state.containerFlow(node, info)
