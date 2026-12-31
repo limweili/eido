@@ -229,12 +229,36 @@ describe('an equals or & sign in a Note', () => {
     const before = link()
     addLine('end ==b==')
     expect(saved).toBe(`${text}\n\nend \\=\\=b\\=\\=`)
-    const note: Card = { id: 'n1', kind: 'note', blocks: [{ id: 'b1', text: saved }], position: { x: 0, y: 0 } }
-    const board = { cards: [note] } as SavedBoard
-    expect(migrateLegacyHighlights(board).cards).toBe(board.cards)
-    cleanup()
-    await open(saved)
-    expect(link()).toEqual(before)
+    for (const round of ['second', 'third', 'fourth']) {
+      const note: Card = { id: 'n1', kind: 'note', blocks: [{ id: 'b1', text: saved }], position: { x: 0, y: 0 } }
+      const board = { cards: [note] } as SavedBoard
+      expect(migrateLegacyHighlights(board).cards).toBe(board.cards)
+      cleanup()
+      await open(saved)
+      expect(link()).toEqual(before)
+      addLine(round)
+      expect(saved.startsWith(`${text}\n\n`)).toBe(true)
+      expect(saved.endsWith(`\n\n${round}`)).toBe(true)
+    }
+  })
+
+  it('keeps the address when an agent writes the saved text back while the Note is open', async () => {
+    const address = 'https://example.com/?q=YWJj=='
+    const text = String.raw`[a](https://example.com/?q=YWJj\=\=)`
+    await open(`[a](${address})`)
+    addLine('one')
+    for (const line of ['two', 'three']) {
+      const written = `${line}\n\n${saved}`
+      page.rerender(
+        <MarkdownCardEditor markdown={written} placeholder="Write" ariaLabel="Note body" focusPoint={null} onChange={onChange} onBlur={vi.fn()} />,
+      )
+      await vi.waitFor(() => expect(field().textContent).toContain(line))
+      expect(field().querySelector('a')!.getAttribute('href')).toBe(address)
+      addLine('end')
+      expect(saved).toBe(`${written}\n\nend`)
+      expect(saved.split(text)).toHaveLength(2)
+      expect(renderMarkdown(saved)).toContain(`href="${address}"`)
+    }
   })
 
   it.each([
