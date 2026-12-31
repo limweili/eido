@@ -103,6 +103,8 @@ describe('migrateLegacyHighlights', () => {
     ['b\n==a==\n\n- a ==b==', 'b\na\n\n- a b', [['a', 0], ['b', 1]]],
     ['`==a==` ==b==', '`==a==` b', [['b', 0]]],
     ['[l](https://example.com/?a==b==) ==word==', '[l](https://example.com/?a==b==) word', [['word', 0]]],
+    ['[l](a==b==.md) ==word==', '[l](a==b==.md) word', [['word', 0]]],
+    ['[l](https://example.com "a ==b\\" c==") ==word==', '[l](https://example.com "a ==b\\" c==") word', [['word', 0]]],
     ['https://example.com/?a==b== ==word==', 'https://example.com/?a==b== word', [['word', 0]]],
   ])('reads the signs in %j as the Note editor does', (text, withoutSigns, marks) => {
     const result = migrateLegacyHighlights(board([note('n1', text)]))

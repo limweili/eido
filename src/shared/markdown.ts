@@ -61,7 +61,7 @@ export function findHighlightSigns(markdown: string): [number, number][] {
   if (!markdown.includes('==')) return []
   const hide = (source: string) => '\0'.repeat(source.length)
   const visible = rewriteMarkdownProse(markdown, (prose) => prose, hide)
-    .replace(/(?<=\]\()(?:[^()\s]|\([^()\s]*\))+(?=\))/g, hide)
+    .replace(/(?<=\]\()(?:[^()\s]|\([^()\s]*\))+(?:[ \t]+"(?:[^"\\\n]|\\.)*")?(?=\))/g, hide)
     .replace(/https?:\/\/[^\s<\0]*[^\s<\0\\.,:;!?'")\]}]/g, hide)
     .replace(/\\[^\n]/g, hide)
   let lineStart = 0
