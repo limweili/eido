@@ -144,6 +144,8 @@ describe('an equals or & sign in a Note', () => {
     '[a&](https://example.com)amp; b',
     String.raw`\&amp; \&copy; \&#42; \&#x2A;`,
     String.raw`[a](https://example.com/?a=1\&copy;)`,
+    '[a](https://example.com/?q===b==&c=1)',
+    '[a](https://example.com "b == c ==d== = e")',
   ])('stays without a backslash when the user edits: %s', async (markdown) => {
     await open(markdown)
     expect(onChange).not.toHaveBeenCalled()
@@ -215,12 +217,12 @@ describe('an equals or & sign in a Note', () => {
   })
 
   it.each([
-    ['x [a](https://example.com/?q=YWJj==) y', String.raw`x [a](https://example.com/?q=YWJj\=\=) y`],
-    ['x [a](https://example.com/?q===b==&c=1) y', String.raw`x [a](https://example.com/?q\=\=\=b\=\=&c=1) y`],
-    ['x [a](https://example.com "b == c ==d== = e") y', String.raw`x [a](https://example.com "b \=\= c \=\=d\=\= = e") y`],
-    [String.raw`x [a](https://example.com/?a=1\&amp;b=2) y`, String.raw`x [a](https://example.com/?a=1\&amp;b=2) y`],
-    [String.raw`x [a](https://example.com/?a=1\&copy;=2 "\&copy; & ==") y`, String.raw`x [a](https://example.com/?a=1\&copy;=2 "\&copy; & \=\=") y`],
-  ])('keeps an address and a title as they are, also when the Board opens: %s', async (markdown, text) => {
+    'x [a](https://example.com/?q=YWJj==) y',
+    'x [a](https://example.com/?q===b&c=1) y',
+    'x [a](https://example.com "b == c = e") y',
+    String.raw`x [a](https://example.com/?a=1\&amp;b=2) y`,
+    String.raw`x [a](https://example.com/?a=1\&copy;=2 "\&copy; & ==") y`,
+  ])('keeps an address and a title as they are, also when the Board opens: %s', async (markdown) => {
     const link = () => {
       const { attributes } = field().querySelector('a')!
       return [attributes.getNamedItem('href')!.value, attributes.getNamedItem('title')?.value]
@@ -228,7 +230,7 @@ describe('an equals or & sign in a Note', () => {
     await open(markdown)
     const before = link()
     addLine('end ==b==')
-    expect(saved).toBe(`${text}\n\nend \\=\\=b\\=\\=`)
+    expect(saved).toBe(`${markdown}\n\nend \\=\\=b\\=\\=`)
     for (const round of ['second', 'third', 'fourth']) {
       const note: Card = { id: 'n1', kind: 'note', blocks: [{ id: 'b1', text: saved }], position: { x: 0, y: 0 } }
       const board = { cards: [note] } as SavedBoard
@@ -237,15 +239,15 @@ describe('an equals or & sign in a Note', () => {
       await open(saved)
       expect(link()).toEqual(before)
       addLine(round)
-      expect(saved.startsWith(`${text}\n\n`)).toBe(true)
+      expect(saved.startsWith(`${markdown}\n\n`)).toBe(true)
       expect(saved.endsWith(`\n\n${round}`)).toBe(true)
     }
   })
 
   it('keeps the address when an agent writes the saved text back while the Note is open', async () => {
     const address = 'https://example.com/?q=YWJj=='
-    const text = String.raw`[a](https://example.com/?q=YWJj\=\=)`
-    await open(`[a](${address})`)
+    const text = `[a](${address})`
+    await open(text)
     addLine('one')
     for (const line of ['two', 'three']) {
       const written = `${line}\n\n${saved}`
