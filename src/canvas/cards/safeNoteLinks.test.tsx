@@ -225,7 +225,10 @@ describe('an unsafe link in a Note', () => {
   it.each([
     ['a Note', 'One [click](data:x) **[b](javascript:run)** end'],
     ['a table', '| A |\n| - |\n| [click](data:x) |'],
-  ])('leaves the saved text of %s as it is when the user only opens and leaves it', async (_name, markdown) => {
+    ['a Note with an address in angle brackets', String.raw`- see [a](\<javascript:run>)`, true],
+    ['a Note with a data address in angle brackets', String.raw`[a](\<data:x>) and [b](\<https://example.com>)`, true],
+  ])('leaves the saved text of %s as it is when the user only opens and leaves it', async (_name, markdown, isEscaped = false) => {
+    isEscapedBefore = isEscaped
     await open(markdown)
     act(() => {
       const entered = field().querySelector<Field>('td [contenteditable="true"]') ?? field()
@@ -268,12 +271,13 @@ describe('an unsafe link in a Note', () => {
   })
 
   it.each([
-    ['a link', $createLinkNode, 'One[click](data:x)'],
-    ['an automatic link', $createAutoLinkNode, 'Oneclick'],
-  ])('does not stay when another program puts it into the editor as %s', async (_name, create, shown) => {
+    ['a link', $createLinkNode, 'data:x', 'One[click](data:x)'],
+    ['a link with an address in angle brackets', $createLinkNode, '<a b>', 'One[click](<a b>)'],
+    ['an automatic link', $createAutoLinkNode, 'data:x', 'Oneclick'],
+  ])('does not stay when another program puts it into the editor as %s', async (_name, create, address, shown) => {
     await open('One')
     change(field(), () => {
-      $getRoot().getFirstChildOrThrow<ElementNode>().append(create('data:x').append($createTextNode('click')))
+      $getRoot().getFirstChildOrThrow<ElementNode>().append(create(address).append($createTextNode('click')))
     })
     expect(field().textContent).toBe(shown)
     expect(addresses()).toEqual([])
@@ -312,5 +316,26 @@ describe('a link that Eido allows', () => {
     await open(`[a](${address})`)
     expect(field().textContent).toBe('a')
     expect(addresses()).toEqual([address])
+  })
+
+  it.each([
+    ['a Note', 'One', () => field()],
+    ['a table cell', '| A |\n| - |\n| One |', () => cell()],
+  ])('has no angle brackets in its address when the user types them around it in %s', async (_name, markdown, target) => {
+    isEscapedBefore = true
+    await open(markdown)
+    await typeAtEnd(target(), ' [a](<https://example.com/x>) [b](<javascript:run>) [c](<>)')
+    expect(target().textContent).toBe('One a [b](<javascript:run>) c')
+    expect(addresses(target())).toEqual(['https://example.com/x', '<>'])
+    expect(saved).toContain('One [a](https://example.com/x) ')
+  })
+
+  it('gets its right address back at the next edit', async () => {
+    isEscapedBefore = true
+    await open(String.raw`[a](\<https://example.com/x>)`)
+    expect(addresses()).toEqual(['https://example.com/x'])
+    expect(onChange).not.toHaveBeenCalled()
+    await typeAtEnd(field(), ' end')
+    expect(saved).toBe('[a](https://example.com/x) end')
   })
 })

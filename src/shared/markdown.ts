@@ -56,8 +56,10 @@ function anchor(href: string, text: string): string {
 const safeMarkdownSchemes = new Set(['http', 'https', 'mailto', 'tel', 'sms', 'eido'])
 const markdownLinkPattern = /\[([^\]\n]+)(?:\]\(((?:[^()\s]|\([^()\s]*\))+)\))?/g
 
+export const withoutAngleBrackets = (address: string) => address.replace(/^(?:<|&lt;)([^<>]+?)(?:>|&gt;)$/, '$1')
+
 export function isSafeMarkdownHref(href: string): boolean {
-  const trimmed = unescapeMarkdownPunctuation(href.trim())
+  const trimmed = withoutAngleBrackets(unescapeMarkdownPunctuation(href.trim()))
   if (
     !trimmed ||
     /[\0-\x20\x7f]|&(?:amp;)?(?:#(?:x[\da-f]+|\d+)|colon|tab|newline);/i.test(trimmed)
@@ -321,7 +323,7 @@ function inline(s: string): string {
         const label = text.replace(/\\(.)/g, (escaped: string, punctuation: string) => (
           escapableMarkdownPunctuation.has(punctuation) ? keep(punctuation) : escaped
         ))
-        return keep(anchor(unescapeMarkdownPunctuation(href), formats(label)))
+        return keep(anchor(withoutAngleBrackets(unescapeMarkdownPunctuation(href)), formats(label)))
       },
     )
   out = out.replace(

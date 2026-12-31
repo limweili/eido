@@ -311,6 +311,16 @@ describe('renderMarkdown', () => {
     )
   })
 
+  it.each([
+    ['[a](<https://example.com/x>)', '<a href="https://example.com/x" target="_blank">a</a>'],
+    [String.raw`[a](\<https://example.com/x>)`, '<a href="https://example.com/x" target="_blank">a</a>'],
+    ['[a](<javascript:run>)', '[a](&lt;javascript:run&gt;)'],
+    [String.raw`[a](\<javascript:run>)`, '[a](&lt;javascript:run&gt;)'],
+    [String.raw`[a](\<data:x\>)`, '[a](&lt;data:x&gt;)'],
+  ])('reads an address in angle brackets without them: %s', (markdown, html) => {
+    expect(renderMarkdown(markdown)).toBe(`<p>${html}</p>`)
+  })
+
   it('renders escaped opening brackets as literal brackets without a visible slash', () => {
     expect(
       renderMarkdown(
