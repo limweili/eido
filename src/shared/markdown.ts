@@ -31,49 +31,9 @@ export function authoredBlankParagraphs(blankLines: number, betweenBlocks: boole
   return Math.max(0, Math.floor((blankLines - (betweenBlocks ? 1 : 0)) / 2))
 }
 
-const highlightSign = /(?<!=)==(?!=)/g
-
-const sideOf = (letter = ' ') => (
-  /\s/.test(letter) ? 'space' : /[\0\p{P}\p{S}]/u.test(letter) ? 'sign' : 'letter'
-)
-
-function pairHighlightSigns(text: string): [number, number][] {
-  const openSigns: number[] = []
-  const pairs: [number, number][] = []
-  for (const { index } of text.matchAll(highlightSign)) {
-    const before = sideOf(text[index - 1])
-    const after = sideOf(text[index + 2])
-    const closes = before === 'letter' || (before === 'sign' && after !== 'letter')
-    const opens = after === 'letter' || (after === 'sign' && before !== 'letter')
-    const start = closes ? openSigns.pop() : undefined
-    if (start !== undefined) pairs.push([start, index])
-    else if (opens) openSigns.push(index)
-  }
-  return pairs
-}
-
-function markHighlights(text: string): string {
-  const tags = new Map(pairHighlightSigns(text).flatMap(([start, end]) => [[start, '<mark>'], [end, '</mark>']]))
-  return text.replace(highlightSign, (sign, index: number) => tags.get(index) ?? sign)
-}
-
-export function findHighlightSigns(markdown: string): [number, number][] {
-  if (!markdown.includes('==')) return []
-  const hide = (source: string) => '\0'.repeat(source.length)
-  const visible = rewriteMarkdownProse(markdown, (prose) => prose, hide)
-    .replace(/(?<=\]\()(?:[^()\s]|\([^()\s]*\))+(?:[ \t]+"(?:[^"\\\n]|\\.)*")?(?=\))/g, hide)
-    .replace(/https?:\/\/[^\s<\0]*[^\s<\0\\.,:;!?'")\]}]/g, hide)
-    .replace(/\\[^\n]/g, hide)
-  let lineStart = 0
-  return visible.split('\n').flatMap((line) => {
-    const start = lineStart
-    lineStart += line.length + 1
-    return pairHighlightSigns(line).map(([open, close]): [number, number] => [start + open, start + close])
-  })
-}
-
 function formats(s: string): string {
-  return markHighlights(s)
+  return s
+    .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
     .replace(/\*\*(?!\s)([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/__(?!\s)([^_]+)__/g, '<strong>$1</strong>')

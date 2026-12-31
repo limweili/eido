@@ -17,8 +17,8 @@ export const signsAsLettersPlugin = realmPlugin({
             ...state.unsafe.filter(({ character }) => !letters.has(character)),
             { before: '\\(', character: '<', inConstruct: 'destinationRaw' },
             { atBreak: true, character: '=', after: '(?==*[\\t ]*[\\r\\n])' },
-            { before: '(?<==)', character: '=', inConstruct: 'phrasing', notInConstruct: ['destinationRaw', 'titleQuote'] },
-            { character: '=', after: '(?==)', inConstruct: 'phrasing', notInConstruct: ['destinationRaw', 'titleQuote'] },
+            { before: '(?<==)|(?===)', character: '=', inConstruct: 'phrasing' },
+            { character: '=', after: '(?<===)|(?==)', inConstruct: 'phrasing' },
             { character: '&', after: '#?[\\dA-Za-z]+;', inConstruct: ['phrasing', 'codeFencedLangGraveAccent', 'codeFencedMetaGraveAccent'] },
           ]
           return state.containerFlow(node, info)

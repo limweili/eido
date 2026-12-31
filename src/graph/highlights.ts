@@ -1,5 +1,4 @@
 import { newId } from '../shared/ids'
-import { findHighlightSigns, unescapeMarkdownPunctuation } from '../shared/markdown'
 import { countMatchesBefore } from '../shared/textMatch'
 import type { Card, Highlight, HighlightTag, SavedBoard } from './types'
 
@@ -59,12 +58,14 @@ export function findTagByName(tags: HighlightTag[], name: string): HighlightTag 
   return wanted ? tags.find((tag) => tag.name.trim().toLowerCase() === wanted) : undefined
 }
 
-function withoutHighlightSigns(text: string, signs: number[]): string {
-  return [0, ...signs.map((sign) => sign + 2)].map((from, index) => text.slice(from, signs[index])).join('')
+const LEGACY_HIGHLIGHT_RE = /==([^=\n]+)==/g
+
+function hasLegacyMark(text: string): boolean {
+  return /==([^=\n]+)==/.test(text)
 }
 
 function isLegacyMarkedNote(card: Card): boolean {
-  return card.kind === 'note' && card.blocks.some((block) => findHighlightSigns(block.text).length > 0)
+  return card.kind === 'note' && card.blocks.some((block) => hasLegacyMark(block.text))
 }
 
 type LegacyMigrationResult = {
@@ -89,31 +90,27 @@ export function migrateLegacyHighlights(board: SavedBoard): LegacyMigrationResul
   const cards = board.cards.map((card) => {
     if (!isLegacyMarkedNote(card)) return card
 
-    const marked = card.blocks.map(({ text }) => {
-      const pairs = findHighlightSigns(text)
-      const signs = pairs.flat().sort((left, right) => left - right)
-      return { pairs, signs, withoutSigns: withoutHighlightSigns(text, signs) }
-    })
-    const cardText = marked.map(({ withoutSigns }) => withoutSigns).join('\n')
-    let blockStart = 0
-    marked.forEach(({ pairs, signs, withoutSigns }) => {
-      const placeOf = (sign: number) => blockStart + sign - 2 * signs.indexOf(sign)
-      for (const [open, close] of pairs) {
-        const start = placeOf(open)
-        const text = unescapeMarkdownPunctuation(cardText.slice(start, placeOf(close)))
-        const textBefore = unescapeMarkdownPunctuation(cardText.slice(0, start))
-        migrated.push({
-          id: newId('hl'),
-          cardId: card.id,
-          tagId: defaultTag.id,
-          text,
-          occurrence: countMatchesBefore(unescapeMarkdownPunctuation(cardText), text, textBefore.length),
-          createdAt: new Date().toISOString(),
-        })
-      }
-      blockStart += withoutSigns.length + 1
-    })
-    const blocks = card.blocks.map((block, index) => ({ ...block, text: marked[index].withoutSigns }))
+    const blocks = card.blocks.map((block) => ({
+      ...block,
+      text: block.text.replace(LEGACY_HIGHLIGHT_RE, '$1'),
+    }))
+    const strippedCardText = blocks.map((block) => block.text).join('\n')
+
+    const originalText = card.blocks.map((block) => block.text).join('\n')
+    let removed = 0
+    for (const match of originalText.matchAll(LEGACY_HIGHLIGHT_RE)) {
+      const text = match[1]
+      const strippedStart = (match.index ?? 0) - removed
+      removed += 4
+      migrated.push({
+        id: newId('hl'),
+        cardId: card.id,
+        tagId: defaultTag.id,
+        text,
+        occurrence: countMatchesBefore(strippedCardText, text, strippedStart),
+        createdAt: new Date().toISOString(),
+      })
+    }
 
     return { ...card, blocks }
   })

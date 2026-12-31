@@ -5,7 +5,8 @@ import { $createLineBreakNode, $createParagraphNode, $createTextNode, $getRoot, 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import './RichMarkdownEditor'
 import { MarkdownCardEditor } from './MarkdownCardEditor'
-import { renderMarkdown } from '../../shared/markdown'
+import { migrateLegacyHighlights } from '../../graph/highlights'
+import type { Card, SavedBoard } from '../../graph/types'
 
 vi.mock('prismjs', () => ({ default: {} }))
 
@@ -206,47 +207,44 @@ describe('an equals or & sign in a Note', () => {
   })
 
   it.each([
-    'x [a](https://example.com/?q=YWJj==) y',
-    'x [a](https://example.com/?q===b==&c=1) y',
-    'x [a](https://example.com "b == c ==d==") y',
-    String.raw`x [a](https://example.com/?a=1\&amp;b=2) y`,
-    String.raw`x [a](https://example.com/?a=1\&copy;=2 "\&copy; & ==") y`,
-  ])('keeps an address and a title as they are: %s', async (markdown) => {
+    ['x [a](https://example.com/?q=YWJj==) y', String.raw`x [a](https://example.com/?q=YWJj\=\=) y`],
+    ['x [a](https://example.com/?q===b==&c=1) y', String.raw`x [a](https://example.com/?q\=\=\=b\=\=&c=1) y`],
+    ['x [a](https://example.com "b == c ==d== = e") y', String.raw`x [a](https://example.com "b \=\= c \=\=d\=\= = e") y`],
+    [String.raw`x [a](https://example.com/?a=1\&amp;b=2) y`, String.raw`x [a](https://example.com/?a=1\&amp;b=2) y`],
+    [String.raw`x [a](https://example.com/?a=1\&copy;=2 "\&copy; & ==") y`, String.raw`x [a](https://example.com/?a=1\&copy;=2 "\&copy; & \=\=") y`],
+  ])('keeps an address and a title as they are, also when the Board opens: %s', async (markdown, text) => {
+    const link = () => {
+      const { attributes } = field().querySelector('a')!
+      return [attributes.getNamedItem('href')!.value, attributes.getNamedItem('title')?.value]
+    }
     await open(markdown)
-    const address = field().querySelector('a')!.getAttribute('href')
-    addLine('end')
-    expect(saved).toBe(`${markdown}\n\nend`)
+    const before = link()
+    addLine('end ==b==')
+    expect(saved).toBe(`${text}\n\nend \\=\\=b\\=\\=`)
+    const note: Card = { id: 'n1', kind: 'note', blocks: [{ id: 'b1', text: saved }], position: { x: 0, y: 0 } }
+    const board = { cards: [note] } as SavedBoard
+    expect(migrateLegacyHighlights(board).cards).toBe(board.cards)
     cleanup()
     await open(saved)
-    expect(field().querySelector('a')!.getAttribute('href')).toBe(address)
+    expect(link()).toEqual(before)
   })
 
   it.each([
-    'A ==x = 3== b',
-    String.raw`A ==x \= 3== b`,
-    '==a==b==',
-    '== a ==',
-    '==a=b=c==',
-    '=== a ===',
-    '==a== and ==b==',
-    '`==a==` ==b==',
-    '**==a==** and ==**b**==',
-    'x==a==y (==b==), "==c=="',
-    String.raw`\==a== ==b\==`,
-    '* ==a = b==',
-  ])('shows the same highlights on the closed Card, also after an edit: %s', async (markdown) => {
-    const marksIn = (page: ParentNode) => [...page.querySelectorAll('mark')].map(({ textContent }) => textContent)
-    const closedCard = (text: string) => {
-      const card = document.createElement('div')
-      card.innerHTML = renderMarkdown(text)
-      return card
-    }
-    await open(markdown)
-    expect(marksIn(closedCard(markdown))).toEqual(marksIn(field()))
-    expect(closedCard(markdown).textContent!.trim()).toBe(field().textContent)
-    const marks = marksIn(field())
-    addLine('end')
-    expect(marksIn(closedCard(saved))).toEqual(marks)
+    [[['===b '], ['c', 'highlight']], String.raw`\=\=\=b ==c==`],
+    [[['*='], ['=b=', 'highlight']], String.raw`\*\===\=b\===`],
+    [[['a = b ==c == '], ['d', 'highlight'], [' = e']], String.raw`a = b \=\=c \=\= ==d== = e`],
+  ] as const)('does not mix letters with the signs of a highlight: %j', async (parts, text) => {
+    await open('One')
+    act(() => field().__lexicalEditor.update(() => {
+      $getRoot().append($createParagraphNode().append(...parts.map(([words, format]) => (
+        format ? $createTextNode(words).toggleFormat(format) : $createTextNode(words)
+      ))))
+    }, { discrete: true }))
+    expect(saved).toBe(`One\n\n${text}`)
+    cleanup()
+    await open(saved)
+    expect([...field().querySelectorAll('mark')].map(({ textContent }) => textContent))
+      .toEqual(parts.flatMap(([words, format]) => (format ? [words] : [])))
   })
 
   it.each(([

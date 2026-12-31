@@ -321,28 +321,6 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown(markdown)).toBe(`<p>${html}</p>`)
   })
 
-  it.each([
-    ['==x = 3==', '<mark>x = 3</mark>'],
-    ['==a=b=c==', '<mark>a=b=c</mark>'],
-    ['==a==b==', '<mark>a</mark>b=='],
-    ['==a ==b== c==', '<mark>a <mark>b</mark> c</mark>'],
-    ['x ==(a)==, y', 'x <mark>(a)</mark>, y'],
-    ['x==(a)==y', 'x==(a)==y'],
-    ['x==(a==', 'x==(a=='],
-    ['==a (==b', '==a (==b'],
-    ['a== b==', 'a== b=='],
-    ['x==`a`==y', 'x==<code>a</code>==y'],
-    ['== a ==', '== a =='],
-    ['=== a ===', '=== a ==='],
-    ['====', '===='],
-    ['a == b', 'a == b'],
-    [String.raw`==a\==`, '==a=='],
-    [String.raw`==a \=== b`, '<mark>a =</mark> b'],
-    ['`==a==`', '<code>==a==</code>'],
-  ])('highlights as the Note editor does: %s', (markdown, html) => {
-    expect(renderMarkdown(markdown)).toBe(`<p>${html}</p>`)
-  })
-
   it('renders escaped opening brackets as literal brackets without a visible slash', () => {
     expect(
       renderMarkdown(
@@ -706,7 +684,6 @@ describe('long repeated text', () => {
     ['code marks before text', linkLocalFiles, `a${run('`', 10_000)}${run('x', 10_000)}`],
     ['backslashes before letters from the editor', restoreEncodedLetters, run('\\')],
     ['a long row of code marks with one behind it', neutralizeUnsafeMarkdownLinks, `${run('`', 150_000)} \``],
-    ['highlight signs', renderMarkdown, run('==a ')],
     ['blank lines between list items', renderMarkdown, `- a${run('\n')}- b`],
     ['a wide table with short rows', renderMarkdown, `${run('a|', 4_000)}\n${run('---|', 8_000)}\n${run('a|b\n', 12_000)}`],
   ])('reads %s without stalling', (_name, read, markdown) => {

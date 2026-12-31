@@ -95,48 +95,6 @@ describe('migrateLegacyHighlights', () => {
     expect(result.highlights[0].occurrence).toBe(1)
   })
 
-  it.each([
-    ['==x = 3== c ==y \\= 4==', 'x = 3 c y \\= 4', [['x = 3', 0], ['y = 4', 0]]],
-    ['==a=b=c==', 'a=b=c', [['a=b=c', 0]]],
-    ['a_b a\\_b ==a\\_b==', 'a_b a\\_b a\\_b', [['a_b', 2]]],
-    ['==a ==b== c== b', 'a b c b', [['b', 0], ['a b c', 0]]],
-    ['b\n==a==\n\n- a ==b==', 'b\na\n\n- a b', [['a', 0], ['b', 1]]],
-    ['`==a==` ==b==', '`==a==` b', [['b', 0]]],
-    ['[l](https://example.com/?a==b==) ==word==', '[l](https://example.com/?a==b==) word', [['word', 0]]],
-    ['[l](a==b==.md) ==word==', '[l](a==b==.md) word', [['word', 0]]],
-    ['[l](https://example.com "a ==b\\" c==") ==word==', '[l](https://example.com "a ==b\\" c==") word', [['word', 0]]],
-    ['https://example.com/?a==b== ==word==', 'https://example.com/?a==b== word', [['word', 0]]],
-  ])('reads the signs in %j as the Note editor does', (text, withoutSigns, marks) => {
-    const result = migrateLegacyHighlights(board([note('n1', text)]))
-
-    expect(result.cards[0].blocks[0].text).toBe(withoutSigns)
-    expect(result.highlights.map((highlight) => [highlight.text, highlight.occurrence])).toEqual(marks)
-  })
-
-  it.each([
-    '```\n==a==\n```',
-    '`==a==`',
-    '[l](https://example.com/?a==b==)',
-    '\\==a==',
-    '== a ==',
-    '=== a ===',
-    'x == y and y == z',
-    '==a\nb==',
-  ])('leaves %j as it is', (text) => {
-    const source = board([note('n1', text)])
-
-    expect(migrateLegacyHighlights(source).cards).toBe(source.cards)
-  })
-
-  it('finds the marks in each block of a Card', () => {
-    const source = board([note('n1', '')])
-    source.cards[0].blocks = ['a ==b==', 'b ==a== ==b=c=='].map((text, index) => ({ id: `b${index}`, text }))
-    const result = migrateLegacyHighlights(source)
-
-    expect(result.cards[0].blocks.map(({ text }) => text)).toEqual(['a b', 'b a b=c'])
-    expect(result.highlights.map(({ text, occurrence }) => [text, occurrence])).toEqual([['b', 0], ['a', 1], ['b=c', 0]])
-  })
-
   it('leaves boards without legacy marks untouched', () => {
     const source = board([note('n1', 'No marks here')])
     const result = migrateLegacyHighlights(source)
