@@ -308,6 +308,7 @@ describe.skipIf(process.platform === 'win32')('read-only desktop CLI discovery',
   it('resolves version-manager CLIs and distinguishes missing registrations from lookup failures', async () => {
     const bin = path.join(root, '.nvm/versions/node/v24/bin')
     await executable(path.join(bin, 'claude'))
+    await executable(path.join(bin, 'agy'))
     await executable(path.join(root, '.volta/bin/codex'))
     runClient.mockRejectedValue({ stderr: 'No MCP server named eido found.' })
     const { clients } = await setup({ env: { PATH: bin } }).inspect()
