@@ -1,6 +1,7 @@
 import { writeTextToClipboard, type ClipboardTextWriter } from '../shared/clipboardText'
 import { readModContext } from '../mods'
 import { noteLinkPreviews } from '../shared/linkPreview'
+import { rewriteMarkdownProse, unescapeMarkdownPunctuation } from '../shared/markdown'
 import { cardKindLabels, words } from '../shared/words'
 import {
   creatorKindMatchesFilter,
@@ -23,6 +24,7 @@ export type BoardSearchResult = {
 type SemanticCard = Pick<BoardSearchResult, 'cardId' | 'label'> & {
   normalizedText: string
   visibleBody: string
+  savedBody: string
   creator: ReturnType<typeof effectiveCardCreatorKind>
 }
 
@@ -58,6 +60,43 @@ function linkPreviewSemanticLines(card: Card): string[] {
   return noteLinkPreviews(card)
     .flatMap((preview) => [preview.title, preview.description, preview.siteName])
     .filter((line): line is string => Boolean(line?.trim()))
+}
+
+type MarkdownSource = { text: string }
+type ReadMarkdown = (source: MarkdownSource) => string
+
+const shownTexts = new WeakMap<MarkdownSource, { saved: string; shown: string }>()
+const savedText: ReadMarkdown = (source) => source.text
+
+function withoutBackslashes(markdown: string): string {
+  return markdown.includes('`')
+    ? rewriteMarkdownProse(markdown, unescapeMarkdownPunctuation)
+    : unescapeMarkdownPunctuation(markdown)
+}
+
+const shownText: ReadMarkdown = (source) => {
+  if (!source.text.includes('\\')) return source.text
+  const known = shownTexts.get(source)
+  if (known?.saved === source.text) return known.shown
+  const shown = withoutBackslashes(source.text)
+  shownTexts.set(source, { saved: source.text, shown })
+  return shown
+}
+
+function showsBlocksAsMarkdown(card: Card): boolean {
+  return card.kind === 'note' || card.kind === 'conversation'
+}
+
+function shownLines(card: Card, output: Output | undefined): string[] {
+  const sources: MarkdownSource[] = [
+    ...(showsBlocksAsMarkdown(card) ? card.blocks : []),
+    ...(output?.versions ?? []).flatMap((version) => [
+      version,
+      ...(version.transcript ?? []),
+      ...(version.followUpThread?.messages ?? []),
+    ]),
+  ]
+  return sources.filter((source) => shownText(source) !== source.text).map(shownText)
 }
 
 function cardSemanticLines(card: Card, output: Output | undefined): string[] {
@@ -119,7 +158,12 @@ function searchResultLabel(card: Card): string {
   return cardLabel({ ...card, blocks: [] })
 }
 
-function visibleCardBody(card: Card, output: Output | undefined, isConversationResult: boolean): string {
+function cardBody(
+  card: Card,
+  output: Output | undefined,
+  isConversationResult: boolean,
+  readMarkdown: ReadMarkdown,
+): string {
   const unreadable = unreadableCardMessage(card)
   if (unreadable) return unreadable
   if (card.kind === 'result') {
@@ -127,17 +171,18 @@ function visibleCardBody(card: Card, output: Output | undefined, isConversationR
     if (!chosen) return ''
     if (isConversationResult) {
       const transcriptText = (chosen.transcript ?? [])
-        .map((message) => message.text.trim())
+        .map((message) => readMarkdown(message).trim())
         .filter(Boolean)
         .join('\n')
-      return transcriptText || chosen.text.trim()
+      return transcriptText || readMarkdown(chosen).trim()
     }
     return [
-      chosen.text,
-      ...(chosen.followUpThread?.messages.map((message) => message.text) ?? []),
-    ].map((line) => line.trim()).filter(Boolean).join('\n')
+      chosen,
+      ...(chosen.followUpThread?.messages ?? []),
+    ].map((source) => readMarkdown(source).trim()).filter(Boolean).join('\n')
   }
-  const blockText = card.blocks.map((block) => block.text.trim()).filter(Boolean).join('\n').trim()
+  const readBlock = showsBlocksAsMarkdown(card) ? readMarkdown : savedText
+  const blockText = card.blocks.map((block) => readBlock(block).trim()).filter(Boolean).join('\n').trim()
   if (blockText) return blockText
   const linkPreviewText = linkPreviewSemanticLines(card).join('\n')
   if (linkPreviewText) return linkPreviewText
@@ -155,7 +200,8 @@ function searchPreview(card: Card, index: BoardGraphIndex, output: Output | unde
   return {
     cardId: card.id,
     label: searchResultLabel(card),
-    visibleBody: visibleCardBody(card, output, isConversationResult),
+    visibleBody: cardBody(card, output, isConversationResult, shownText),
+    savedBody: cardBody(card, output, isConversationResult, savedText),
   }
 }
 
@@ -181,6 +227,7 @@ function semanticCards(cards: readonly Card[], connections: readonly Connection[
       normalizedText: [
         cardLabel(card),
         ...cardSemanticLines(card, output),
+        ...shownLines(card, output),
         ...(connectionLinesByCardId.get(card.id) ?? []),
         ...index.runsForCard(card.id).flatMap(runSemanticLines),
       ].join('\n').toLocaleLowerCase(),
@@ -188,9 +235,17 @@ function semanticCards(cards: readonly Card[], connections: readonly Connection[
   })
 }
 
-function excerptFor(body: string, tokens: readonly string[]): string {
-  const compact = body.replace(/\s+/g, ' ').trim()
-  const firstMatch = tokens.length ? compact.toLocaleLowerCase().indexOf(tokens[0]) : 0
+function excerptFor(
+  { visibleBody, savedBody }: Pick<SemanticCard, 'visibleBody' | 'savedBody'>,
+  [token = '']: readonly string[],
+): string {
+  const read = (body: string) => {
+    const compact = body.replace(/\s+/g, ' ').trim()
+    return { compact, firstMatch: compact.toLocaleLowerCase().indexOf(token) }
+  }
+  const shown = read(visibleBody)
+  const saved = shown.firstMatch < 0 ? read(savedBody) : shown
+  const { compact, firstMatch } = saved.firstMatch < 0 ? shown : saved
   const start = Math.max(0, firstMatch - 48)
   const excerpt = compact.slice(start, start + 168)
   return `${start > 0 ? '…' : ''}${excerpt}${start + excerpt.length < compact.length ? '…' : ''}`
@@ -220,7 +275,7 @@ export function createBoardSearchIndex(board: SemanticBoard) {
       return searchPage(matches, (card) => {
         const output = card.kind === 'result' ? index.outputForResultCard(card.id) : undefined
         const preview = searchPreview(card, index, output)
-        return { cardId: card.id, label: preview.label, excerpt: excerptFor(preview.visibleBody, []) }
+        return { cardId: card.id, label: preview.label, excerpt: excerptFor(preview, []) }
       })
     },
   }
@@ -240,7 +295,7 @@ export function queryBoardSearchIndex(
   return searchPage(matches, (entry) => ({
     cardId: entry.cardId,
     label: entry.label,
-    excerpt: excerptFor(entry.visibleBody, tokens),
+    excerpt: excerptFor(entry, tokens),
   }))
 }
 
