@@ -346,7 +346,7 @@ function inline(s: string): string {
       },
     )
   out = out.replace(
-    /&lt;(https?:\/\/[^\s<>&]+)&gt;/g,
+    /&lt;(https?:\/\/[^\s<>&\0]+)&gt;/g,
     (_source, url: string) => keep(anchor(url, url)),
   )
   out = out.replace(
