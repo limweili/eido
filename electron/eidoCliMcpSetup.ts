@@ -28,6 +28,7 @@ const execFileAsync = promisify(execFile)
 const standardDirectories = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
 const clientNames = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
 const clientCommands = { 'claude-code': 'claude', codex: 'codex', antigravity: 'agy' } as const
+const invalidSettingsMessage = 'Eido can\'t read the MCP settings file of Antigravity. It has comments or invalid settings.'
 const conflictMessage = 'Another command uses /usr/local/bin/eido. Rename it or use the bundled eido command.'
 
 type CommandEntry = Readonly<{ executable: boolean; source: string | null }>
@@ -67,6 +68,8 @@ export type EidoCliMcpSetupDependencies = Readonly<{
 class ClientCommandFailed extends Data.TaggedError('ClientCommandFailed')<{ cause: unknown }> {}
 
 class RegistrationUnreadable extends Data.TaggedError('RegistrationUnreadable')<{ cause: unknown }> {}
+
+class SettingsInvalid extends Data.TaggedError('SettingsInvalid')<{ cause: unknown }> {}
 
 class ExecutableUnreadable extends Data.TaggedError('ExecutableUnreadable')<{ cause: unknown }> {}
 
@@ -189,7 +192,7 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
     Effect.catchIf(({ cause }) => isRecord(cause) && cause.code === 'ENOENT', () => Effect.succeed('')),
     Effect.flatMap(text => Effect.try({
       try: () => parseAntigravityConfig(text),
-      catch: cause => new RegistrationUnreadable({ cause }),
+      catch: cause => new SettingsInvalid({ cause }),
     })),
   )
 
@@ -213,10 +216,16 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
   const checkRegistration = (id: ConnectableExternalClientId, commandPath: string, commands: string[]) => (
     getRegistration(id, commandPath).pipe(
       Effect.map(registration => {
-        const detail = registration && registrationProblem(clientNames[id], registration, commands, windows)
+        const problem = registration && registrationProblem(clientNames[id], registration, commands, windows)
+        const detail = problem && id === 'antigravity' && !registration.disabled && !registration.canRestore
+          ? 'The Eido entry in Antigravity has custom settings, so Eido can\'t safely replace it. Change it in the MCP settings in Antigravity.'
+          : problem
         return { connected: registration !== null && detail === null, detail }
       }),
-      Effect.catch(({ cause }) => {
+      Effect.catch(({ _tag, cause }) => {
+        if (_tag === 'SettingsInvalid') {
+          return Effect.succeed({ connected: false, detail: `${invalidSettingsMessage} Correct the file, then click Refresh.` })
+        }
         const timedOut = isRecord(cause) && (cause.killed || cause.code === 'ETIMEDOUT')
         return Effect.succeed({
           connected: false,
@@ -306,7 +315,11 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
       return yield* new SetupRefused({ message: 'Install the eido command first, then try again.' })
     }
     const previous = yield* getRegistration(client, executable, client === 'codex').pipe(
-      refuseWith(`Could not check the Eido registration in ${name}. Nothing was changed. Try again.`),
+      Effect.mapError(({ _tag }) => new SetupRefused({
+        message: _tag === 'SettingsInvalid'
+          ? `${invalidSettingsMessage} Nothing was changed. Correct the file, then try again.`
+          : `Could not check the Eido registration in ${name}. Nothing was changed. Try again.`,
+      })),
     )
     if (previous && !previous.canRestore) {
       return yield* new SetupRefused({
@@ -323,7 +336,7 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
         message: `Could not reconnect Eido to ${name}. Your previous Eido setup was restored.`,
       })),
     )
-    const register = previous
+    const register = previous && client !== 'antigravity'
       ? execute(executable, ['mcp', 'remove', ...scope, 'eido'], 10_000).pipe(
         refuseWith(`Could not remove the previous Eido registration. Check your ${name} settings and try again.`),
         Effect.andThen(addNew.pipe(Effect.catch(() => restore(previous)))),
@@ -528,7 +541,19 @@ function parseAntigravityConfig(text: string): Registration | null {
   if (!isRecord(servers)) throw new Error('Invalid MCP settings')
   if (!Object.hasOwn(servers, 'eido')) return null
   if (!isRecord(servers.eido)) throw new Error('Invalid MCP registration')
-  return parseRegistration({ args: [], ...servers.eido })
+  const given = Object.entries(servers.eido).filter(([, value]) => value !== null)
+    .map(([key, value]) => [key.toLowerCase(), value])
+  const {
+    command = '', args = [], disabled = false, type = 'stdio', env = {}, disabledtools = [], ...custom
+  }: Record<string, unknown> = Object.fromEntries(given)
+  if (typeof command !== 'string' || typeof disabled !== 'boolean' || !isRecord(env)
+    || !Array.isArray(args) || !args.every(arg => typeof arg === 'string') || !Array.isArray(disabledtools)) {
+    throw new Error('Invalid MCP registration')
+  }
+  const stdio = type === 'stdio' && !('serverurl' in custom) && !('url' in custom)
+  const customized = [custom, env, disabledtools].some(value => Object.keys(value).length !== 0)
+  const canRestore = !!command && stdio && !disabled && !customized
+  return { command, args, scope: 'user', disabled, stdio, failed: false, canRestore }
 }
 
 function parseRegistration(fields: Record<string, unknown>): Registration {

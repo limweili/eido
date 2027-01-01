@@ -197,6 +197,45 @@ describe('CliMcpOnboardingPanel', () => {
     expectPrimary(id === 'codex' ? 'Connect Claude Code' : 'Connect Codex')
   })
 
+  it('copies the full path for Antigravity, because its app may not share the PATH of the terminal', async () => {
+    const user = userEvent.setup()
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(desktop({ cliInvokeCommand: 'eido' }))} />)
+    await user.click(await screen.findByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByText(formatAntigravityConnectCommand(command))).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    expect(screen.getByText(formatCodexConnectCommand('eido'))).toBeVisible()
+  })
+
+  it('does not copy the path of another program that uses the eido name', async () => {
+    const user = userEvent.setup()
+    const initial = desktop({ cliState: 'conflict', cliCommandPath: '/foreign/eido' })
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(initial)} />)
+    await user.click(await screen.findByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByText(formatAntigravityConnectCommand(command))).toBeVisible()
+  })
+
+  it('warns what the Antigravity command replaces when an entry needs attention', async () => {
+    const user = userEvent.setup()
+    const bridge = setupBridge()
+    bridge.connectClient.mockResolvedValue({ ok: false, message: 'Nothing was changed.', snapshot: desktop() })
+    const { unmount } = render(<CliMcpOnboardingPanel cliMcpBridge={bridge} />)
+    await user.click(await screen.findByRole('radio', { name: 'Antigravity' }))
+    expect(screen.queryByText(words.cliMcpAntigravityReplaces)).toBeNull()
+    await user.click(button('Connect Antigravity'))
+    expect(screen.getByText(words.cliMcpAntigravityReplaces)).toBeVisible()
+    unmount()
+
+    const { clients } = desktop()
+    const detail = 'Antigravity points to an old path.'
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(desktop({
+      clients: { ...clients, codex: { ...clients.codex, detail }, antigravity: { ...clients.antigravity, detail } },
+    }))} />)
+    await user.click(await screen.findByRole('radio', { name: 'Codex' }))
+    expect(screen.queryByText(words.cliMcpAntigravityReplaces)).toBeNull()
+    await user.click(screen.getByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByText(words.cliMcpAntigravityReplaces)).toBeVisible()
+  })
+
   it('offers Terminal instructions for missing clients and supports keyboard selection', async () => {
     const user = userEvent.setup()
     const bridge = setupBridge(desktop({ clients: browser.clients }))

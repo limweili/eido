@@ -582,6 +582,7 @@ export const words = {
   cliMcpCodex: 'Codex',
   cliMcpAntigravity: 'Antigravity',
   cliMcpAntigravityCli: 'the Antigravity CLI',
+  cliMcpAntigravityReplaces: 'The command below replaces the Eido entry in Antigravity. Custom settings of that entry and comments in the file are lost.',
   cliMcpCursor: 'Cursor',
   cliMcpOther: 'Other MCP',
   cliMcpCursorHint: 'Paste this into Cursor’s MCP settings (~/.cursor/mcp.json).',

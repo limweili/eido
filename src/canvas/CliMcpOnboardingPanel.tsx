@@ -221,7 +221,10 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
   const command = snapshot?.cliInvokeCommand ?? ''
   const snippet = selected === 'claude-code' ? formatClaudeCodeConnectCommand(command)
     : selected === 'codex' ? formatCodexConnectCommand(command)
-    : selected === 'antigravity' ? formatAntigravityConnectCommand(command) : formatGenericMcpJsonConfig(command)
+    : selected === 'antigravity' ? formatAntigravityConnectCommand((installed && snapshot.cliCommandPath) || command)
+    : formatGenericMcpJsonConfig(command)
+  const connection = feedback?.kind === 'connect' && feedback.client === selected ? feedback : null
+  const replaces = selected === 'antigravity' && (!!client?.detail || connection?.ok === false)
 
   return (
     <div className="cli-mcp">
@@ -309,7 +312,8 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
             {!client && (
               <span className="t-hint">{selected === 'cursor' ? words.cliMcpCursorHint : words.cliMcpOtherHint}</span>
             )}
-            <Result feedback={feedback?.kind === 'connect' && feedback.client === selected ? feedback : null} />
+            <Result feedback={connection} />
+            {replaces && <span className="t-hint">{words.cliMcpAntigravityReplaces}</span>}
             <CopyWell
               key={selected + snippet}
               text={snippet}

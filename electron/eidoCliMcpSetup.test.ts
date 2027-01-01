@@ -624,9 +624,20 @@ describe('registering Antigravity', () => {
     [{ command: 'eido', args: ['mcp'], disabled: true }, /disabled in Antigravity/i],
     [{ command: 'node', args: ['mcp'] }, /different command.*reconnect/i],
     [{ command: '/missing/eido', args: ['mcp'] }, /path.*reconnect/i],
+    [{ command: '/missing/eido', args: ['mcp'], env: { KEY: 'private-token' } }, /custom settings.*can't safely replace/i],
     [{ command: 'eido' }, /eido mcp.*reconnect/i],
-    [{ serverUrl: 'https://private-token.test' }, /could not confirm/i],
-    ['private-token', /could not check/i],
+    [{ command: 'eido', args: ['mcp'], Disabled: true }, /disabled in Antigravity/i],
+    [{ command: 'eido', args: ['mcp'], serverUrl: 'https://private-token.test' }, /custom settings/i],
+    [{ command: 'eido', args: ['mcp'], url: 'https://private-token.test' }, /custom settings/i],
+    [{ command: 'eido', args: ['mcp'], type: 'http' }, /custom settings/i],
+    [{ command: 'eido', args: 'mcp' }, /invalid settings/i],
+    [{ command: 'eido', args: ['mcp', 1] }, /invalid settings/i],
+    [{ command: 'eido', args: ['mcp'], disabled: 'false' }, /invalid settings/i],
+    [{ command: ['eido'], args: ['mcp'] }, /invalid settings/i],
+    [{ command: 'eido', args: ['mcp'], env: 'private-token' }, /invalid settings/i],
+    [{ command: 'eido', args: ['mcp'], disabledTools: 'private-token' }, /invalid settings/i],
+    ['private-token', /invalid settings/i],
+    [null, /invalid settings/i],
   ])('explains why Antigravity is not connected %#', async (server, detail) => {
     await saveServer(server)
     const { antigravity } = (await service().inspect()).clients
@@ -655,18 +666,19 @@ describe('registering Antigravity', () => {
     expect(ran()).toEqual([[agy, ['mcp', 'add', 'eido', '--', eido, 'mcp']]])
   })
 
-  it('replaces an old path and restores it when the replacement fails', async () => {
+  it('replaces an old path in one step, so a failure cannot lose it', async () => {
     const prior = path.join(root, 'Old Eido', 'eido' + suffix)
     await saveServer({ command: prior, args: ['mcp', '--old root'], disabled: false })
     agySavesServers()
     const save = runClient.getMockImplementation()!
     runClient.mockImplementation(async (file, args, options) => {
-      if (args[1] === 'add' && args.includes(eido)) throw new Error('private-token')
+      if (args[1] === 'add') throw new Error('private-token')
       return save(file, args, options)
     })
     const failed = await service().connectClient('antigravity')
-    expect(failed).toMatchObject({ ok: false, message: expect.stringMatching(/previous Eido setup was restored/i) })
+    expect(failed).toMatchObject({ ok: false, message: expect.stringMatching(/could not add Eido/i) })
     expect(JSON.stringify(failed)).not.toContain('private-token')
+    expect(ran()).toEqual([[agy, ['mcp', 'add', 'eido', '--', eido, 'mcp']]])
     expect(JSON.parse(await readFile(config, 'utf8')).mcpServers.eido)
       .toEqual({ command: prior, args: ['mcp', '--old root'], disabled: false })
     agySavesServers()
@@ -676,7 +688,10 @@ describe('registering Antigravity', () => {
 
   it.each([
     '{ not json',
+    '[]',
     '{"mcpServers":[]}',
+    '{"mcpServers":{"eido":null}}',
+    '{"mcpServers":{"eido":{"command":"eido","args":["mcp"],"enabledTools":[]}}}',
     '{\n  // note\n  "mcpServers": {}\n}',
     '{"mcpServers":{"eido":{"command":"eido","args":["mcp"],"env":{"KEY":"private-token"}}}}',
     '{"mcpServers":{"eido":{"command":"eido","args":["mcp"],"disabledTools":["idea.list"]}}}',
@@ -689,6 +704,21 @@ describe('registering Antigravity', () => {
     expect(JSON.stringify(result)).not.toContain('private-token')
     expect(runClient).not.toHaveBeenCalled()
     expect(await readFile(config, 'utf8')).toBe(text)
+  })
+
+  it('replaces an entry whose optional settings are empty', async () => {
+    await saveServer({ command: '/missing/eido', args: ['mcp'], type: 'stdio', env: {}, disabledTools: [], cwd: null })
+    agySavesServers()
+    expect((await service().connectClient('antigravity')).ok).toBe(true)
+  })
+
+  it('changes nothing when it cannot open the settings file', async () => {
+    await mkdir(config, { recursive: true })
+    expect((await service().inspect()).clients.antigravity.detail).toMatch(/could not check/i)
+    expect(await service().connectClient('antigravity')).toMatchObject({
+      ok: false, message: expect.stringMatching(/could not check.*nothing was changed/i),
+    })
+    expect(runClient).not.toHaveBeenCalled()
   })
 })
 
