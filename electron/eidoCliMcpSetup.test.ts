@@ -706,6 +706,13 @@ describe('registering Antigravity', () => {
     expect(await readFile(config, 'utf8')).toBe(text)
   })
 
+  it('says that the settings file needs a correction', async () => {
+    await save('{"mcpServers":{}, // note\n}')
+    const { message, snapshot } = await service().connectClient('antigravity')
+    expect(message).toMatch(/comments or invalid settings.*nothing was changed.*correct the file/i)
+    expect(snapshot.clients.antigravity.detail).toMatch(/comments or invalid settings.*correct the file/i)
+  })
+
   it('replaces an entry whose optional settings are empty', async () => {
     await saveServer({ command: '/missing/eido', args: ['mcp'], type: 'stdio', env: {}, disabledTools: [], cwd: null })
     agySavesServers()

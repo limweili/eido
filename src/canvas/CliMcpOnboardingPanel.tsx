@@ -313,7 +313,7 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
               <span className="t-hint">{selected === 'cursor' ? words.cliMcpCursorHint : words.cliMcpOtherHint}</span>
             )}
             <Result feedback={connection} />
-            {replaces && <span className="t-hint">{words.cliMcpAntigravityReplaces}</span>}
+            {replaces && <span className="t-hint" role="status">{words.cliMcpAntigravityReplaces}</span>}
             <CopyWell
               key={selected + snippet}
               text={snippet}
