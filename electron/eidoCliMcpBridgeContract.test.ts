@@ -3,6 +3,7 @@ import {
   createBrowserFallbackCliMcpSnapshot,
   EIDO_CLI_MCP_BRIDGE_CHANNEL,
   EIDO_CLI_MCP_BRIDGE_VERSION as version,
+  formatAntigravityConnectCommand,
   formatClaudeCodeConnectCommand,
   formatCodexConnectCommand,
   type ConnectableExternalClientId,
@@ -44,6 +45,7 @@ describe('copyable MCP commands', () => {
   ])('passes %s as one shell argument', (command, quoted) => {
     expect(formatClaudeCodeConnectCommand(command)).toBe(`claude mcp add --scope user eido -- ${quoted} mcp`)
     expect(formatCodexConnectCommand(command)).toBe(`codex mcp add eido -- ${quoted} mcp`)
+    expect(formatAntigravityConnectCommand(command)).toBe(`agy mcp add eido -- ${quoted} mcp`)
   })
 })
 
@@ -54,6 +56,7 @@ describe('Eido CLI setup IPC', () => {
       .mockResolvedValueOnce(action)
       .mockResolvedValueOnce(action)
       .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce(action)
       .mockResolvedValueOnce(testResult)
     const bridge = createInstalledEidoCliMcpBridge(invoke)
     expect(Object.isFrozen(bridge)).toBe(true)
@@ -61,12 +64,14 @@ describe('Eido CLI setup IPC', () => {
     const installed = await bridge.installCommand()
     const claude = await bridge.connectClient('claude-code')
     const codex = await bridge.connectClient('codex')
+    const antigravity = await bridge.connectClient('antigravity')
     const tested = await bridge.testConnection()
     const requests = [
       { version, kind: 'inspect' },
       { version, kind: 'install-command' },
       { version, kind: 'connect-client', client: 'claude-code' },
       { version, kind: 'connect-client', client: 'codex' },
+      { version, kind: 'connect-client', client: 'antigravity' },
       { version, kind: 'test-connection' },
     ]
     expect(invoke.mock.calls).toEqual(requests.map(request => [EIDO_CLI_MCP_BRIDGE_CHANNEL, request]))
@@ -74,11 +79,13 @@ describe('Eido CLI setup IPC', () => {
       expect(isEidoCliMcpWireRequest(request)).toBe(true)
       expect(Object.isFrozen(request)).toBe(true)
     }
-    expect([inspected, installed, claude, codex, tested]).toEqual([snapshot, action, action, action, testResult])
+    expect([inspected, installed, claude, codex, antigravity, tested])
+      .toEqual([snapshot, action, action, action, action, testResult])
     expect(inspected).not.toBe(snapshot)
     expect(installed.snapshot.clients.codex).not.toBe(snapshot.clients.codex)
-    for (const value of [installed, claude, codex, tested, inspected, installed.snapshot,
-      inspected.clients, inspected.clients.codex, inspected.clients['claude-code']]) {
+    for (const value of [installed, claude, codex, antigravity, tested, inspected, installed.snapshot,
+      inspected.clients, inspected.clients.codex, inspected.clients['claude-code'],
+      inspected.clients.antigravity]) {
       expect(Object.isFrozen(value)).toBe(true)
     }
     expect(parseEidoCliMcpSetupSnapshot(fallback)).toEqual(fallback)
@@ -114,6 +121,7 @@ describe('Eido CLI setup IPC', () => {
     { cliCommandPath: true }, { cliInvokeCommand: '' }, { cliInvokeCommand: 'eido\n' },
     { liveGatewayReady: null }, { extra: true }, { clients: null }, { clients: {} },
     { clients: { ...snapshot.clients, cursor: null } },
+    { clients: { 'claude-code': snapshot.clients['claude-code'], codex: snapshot.clients.codex } },
     ...[
       { id: 'claude-code' }, { id: 'cursor' }, { installed: 'true' }, { connected: 1 },
       { installed: false, commandPath: null }, { commandPath: null }, { detail: {} }, { token: 'secret' },

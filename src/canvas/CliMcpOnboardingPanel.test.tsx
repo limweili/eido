@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createBrowserFallbackCliMcpSnapshot,
+  formatAntigravityConnectCommand,
   formatClaudeCodeConnectCommand,
   formatCodexConnectCommand,
   formatGenericMcpJsonConfig,
@@ -32,6 +33,7 @@ function desktop(overrides: Partial<EidoCliMcpSetupSnapshot> = {}): EidoCliMcpSe
     clients: {
       'claude-code': { ...browser.clients['claude-code'], installed: true },
       codex: { ...browser.clients.codex, installed: true },
+      antigravity: { ...browser.clients.antigravity, installed: true },
     },
     ...overrides,
   }
@@ -167,6 +169,7 @@ describe('CliMcpOnboardingPanel', () => {
   it.each([
     ['claude-code', 'Claude Code', formatClaudeCodeConnectCommand],
     ['codex', 'Codex', formatCodexConnectCommand],
+    ['antigravity', 'Antigravity', formatAntigravityConnectCommand],
   ] as const)('connects and reconnects %s, with its own copyable command', async (id, name, format) => {
     const user = userEvent.setup()
     const write = vi.spyOn(navigator.clipboard, 'writeText')
@@ -208,6 +211,11 @@ describe('CliMcpOnboardingPanel', () => {
     expect(screen.getByText(/Install Codex first/)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Connect Codex' })).toBeNull()
     expect(screen.getByText(formatCodexConnectCommand(command))).toBeVisible()
+    await user.keyboard('{ArrowRight}')
+    expect(screen.getByRole('radio', { name: 'Antigravity' })).toHaveFocus()
+    expect(screen.getByText(/Install the Antigravity CLI first/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Connect Antigravity' })).toBeNull()
+    expect(screen.getByText(formatAntigravityConnectCommand(command))).toBeVisible()
     expectPrimary()
   })
 

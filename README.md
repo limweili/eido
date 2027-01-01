@@ -39,7 +39,7 @@ Local AI tools communicate directly with their own providers under your account 
 
 ## Use Eido from other apps
 
-Eido includes a local `eido` CLI and MCP server so external scripts and AI agents can read and update your Boards offline. Open **Settings**, then **Other apps**, to install the `eido` command or copy the MCP setup. Run `eido` to see available commands.
+Eido includes a local `eido` CLI and MCP server so external scripts and AI agents can read and update your Boards offline. Open **Settings**, then **Other apps**, to install the `eido` command and connect Claude Code, Codex, or Antigravity, or copy the MCP setup for Cursor and other tools. Run `eido` to see available commands.
 
 ## Build from source
 

@@ -580,6 +580,8 @@ export const words = {
   cliMcpInstallFailed: 'Eido could not install the command. Click Refresh and try again.',
   cliMcpConnectTitle: 'Connect your AI tool',
   cliMcpCodex: 'Codex',
+  cliMcpAntigravity: 'Antigravity',
+  cliMcpAntigravityCli: 'the Antigravity CLI',
   cliMcpCursor: 'Cursor',
   cliMcpOther: 'Other MCP',
   cliMcpCursorHint: 'Paste this into Cursor’s MCP settings (~/.cursor/mcp.json).',

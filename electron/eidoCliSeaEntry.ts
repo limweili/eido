@@ -34,6 +34,9 @@ Claude Code (.mcp.json), Cursor (.cursor/mcp.json), Codex plugin (.mcp.json)
 
 Codex CLI
 codex mcp add eido -- eido mcp
+
+Antigravity CLI
+agy mcp add eido -- eido mcp
 `
 
 type SeaEntryOptions = Omit<StandaloneEidoCliOptions, 'stdin' | 'stdout' | 'stderr'> & Readonly<{

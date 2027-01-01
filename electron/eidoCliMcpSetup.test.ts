@@ -551,6 +551,147 @@ console.log(process.argv.includes('--json') ? "No MCP server named 'eido' found.
   })
 })
 
+describe('registering Antigravity', () => {
+  const windows = process.platform === 'win32'
+  const suffix = windows ? '.exe' : ''
+  let agy: string
+  let config: string
+  let eido: string
+
+  beforeEach(async () => {
+    agy = path.join(root, '.local', 'bin', 'agy' + suffix)
+    config = path.join(root, '.gemini', 'config', 'mcp_config.json')
+    eido = bundle + suffix
+    await executable(agy)
+    await executable(eido)
+    runClient.mockResolvedValue({ stdout: '' })
+  })
+
+  const service = (env: NodeJS.ProcessEnv = {}) => setup({ platform: windows ? 'win32' : 'darwin', env })
+
+  async function save(text: string) {
+    await mkdir(path.dirname(config), { recursive: true })
+    await writeFile(config, text)
+  }
+
+  const saveServer = (server: unknown) => save(JSON.stringify({ mcpServers: { eido: server } }))
+
+  function agySavesServers() {
+    runClient.mockImplementation(async (_, args) => {
+      if (args[1] === 'remove') await save('{"mcpServers":{}}')
+      if (args[1] === 'add') {
+        const [command, ...rest] = args.slice(args.indexOf('--') + 1)
+        await saveServer({ command, args: rest, disabled: false })
+      }
+      return { stdout: '' }
+    })
+  }
+
+  const ran = () => runClient.mock.calls.map(([file, args]) => [file, args])
+
+  it.each(['agy/bin', 'Microsoft/WinGet/Links'])('finds the Windows CLI in %s without a PATH entry', async directory => {
+    await rm(agy)
+    const file = path.join(root, 'AppData', 'Local', directory, 'agy.exe')
+    await executable(file)
+    const { antigravity } = (await setup({ platform: 'win32', env: {} }).inspect()).clients
+    expect(antigravity).toMatchObject({ installed: true, commandPath: file })
+  })
+
+  it.each([
+    ['no settings file', null],
+    ['an empty settings file', ''],
+    ['no servers', '{}'],
+    ['only other servers', '{"mcpServers":{"other":{"serverUrl":"https://example.test"}}}'],
+  ])('offers to connect with %s', async (_, text) => {
+    if (text !== null) await save(text)
+    const snapshot = await service().inspect()
+    expect(snapshot.clients.antigravity).toEqual({
+      id: 'antigravity', installed: true, connected: false, commandPath: agy, detail: null,
+    })
+    expect(parseEidoCliMcpSetupSnapshot(snapshot)).toEqual(snapshot)
+    expect(runClient).not.toHaveBeenCalled()
+  })
+
+  it('recognizes the saved server, also after a byte order mark', async () => {
+    const text = JSON.stringify({ mcpServers: { eido: { command: eido, args: ['mcp'], disabled: false } } })
+    for (const saved of [text, '\uFEFF' + text]) {
+      await save(saved)
+      expect((await service().inspect()).clients.antigravity).toMatchObject({ connected: true, detail: null })
+    }
+  })
+
+  it.each([
+    [{ command: 'eido', args: ['mcp'], disabled: true }, /disabled in Antigravity/i],
+    [{ command: 'node', args: ['mcp'] }, /different command.*reconnect/i],
+    [{ command: '/missing/eido', args: ['mcp'] }, /path.*reconnect/i],
+    [{ command: 'eido' }, /eido mcp.*reconnect/i],
+    [{ serverUrl: 'https://private-token.test' }, /could not confirm/i],
+    ['private-token', /could not check/i],
+  ])('explains why Antigravity is not connected %#', async (server, detail) => {
+    await saveServer(server)
+    const { antigravity } = (await service().inspect()).clients
+    expect(antigravity).toMatchObject({ connected: false, detail: expect.stringMatching(detail) })
+    expect(antigravity.detail).not.toContain('private-token')
+  })
+
+  it('adds the server and reads the saved settings back', async () => {
+    agySavesServers()
+    const result = await service().connectClient('antigravity')
+    expect(result).toMatchObject({ ok: true, message: 'Eido is connected to Antigravity.' })
+    expect(result.snapshot.clients.antigravity.connected).toBe(true)
+    expect(ran()).toEqual([[agy, ['mcp', 'add', 'eido', '--', eido, 'mcp']]])
+  })
+
+  it('does not claim a connection that Antigravity did not save', async () => {
+    const result = await service().connectClient('antigravity')
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/could not verify/i) })
+  })
+
+  it('registers the full path, because the Antigravity app may not share the PATH of the terminal', async () => {
+    agySavesServers()
+    const setupWithPath = service({ PATH: path.dirname(eido) })
+    expect((await setupWithPath.inspect()).cliInvokeCommand).toBe('eido')
+    expect((await setupWithPath.connectClient('antigravity')).ok).toBe(true)
+    expect(ran()).toEqual([[agy, ['mcp', 'add', 'eido', '--', eido, 'mcp']]])
+  })
+
+  it('replaces an old path and restores it when the replacement fails', async () => {
+    const prior = path.join(root, 'Old Eido', 'eido' + suffix)
+    await saveServer({ command: prior, args: ['mcp', '--old root'], disabled: false })
+    agySavesServers()
+    const save = runClient.getMockImplementation()!
+    runClient.mockImplementation(async (file, args, options) => {
+      if (args[1] === 'add' && args.includes(eido)) throw new Error('private-token')
+      return save(file, args, options)
+    })
+    const failed = await service().connectClient('antigravity')
+    expect(failed).toMatchObject({ ok: false, message: expect.stringMatching(/previous Eido setup was restored/i) })
+    expect(JSON.stringify(failed)).not.toContain('private-token')
+    expect(JSON.parse(await readFile(config, 'utf8')).mcpServers.eido)
+      .toEqual({ command: prior, args: ['mcp', '--old root'], disabled: false })
+    agySavesServers()
+    expect((await service().connectClient('antigravity')).ok).toBe(true)
+    expect(JSON.parse(await readFile(config, 'utf8')).mcpServers.eido.command).toBe(eido)
+  })
+
+  it.each([
+    '{ not json',
+    '{"mcpServers":[]}',
+    '{\n  // note\n  "mcpServers": {}\n}',
+    '{"mcpServers":{"eido":{"command":"eido","args":["mcp"],"env":{"KEY":"private-token"}}}}',
+    '{"mcpServers":{"eido":{"command":"eido","args":["mcp"],"disabledTools":["idea.list"]}}}',
+    '{"mcpServers":{"eido":{"command":"eido","args":["mcp"],"disabled":true}}}',
+    '{"mcpServers":{"eido":{"serverUrl":"https://private-token.test"}}}',
+  ])('leaves settings intact that it cannot read or restore %#', async text => {
+    await save(text)
+    const result = await service().connectClient('antigravity')
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/nothing was changed/i) })
+    expect(JSON.stringify(result)).not.toContain('private-token')
+    expect(runClient).not.toHaveBeenCalled()
+    expect(await readFile(config, 'utf8')).toBe(text)
+  })
+})
+
 describe.skipIf(process.platform === 'win32')('MCP over real child stdio', () => {
   async function server(file: string, route: string) {
     await executable(file, `#!${process.execPath}

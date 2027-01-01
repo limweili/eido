@@ -3,6 +3,7 @@ import { Check, Copy, RefreshCw } from 'lucide-react'
 import { writeTextToClipboard } from '../shared/clipboardText'
 import {
   createBrowserFallbackCliMcpSnapshot,
+  formatAntigravityConnectCommand,
   formatClaudeCodeConnectCommand,
   formatCodexConnectCommand,
   formatGenericMcpJsonConfig,
@@ -26,6 +27,7 @@ import { Button, Chip, IconButton, Segmented, StateWord, Tooltip } from '../ui/p
 const clientNames = {
   'claude-code': words.aiProviderClaudeCode,
   codex: words.cliMcpCodex,
+  antigravity: words.cliMcpAntigravity,
   cursor: words.cliMcpCursor,
   'other-mcp': words.cliMcpOther,
 } satisfies Record<ExternalAiClientId, string>
@@ -191,7 +193,7 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
   const bridge = cliMcpBridge ?? getEidoCliMcpBridge()
   const { snapshot, pending, feedback, run } = useSetup(bridge)
   const [selected, setSelected] = useState<ExternalAiClientId>('claude-code')
-  const client = selected === 'claude-code' || selected === 'codex' ? snapshot?.clients[selected] : undefined
+  const client = selected === 'cursor' || selected === 'other-mcp' ? undefined : snapshot?.clients[selected]
   const name = clientNames[selected]
   const preview = snapshot?.environment === 'browser'
   const disabled = !bridge || preview || profileReview || pending !== null
@@ -218,7 +220,8 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
   const primary = disabled ? null : next
   const command = snapshot?.cliInvokeCommand ?? ''
   const snippet = selected === 'claude-code' ? formatClaudeCodeConnectCommand(command)
-    : selected === 'codex' ? formatCodexConnectCommand(command) : formatGenericMcpJsonConfig(command)
+    : selected === 'codex' ? formatCodexConnectCommand(command)
+    : selected === 'antigravity' ? formatAntigravityConnectCommand(command) : formatGenericMcpJsonConfig(command)
 
   return (
     <div className="cli-mcp">
@@ -297,7 +300,11 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
                 </Button>
               )}
             </div>
-            {client && !client.installed && !preview && <span className="t-hint">{cliMcpMissingClientHint(name)}</span>}
+            {client && !client.installed && !preview && (
+              <span className="t-hint">
+                {cliMcpMissingClientHint(client.id === 'antigravity' ? words.cliMcpAntigravityCli : name)}
+              </span>
+            )}
             {client?.detail && <span className="t-hint" role="status">{client.detail}</span>}
             {!client && (
               <span className="t-hint">{selected === 'cursor' ? words.cliMcpCursorHint : words.cliMcpOtherHint}</span>

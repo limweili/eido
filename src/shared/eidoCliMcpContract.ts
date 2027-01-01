@@ -9,9 +9,9 @@ export type EidoCliInstallState =
   | 'conflict'
   | 'dev-unavailable'
 
-export type ExternalAiClientId = 'claude-code' | 'codex' | 'cursor' | 'other-mcp'
+export type ConnectableExternalClientId = 'claude-code' | 'codex' | 'antigravity'
 
-export type ConnectableExternalClientId = 'claude-code' | 'codex'
+export type ExternalAiClientId = ConnectableExternalClientId | 'cursor' | 'other-mcp'
 
 export type DetectedExternalClient = Readonly<{
   id: ConnectableExternalClientId
@@ -32,6 +32,7 @@ export type EidoCliMcpSetupSnapshot = Readonly<{
   clients: Readonly<{
     'claude-code': DetectedExternalClient
     codex: DetectedExternalClient
+    antigravity: DetectedExternalClient
   }>
 }>
 
@@ -90,6 +91,13 @@ export function createBrowserFallbackCliMcpSnapshot(): EidoCliMcpSetupSnapshot {
         commandPath: null,
         detail: null,
       }),
+      antigravity: Object.freeze({
+        id: 'antigravity' as const,
+        installed: false,
+        connected: false,
+        commandPath: null,
+        detail: null,
+      }),
     }),
   })
 }
@@ -123,6 +131,11 @@ export function formatClaudeCodeConnectCommand(cliInvokeCommand: string): string
 export function formatCodexConnectCommand(cliInvokeCommand: string): string {
   const command = shellCommand(cliInvokeCommand)
   return `codex mcp add eido -- ${command} mcp`
+}
+
+export function formatAntigravityConnectCommand(cliInvokeCommand: string): string {
+  const command = shellCommand(cliInvokeCommand)
+  return `agy mcp add eido -- ${command} mcp`
 }
 
 export function formatGenericMcpJsonConfig(cliInvokeCommand: string): string {
