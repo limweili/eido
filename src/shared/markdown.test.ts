@@ -394,6 +394,47 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown(text)).toBe(`<p>${text}</p>`)
   })
 
+  it.each([
+    'open my_file_name.ts now',
+    'MAX_RETRY_COUNT',
+    'a__b__c',
+    'x_1_2_',
+    'привет_мир_да',
+    'नमस्ते_दुनिया_है',
+    '日本_語_x',
+    'f_(x)_',
+    '_(x)_f',
+    '1_2_3',
+    'नमस्ते_दुनिया_',
+    'f__(x)__',
+    '__(x)__f',
+  ])('shows underscores inside or beside a word as they are: %s', (text) => {
+    expect(renderMarkdown(text)).toBe(`<p>${text}</p>`)
+  })
+
+  it.each([
+    ['_word_ and __word__', '<em>word</em> and <strong>word</strong>'],
+    ['(_word_), _é_.', '(<em>word</em>), <em>é</em>.'],
+    ['_a_b_', '<em>a_b</em>'],
+    ['__my_func__ or __init__()', '<strong>my_func</strong> or <strong>init</strong>()'],
+    ['___x___', '<em><strong>x</strong></em>'],
+    ['**a_b_c** and a*b*c', '<strong>a_b_c</strong> and a<em>b</em>c'],
+    ['==a_b_c== and ~~a_b_c~~', '<mark>a_b_c</mark> and <del>a_b_c</del>'],
+    ['[a_b_c](https://eido.test/a_b_c)_d_', '<a href="https://eido.test/a_b_c" target="_blank">a_b_c</a><em>d</em>'],
+    ['`a_b_c`_d_', '<code>a_b_c</code><em>d</em>'],
+    [String.raw`\_a_b_c`, '_a_b_c'],
+    ['&#95;a_b_c', '_a_b_c'],
+    [String.raw`\&#95;a`, '&amp;#95;a'],
+  ])('keeps the underscores of a word in %s', (text, html) => {
+    expect(renderMarkdown(text)).toBe(`<p>${html}</p>`)
+  })
+
+  it('shows underscores inside a word as they are in lists, headings and tables', () => {
+    expect(renderMarkdown('- a_b_c\n\n# a_b_c\n\n| a_b_c | _d_ |\n| - | - |\n| a_b_c | d |')).not.toContain('<em>b</em>')
+    expect(renderMarkdown('| a_b_c | _d_ |\n| - | - |\n| e_f_g | d |'))
+      .toMatch(/<th scope="col">a_b_c<\/th><th scope="col"><em>d<\/em><\/th>.*<td>e_f_g<\/td>/s)
+  })
+
   it('formats words behind a loose sign and keeps bold that ends in a space', () => {
     expect(renderMarkdown('2 * 3 *four* and __five__ and **Note: **six')).toBe(
       '<p>2 * 3 <em>four</em> and <strong>five</strong> and <strong>Note: </strong>six</p>',
