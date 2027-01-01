@@ -382,6 +382,16 @@ describe('renderMarkdown', () => {
   })
 
   it.each([
+    ['<https://a.test/[x](/b)>', '&lt;<a href="https://a.test/" target="_blank">https://a.test/</a><a href="/b" target="_blank">x</a>&gt;'],
+    ['<https://a.test/`c`>', '&lt;<a href="https://a.test/" target="_blank">https://a.test/</a><code>c</code>&gt;'],
+    ['<https://a.test/a_b_c>', '<a href="https://a.test/a_b_c" target="_blank">https://a.test/a_b_c</a>'],
+    ['<https://a.test/(x)>', '<a href="https://a.test/(x)" target="_blank">https://a.test/(x)</a>'],
+    ['<https://a.test/?a=1&b=2>', '&lt;<a href="https://a.test/?a=1&amp;b=2" target="_blank">https://a.test/?a=1&amp;b=2</a>&gt;'],
+  ])('reads an address between angle brackets in %s', (text, html) => {
+    expect(renderMarkdown(text)).toBe(`<p>${html}</p>`)
+  })
+
+  it.each([
     '2 * 3 * 4 = 24',
     '3 *4 * 5',
     '3 * 4* 5',
