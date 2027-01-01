@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createSeedMod, snapshotModValues } from '../mods'
+import { rewriteMarkdownProse, unescapeMarkdownPunctuation } from '../shared/markdown'
 import type { Card, Output, RunRecord } from './types'
 import {
   copyBoardSelection,
@@ -8,6 +9,8 @@ import {
   serializeBoardSelection,
   type SemanticBoard,
 } from './boardSemantics'
+
+vi.mock('../shared/markdown', { spy: true })
 
 it('opens on a single page without indexing hidden Card bodies until the first text query', () => {
   const hidden = card('hidden', 'Other', 'another page', 1)
@@ -53,6 +56,130 @@ it('reuses a search projection across queries without folding case in the displa
   ])
   expect(queryBoardSearchIndex(index, 'missing').results()).toEqual([])
   expect(queryBoardSearchIndex(index, '  ').results()[0].excerpt).toBe('Start Here ' + 'a '.repeat(40) + 'CAFÉ Finish')
+})
+
+it('finds a Note by the text that it shows and by its saved text', () => {
+  const body = 'a '.repeat(40) + String.raw`Snake\_case \==b== C:\new\_folder \&amp;`
+  const index = createBoardSearchIndex({
+    cards: [card('note', 'My title', body, 0)], connections: [], outputs: [], runs: [],
+  })
+  for (const shown of ['snake_case', '==b==', String.raw`c:\new_folder`, '&amp;', String.raw`snake\_case`]) {
+    expect(queryBoardSearchIndex(index, shown).count).toBe(1)
+  }
+  const shownExcerpt = String.raw`Snake_case ==b== C:\new_folder &amp;`
+  expect(queryBoardSearchIndex(index, 'snake_case').results()[0].excerpt).toBe('…' + 'a '.repeat(24) + shownExcerpt)
+  expect(queryBoardSearchIndex(index, 'snake').results()[0].excerpt).toBe('…' + 'a '.repeat(24) + shownExcerpt)
+  expect(queryBoardSearchIndex(index, '').results()[0].excerpt).toBe('a '.repeat(40) + shownExcerpt)
+  expect(queryBoardSearchIndex(index, String.raw`snake\_case`).results()[0].excerpt)
+    .toBe('…' + 'a '.repeat(24) + String.raw`Snake\_case \==b== C:\new\_folder \&amp;`)
+})
+
+it('finds an AI answer by the text that it shows', () => {
+  const index = createBoardSearchIndex({
+    cards: [{ ...card('result', 'Answer', '', 0), kind: 'result' }],
+    connections: [],
+    outputs: [{
+      id: 'output',
+      resultCardId: 'result',
+      versions: [{ id: 'version', number: 1, text: String.raw`Use snake\_case`, createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run',
+        followUpThread: { messages: [{ id: 'm', role: 'user', text: String.raw`and dot\.ted`, createdAt: '2026-01-01T00:00:00.000Z', status: 'complete' }] } }],
+      chosenVersionId: 'version',
+    }],
+    runs: [],
+  })
+  expect(queryBoardSearchIndex(index, 'snake_case').results()).toEqual([
+    { cardId: 'result', label: 'Answer', excerpt: 'Use snake_case and dot.ted' },
+  ])
+  expect(queryBoardSearchIndex(index, 'dot.ted').count).toBe(1)
+})
+
+it.each([
+  ['code between signs', { title: 'Text', text: String.raw`run `+'`a\\_b`' }],
+  ['a code block', { title: 'Text', text: '```\na\\_b\n```' }],
+  ['a code block between tildes', { title: 'Text', text: '~~~\na\\_b\n~~~' }],
+  ['a title', { title: String.raw`a\_b`, text: 'Text' }],
+  ['a Title Card', { title: '', text: String.raw`a\_b`, kind: 'title' as const }],
+  ['a question in an Ask AI Card', { title: '', text: String.raw`a\_b`, kind: 'askAi' as const }],
+])('does not take a backslash out of %s', (_name, { title, text, ...kind }) => {
+  const index = createBoardSearchIndex({
+    cards: [{ ...card('note', title, text, 0), ...kind }], connections: [], outputs: [], runs: [],
+  })
+  expect(queryBoardSearchIndex(index, 'a_b').count).toBe(0)
+  expect(queryBoardSearchIndex(index, String.raw`a\_b`).count).toBe(1)
+  expect(queryBoardSearchIndex(index, '').results()[0].excerpt).toBe(text.replace(/\n/g, ' '))
+})
+
+it('finds a Conversation by the text that its Card and its messages show', () => {
+  const index = createBoardSearchIndex({
+    cards: [
+      { ...card('conversation', 'Talk', String.raw`about big\_topic`, 0), kind: 'conversation' },
+      { ...card('result', 'Answer', '', 1), kind: 'result' },
+      { ...card('old', 'Old answer', '', 2), kind: 'result' },
+    ],
+    connections: [],
+    outputs: [{
+      id: 'old-output',
+      resultCardId: 'old',
+      versions: [{
+        id: 'old-version', number: 1, text: String.raw`only flat\_text`, createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run',
+        transcript: [],
+      }],
+      chosenVersionId: 'old-version',
+    }, {
+      id: 'output',
+      resultCardId: 'result',
+      versions: [{
+        id: 'version', number: 1, text: 'Flat', createdAt: '2026-01-01T00:00:00.000Z', fromRunId: 'run',
+        transcript: [{ id: 'turn', speakerKind: 'participant', speakerName: 'Ann', text: String.raw`says first\_turn` }],
+      }],
+      chosenVersionId: 'version',
+    }],
+    runs: [],
+  })
+  expect(queryBoardSearchIndex(index, 'big_topic').results()).toEqual([
+    { cardId: 'conversation', label: 'Talk', excerpt: 'about big_topic' },
+  ])
+  expect(queryBoardSearchIndex(index, 'first_turn').results()).toEqual([
+    { cardId: 'result', label: 'Answer', excerpt: 'says first_turn' },
+  ])
+  expect(queryBoardSearchIndex(index, 'flat_text').results()).toEqual([
+    { cardId: 'old', label: 'Old answer', excerpt: 'only flat_text' },
+  ])
+})
+
+it('shows the text of a Note without backslashes when only its title was found', () => {
+  const index = createBoardSearchIndex({
+    cards: [card('note', 'My title', String.raw`snake\_case`, 0)], connections: [], outputs: [], runs: [],
+  })
+  expect(queryBoardSearchIndex(index, 'title').results()[0].excerpt).toBe('snake_case')
+})
+
+it('reads the shown text of a Note again only after that Note changed', () => {
+  const plain = card('plain', 'Plain', 'text with `code`', 0)
+  const escaped = card('escaped', 'Escaped', String.raw`snake\_case`, 1)
+  const search = (cards: Card[], query: string) =>
+    queryBoardSearchIndex(createBoardSearchIndex({ cards, connections: [], outputs: [], runs: [] }), query).count
+  const [{ normalizedText }] = createBoardSearchIndex({ cards: [plain], connections: [], outputs: [], runs: [] }).entries
+  expect(normalizedText.split('code')).toHaveLength(2)
+  vi.mocked(rewriteMarkdownProse).mockClear()
+  vi.mocked(unescapeMarkdownPunctuation).mockClear()
+  expect(search([plain, escaped], 'snake_case')).toBe(1)
+  expect(search([{ ...plain, position: { x: 5, y: 5 } }, { ...escaped, position: { x: 5, y: 5 } }], 'snake_case')).toBe(1)
+  expect(rewriteMarkdownProse).not.toHaveBeenCalled()
+  expect(unescapeMarkdownPunctuation).toHaveBeenCalledOnce()
+  escaped.blocks[0].text = String.raw`camel\_case`
+  expect(search([plain, escaped], 'snake_case')).toBe(0)
+  expect(search([plain, escaped], 'camel_case')).toBe(1)
+})
+
+it('keeps a backslash that the user typed', () => {
+  const index = createBoardSearchIndex({
+    cards: [card('note', 'Paths', String.raw`C:\new and \\\\server\\\_a`, 0)], connections: [], outputs: [], runs: [],
+  })
+  expect(queryBoardSearchIndex(index, String.raw`c:\new`).count).toBe(1)
+  expect(queryBoardSearchIndex(index, String.raw`\\server\_a`).count).toBe(1)
+  expect(queryBoardSearchIndex(index, 'c:new').count).toBe(0)
+  expect(queryBoardSearchIndex(index, 'server_a').count).toBe(0)
 })
 
 const searchBoardContent = (
