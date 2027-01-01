@@ -2043,7 +2043,7 @@ describe('chainStepStatuses', () => {
   it('keeps board.updatedAt monotonic when a preceding tool-step write finishes newer than submittedAt and propagates background ack persistence failures', async () => {
     resetStore()
     const baseTime = '2026-11-01T10:00:00.000Z'
-    const futureToolStepTime = '2026-11-01T10:05:00.000Z'
+    const futureToolStepTime = new Date(Date.now() + 60_000).toISOString()
     const ideaA: IdeaSummary = {
       id: 'idea-ack-a',
       name: 'Board A',
