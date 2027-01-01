@@ -97,6 +97,15 @@ afterEach(() => {
   resetOpenRouterCatalogForTests()
 })
 
+const GEMINI = [
+  { id: 'gemini-4-carbon-low', name: 'Gemini Carbon (Low)' },
+  { id: 'gemini-4-carbon-medium', name: 'Gemini Carbon (Medium)' },
+  { id: 'gemini-4-carbon-high', name: 'Gemini Carbon (High)' },
+  { id: 'gemini-4-neon-medium', name: 'Gemini Neon (Medium)' },
+  { id: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+  { id: 'gemini-4-neon-xhigh', name: 'Gemini Neon (XHigh)' },
+]
+
 describe('ModelPicker', () => {
   it('opens on Recommended with starred models on top and searches every model', async () => {
     seedOpenRouterCatalogForTests(CATALOG_MODELS)
@@ -242,7 +251,7 @@ describe('ModelPicker', () => {
 
     await user.click(screen.getByRole('combobox', { name: words.modelLabel }))
     expect(screen.getAllByRole('radio').map(option => option.textContent)).toEqual([
-      words.reasoningLow, words.reasoningMedium, words.reasoningHigh, words.reasoningXHigh,
+      words.reasoningLow, words.reasoningMedium, words.reasoningHigh, words.reasoningVeryHigh,
     ])
     await user.click(screen.getByRole('radio', { name: words.reasoningHigh }))
 
@@ -251,7 +260,33 @@ describe('ModelPicker', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it.each([['codex', 'xhigh', 'XHigh'], ['codex', 'veryHigh', 'XHigh'], ['claude-code', 'veryHigh', 'XHigh'], ['claude-code', 'xhigh', 'Max'], ['openrouter', 'veryHigh', 'Max']] as const)('shows %s saved as %s as %s, and a click on it changes nothing', async (provider, reasoningEffort, label) => {
+    const onReasoningEffortChange = vi.fn()
+    render(<FloatingPortalScope className="test-scope">
+      <ModelPicker provider={provider} ariaLabel={words.modelLabel} emptyLabel={words.none}
+        value="default" savedModels={['default']} onValueChange={vi.fn()}
+        reasoningEffort={reasoningEffort} onReasoningEffortChange={onReasoningEffortChange} />
+    </FloatingPortalScope>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: words.modelLabel }))
+    const selected = within(screen.getByRole('radiogroup', { name: words.reasoningEffort })).getByRole('radio', { checked: true })
+    expect(selected).toHaveTextContent(label)
+    await user.click(selected)
+    expect(onReasoningEffortChange.mock.calls.every(([next]) => next === reasoningEffort)).toBe(true)
+  })
+
+  it('names the highest Antigravity variant as the tool does', async () => {
+    vi.stubGlobal('eidoCliSetup', { request: vi.fn(), models: async () => GEMINI })
+    render(<FloatingPortalScope className="test-scope">
+      <ModelPicker provider="antigravity" ariaLabel={words.modelLabel} emptyLabel={words.none}
+        value="gemini-4-neon-xhigh" savedModels={['default']} onValueChange={vi.fn()} />
+    </FloatingPortalScope>)
+    await userEvent.setup().click(screen.getByRole('combobox', { name: words.modelLabel }))
+    expect(await screen.findByRole('radio', { name: 'XHigh' })).toBeChecked()
+  })
+
   it('changes the actual Antigravity model ID when switching reasoning levels', async () => {
+    vi.stubGlobal('eidoCliSetup', { request: vi.fn(), models: async () => GEMINI })
     const onValueChange = vi.fn()
     const onReasoningEffortChange = vi.fn()
     const user = userEvent.setup()
@@ -262,9 +297,9 @@ describe('ModelPicker', () => {
     </FloatingPortalScope>)
 
     await user.click(screen.getByRole('combobox', { name: words.modelLabel }))
-    expect(screen.getByRole('radio', { name: words.reasoningHigh })).toHaveAttribute('aria-checked', 'true')
+    expect(await screen.findByRole('radio', { name: words.reasoningHigh })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getAllByRole('radio')).toHaveLength(3)
-    expect(screen.queryByRole('radio', { name: words.reasoningXHigh })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: words.reasoningVeryHigh })).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: words.reasoningLow }))
 
     expect(onValueChange).toHaveBeenCalledExactlyOnceWith('gemini-4-carbon-low')
@@ -272,6 +307,7 @@ describe('ModelPicker', () => {
   })
 
   it('offers native Antigravity families without guessing an effort for a custom model', async () => {
+    vi.stubGlobal('eidoCliSetup', { request: vi.fn(), models: async () => GEMINI })
     const onValueChange = vi.fn()
     const user = userEvent.setup()
     render(<FloatingPortalScope className="test-scope">
@@ -281,7 +317,7 @@ describe('ModelPicker', () => {
     </FloatingPortalScope>)
     await user.click(screen.getByRole('combobox', { name: words.modelLabel }))
     expect(screen.queryByRole('radiogroup', { name: words.reasoningEffort })).toBeNull()
-    await user.click(screen.getByRole('option', { name: 'Gemini Neon' }))
+    await user.click(await screen.findByRole('option', { name: 'Gemini Neon' }))
     expect(onValueChange).toHaveBeenCalledWith('gemini-4-neon-medium')
   })
 

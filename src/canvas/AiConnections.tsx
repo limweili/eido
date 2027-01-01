@@ -1,11 +1,11 @@
 import { useId, useState, type ReactNode } from 'react'
 import { Check, RefreshCw } from 'lucide-react'
-import type { AiProvider, LocalHarnessId, LocalHarnessSettingsMap } from '../brain/aiProviderTypes'
+import { DEFAULT_LOCAL_HARNESS_SETTINGS, type AiProvider, type LocalHarnessId, type LocalHarnessSettingsMap } from '../brain/aiProviderTypes'
 import { cardAiProvider } from '../brain/cardAiSettings'
 import { useGraph } from '../graph/store'
 import { ModalShell } from '../ui/overlays'
 import { Button, IconButton } from '../ui/primitives'
-import { LOCAL_AIS, checkAi, customCommand, needsAiSetup, stopSetup, useAiConnections } from './aiConnectionStatus'
+import { LOCAL_AIS, checkAi, customCommand, hasAiSetup, needsAiSetup, stopSetup, useAiConnections, useAiConnectionState } from './aiConnectionStatus'
 import { AiRoleHeading } from './AiIdentity'
 import './aiConnections.css'
 
@@ -122,7 +122,8 @@ export function AiConnectionList(props: ListProps) {
         let needsHelp = false
         let available = false
         if (pending && pending !== 'status') {
-          status = stopping ? 'Stopping…' : pending === 'login' ? 'Continue in your browser.' : 'Installing…'
+          status = stopping ? 'Stopping…' : pending === 'login' ? 'Continue in your browser.'
+            : pending === 'update' ? 'Updating…' : 'Installing…'
           needsHelp = pending === 'login' && !stopping
           action = <Button size="compact" onClick={() => void stopSetup(id)} disabled={stopping}>Cancel</Button>
         } else if (paused || custom || result === 'ready') {
@@ -172,6 +173,32 @@ export function AiConnectionList(props: ListProps) {
           <div id={keyPanel} hidden={!editKey} className="ai-key-editor">{editKey && props.keyEditor}</div>
         )}
       </ConnectionRow>
+    </div>
+  )
+}
+
+export function ToolUpdateRow({ id }: { id: LocalHarnessId }) {
+  const harnesses = useGraph(s => s.settings.harnesses)
+  const { result, pending, stopping, updated } = useAiConnectionState()[id] ?? {}
+  const installed = result === 'ready' || result === 'signed-out' || result === 'unknown'
+  if (!hasAiSetup() || !installed || harnesses?.[id]?.paused || customCommand(id, harnesses)) return null
+  const name = toolName(id)
+  const updating = pending === 'update'
+  const detail = updating ? stopping ? 'Stopping…' : 'Updating. This can take a few minutes.'
+    : updated === 'ready' ? 'Update finished.'
+      : updated === 'unchanged' ? `${name} did not change. If a model is still missing, run “${DEFAULT_LOCAL_HARNESS_SETTINGS[id].command} update” in a terminal.`
+      : updated === 'still-running' ? 'This may still be running. Restart your computer to stop it.'
+        : updated ? `Couldn’t update. Run “${DEFAULT_LOCAL_HARNESS_SETTINGS[id].command} update” in a terminal.`
+          : `This list comes from ${name}. A newer version can add models.`
+  return (
+    <div className="settings-row">
+      <div>
+        <span className="t-ui">Missing a model?</span>
+        <p className="settings-help t-hint" role="status">{detail}</p>
+      </div>
+      {updating
+        ? <Button size="compact" onClick={() => void stopSetup(id)} disabled={stopping}>Cancel</Button>
+        : <Button size="compact" onClick={() => void checkAi(id, 'update')} disabled={!!pending}>{'Update ' + name}</Button>}
     </div>
   )
 }

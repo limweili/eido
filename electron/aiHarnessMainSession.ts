@@ -773,6 +773,7 @@ function claudeDirectoryPattern(directory: string): string {
 function claudeEffortArgs(effort: AiHarnessRunRequest['reasoningEffort']): string[] {
   const supported = effort === 'xhigh'
     ? 'max'
+    : effort === 'veryHigh' ? 'xhigh'
     : effort === 'minimal' || effort === 'none'
       ? 'low'
       : effort

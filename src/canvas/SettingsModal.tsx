@@ -13,7 +13,6 @@ import { useGraph } from '../graph/store'
 import {
   DEFAULT_CHAIN_CONFIRM_THRESHOLD,
   DEFAULT_COMPACTION_MODE,
-  nearestReasoningEffort,
   type CompactionMode,
 } from '../graph/types'
 import {
@@ -24,7 +23,7 @@ import {
 } from '../brain/models'
 import { ensureOpenRouterCatalogFresh } from '../brain/openRouterCatalog'
 import { OpenRouterModelList } from '../ui/OpenRouterModelList'
-import { reasoningOptionsFor } from '../ui/reasoningOptions'
+import { reasoningOptionsFor, selectedReasoningOption } from '../ui/reasoningOptions'
 import { normalizeRecommendedModelCatalog } from '../ui/recommendedModelCatalog'
 import {
   AI_PROVIDERS,
@@ -82,7 +81,7 @@ import {
 import { setWireRecordEnabled, useWireRecordEnabled } from '../ui/wireRecordPreference'
 import { CliMcpOnboardingPanel } from './CliMcpOnboardingPanel'
 import { WireRecordPanel } from './WireRecordPanel'
-import { AiConnectionList, toolName } from './AiConnections'
+import { AiConnectionList, toolName, ToolUpdateRow } from './AiConnections'
 import { AiRoleHeading, AiRoleIcon, aiRoleLabel } from './AiIdentity'
 import { customCommand, hasAiSetup, LOCAL_AIS, useAiConnectionState } from './aiConnectionStatus'
 
@@ -707,9 +706,12 @@ export function SettingsModal({
                       <Segmented
                         className="settings-reasoning-picker"
                         ariaLabel={words.reasoningEffort}
-                        value={nearestReasoningEffort(modelsProvider, settings.reasoningEffort, selectedModels.model)}
+                        value={selectedReasoningOption(modelsProvider, settings.reasoningEffort, selectedModels.model)}
                         options={reasoningOptionsFor(modelsProvider, selectedModels.model)}
-                        onValueChange={setReasoningEffort}
+                        onValueChange={next => setReasoningEffort(
+                          next === selectedReasoningOption(modelsProvider, settings.reasoningEffort, selectedModels.model)
+                            ? settings.reasoningEffort : next,
+                        )}
                       />
                     </div>
                   )}
@@ -841,6 +843,7 @@ export function SettingsModal({
                           {words.modelAddInvalid}
                         </p>
                       )}
+                      <ToolUpdateRow id={modelsProvider} />
                     </>
                   )}
                 </div>

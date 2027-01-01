@@ -46,7 +46,7 @@ export function buildOpenRouterCompletionBody(
     model: options.model,
     stream: true,
     temperature: options.temperature,
-    reasoning: { effort: options.reasoningEffort },
+    reasoning: { effort: options.reasoningEffort === 'veryHigh' ? 'xhigh' : options.reasoningEffort },
     ...(plugins ? { plugins } : {}),
     messages: [
       ...(options.purpose === 'summary' ? [] : [{ role: 'system', content: eidoSystemPrompt(options) }]),

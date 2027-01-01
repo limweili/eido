@@ -985,6 +985,10 @@ test('a file link opens beside the Board, and another AI can join while one work
         ? { folderId: '00000000-0000-4000-8000-000000000000', path: target } : null,
       previewBoardFile: async () => ({ name: 'launch.md', kind: 'markdown', content: '# Launch report' }),
     })
+    Object.assign(window, { eidoCliSetup: {
+      request: async () => 'ready',
+      models: async () => [{ id: 'gemini-4-neon-medium', name: 'Gemini Neon (Medium)' }],
+    } })
     Object.assign(window.eidoAiHarness!, { run: async (request: RoomWindow['requests'][number]) => {
       if (host.requests.push(request) > 1) await new Promise<void>(resolve => { host.complete = resolve })
       return { ok: true, text: 'Saved as [launch.md](launch.md).' }

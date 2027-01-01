@@ -1115,6 +1115,23 @@ describe('SettingsModal', () => {
     expect(screen.queryByRole('radio', { name: 'Sonnet-Custom' })).not.toBeInTheDocument()
   })
 
+  it('keeps the Claude level when the same level is clicked for Codex', async () => {
+    const user = userEvent.setup()
+    useGraph.getState().setReasoningEffort('veryHigh')
+    render(
+      <OverlayProvider>
+        <SettingsModal onClose={vi.fn()} />
+      </OverlayProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: words.settingsAiNav }))
+    await user.click(screen.getByRole('radio', { name: words.aiProviderCodex }))
+    const levels = screen.getByRole('radiogroup', { name: words.reasoningEffort })
+    await user.click(within(levels).getByRole('radio', { name: words.reasoningVeryHigh }))
+    expect(useGraph.getState().settings.reasoningEffort).toBe('veryHigh')
+    await user.click(within(levels).getByRole('radio', { name: words.reasoningHigh }))
+    expect(useGraph.getState().settings.reasoningEffort).toBe('high')
+  })
+
   it('stages provider changes, keeps each provider catalog, and offers the selected model reasoning ladder', async () => {
     const user = userEvent.setup()
     render(
@@ -1130,7 +1147,7 @@ describe('SettingsModal', () => {
     await user.click(screen.getByRole('radio', { name: words.aiProviderClaudeCode }))
     expect(useGraph.getState().settings.provider).not.toBe('claude-code')
     const claudeReasoning = screen.getByRole('radiogroup', { name: words.reasoningEffort })
-    expect(within(claudeReasoning).getByRole('radio', { name: words.reasoningXHigh })).toBeInTheDocument()
+    expect(within(claudeReasoning).getAllByRole('radio').map(option => option.textContent)).toEqual(['Low', 'Medium', 'High', 'XHigh', 'Max'])
     expect(within(claudeReasoning).queryByRole('radio', { name: words.reasoningNone })).not.toBeInTheDocument()
     expect(within(claudeReasoning).queryByRole('radio', { name: words.reasoningMinimal })).not.toBeInTheDocument()
 
@@ -1141,7 +1158,7 @@ describe('SettingsModal', () => {
 
     await user.click(screen.getByRole('radio', { name: words.aiProviderCodex }))
     const codexReasoning = screen.getByRole('radiogroup', { name: words.reasoningEffort })
-    expect(within(codexReasoning).getByRole('radio', { name: words.reasoningXHigh })).toBeInTheDocument()
+    expect(within(codexReasoning).getAllByRole('radio').map(option => option.textContent)).toEqual(['Low', 'Medium', 'High', 'XHigh'])
     expect(within(codexReasoning).getByRole('radio', { name: words.reasoningLow })).toBeInTheDocument()
     expect(within(codexReasoning).queryByRole('radio', { name: words.reasoningNone })).not.toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /^Default/ })).toBeChecked()

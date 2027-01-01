@@ -100,6 +100,17 @@ describe('OpenRouter completion boundary', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).messages).toEqual([{ role: 'user', content: 'Shorten these Cards' }])
   })
 
+  it('sends a level that OpenRouter knows when a tool level is saved', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _request?: RequestInit) => streamingResponse())
+    vi.stubGlobal('fetch', fetchMock)
+    await streamCompletionWithAccess('Shorten these Cards', {
+      accessGrant: byokGrant('test-key', 'openai/gpt-4o-mini'),
+      provider: 'openrouter', model: 'openai/gpt-4o-mini', reasoningEffort: 'veryHigh', systemPrompt: '', purpose: 'summary',
+      onChunk: () => {},
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).reasoning).toEqual({ effort: 'xhigh' })
+  })
+
   it('sends the Eido prompt first, then the user guidance, then the message', async () => {
     const requests: RequestInit[] = []
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, request?: RequestInit) => {

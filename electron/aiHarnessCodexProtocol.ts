@@ -222,7 +222,7 @@ export function createCodexHarnessProtocol(options: Readonly<{
           sandboxPolicy: options.workspaceRoots?.length
             ? { type: 'workspaceWrite', writableRoots: [...options.workspaceRoots], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
             : { type: 'readOnly', networkAccess: false },
-          effort: options.reasoningEffort,
+          effort: options.reasoningEffort === 'veryHigh' ? 'xhigh' : options.reasoningEffort,
           input: [
             ...(skillInput ? [skillInput] : []),
             { type: 'text', text: options.prompt, text_elements: [] },

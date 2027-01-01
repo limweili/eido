@@ -681,6 +681,7 @@ export const words = {
   modelAddInvalid: 'OpenRouter models look like vendor/model, e.g. openai/gpt-5.6-luna',
   reasoningEffort: 'Reasoning',
   reasoningXHigh: 'Max',
+  reasoningVeryHigh: 'XHigh',
   reasoningDeep: 'Deep',
   reasoningHigh: 'High',
   reasoningMedium: 'Medium',

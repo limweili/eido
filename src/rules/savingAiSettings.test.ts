@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { resolveCardAiSettings } from '../brain/cardAiSettings'
 import { nearestReasoningEffort } from '../graph/types'
 import { resetGraphPersistenceForTests, useGraph } from '../graph/store'
 import { loadSettings, settingsWithResolvedBoardAiSettings } from '../graph/store/aiSettings'
@@ -61,6 +62,23 @@ it('still pauses a tool when this device cannot store the choice', () => {
   useGraph.getState().setHarnessPaused('codex', true)
 
   expect(useGraph.getState().settings.harnesses?.codex.paused).toBe(true)
+})
+
+it.each(['claude-code', 'codex', 'openrouter'] as const)('never rewrites a saved XHigh or Max on %s', (provider) => {
+  expect(nearestReasoningEffort(provider, 'xhigh')).toBe('xhigh')
+  expect(nearestReasoningEffort(provider, 'veryHigh')).toBe('veryHigh')
+})
+
+it.each(['xhigh', 'veryHigh'] as const)('keeps the level %s of Claude Cards when the default AI changes and comes back', (level) => {
+  const claude = { id: 'ask', kind: 'askAi', blocks: [], position: { x: 0, y: 0 }, meta: { aiProvider: 'claude-code' } } as never
+  const store = useGraph.getState()
+  store.setProvider('claude-code')
+  store.setReasoningEffort(level)
+  for (const provider of ['codex', 'openrouter', 'claude-code'] as const) {
+    useGraph.getState().setProvider(provider)
+    expect(useGraph.getState().settings.reasoningEffort).toBe(level)
+    expect(resolveCardAiSettings(claude, useGraph.getState().settings).reasoningEffort).toBe(level)
+  }
 })
 
 it('steps a missing thinking level up when two levels are equally near', () => {
