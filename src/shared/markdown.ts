@@ -43,14 +43,21 @@ export function authoredBlankParagraphs(blankLines: number, betweenBlocks: boole
   return Math.max(0, Math.floor((blankLines - (betweenBlocks ? 1 : 0)) / 2))
 }
 
+const letter = String.raw`[\p{L}\p{M}\p{N}]`
+const underscoresInWord = new RegExp(`(?<=${letter})_+(?=${letter})`, 'gu')
+const strongUnderscores = new RegExp(String.raw`(?<!${letter})__(?!\s)([^_]+)__(?!${letter})`, 'gu')
+const emphasisUnderscores = new RegExp(String.raw`(?<!_|${letter})_(?!\s)([^_\n]+)(?<!\s)_(?!${letter})`, 'gu')
+
 function formats(s: string): string {
   return s
+    .replace(underscoresInWord, (underscores) => '&#95;'.repeat(underscores.length))
     .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
     .replace(/\*\*(?!\s)([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__(?!\s)([^_]+)__/g, '<strong>$1</strong>')
+    .replace(strongUnderscores, '<strong>$1</strong>')
     .replace(/(^|[^*])\*(?!\s)([^*\n]+)(?<!\s)\*/g, '$1<em>$2</em>')
-    .replace(/(^|[^_])_(?!\s)([^_\n]+)(?<!\s)_/g, '$1<em>$2</em>')
+    .replace(emphasisUnderscores, '<em>$1</em>')
+    .replace(/&#95;/g, '_')
 }
 
 const escapableMarkdownPunctuation = new Set(`!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~`)
