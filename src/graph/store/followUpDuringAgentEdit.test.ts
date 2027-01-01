@@ -67,7 +67,7 @@ it.each([
   await vi.waitFor(() => expect(store().saveState).toBe('saving'))
   const board = snapshot.boards[ideaId]!
   const history = savedHistory()
-  const agentEvent: IntentLogEvent = { ...history[0]!, id: 'agent-event', at: '2027-01-01T00:00:00.000Z', seq: 50 }
+  const agentEvent: IntentLogEvent = { ...history[0]!, id: 'agent-event', at: new Date(Date.now() + 60_000).toISOString(), seq: 50 }
   snapshot = {
     ...snapshot,
     revision: snapshot.revision + 1,
