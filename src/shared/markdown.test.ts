@@ -416,6 +416,7 @@ describe('renderMarkdown', () => {
     ['_word_ and __word__', '<em>word</em> and <strong>word</strong>'],
     ['(_word_), _é_.', '(<em>word</em>), <em>é</em>.'],
     ['_a_b_', '<em>a_b</em>'],
+    ['_a__b_ and __a__b__', '<em>a__b</em> and <strong>a__b</strong>'],
     ['__my_func__ or __init__()', '<strong>my_func</strong> or <strong>init</strong>()'],
     ['___x___', '<em><strong>x</strong></em>'],
     ['**a_b_c** and a*b*c', '<strong>a_b_c</strong> and a<em>b</em>c'],
