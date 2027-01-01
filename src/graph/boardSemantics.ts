@@ -69,7 +69,7 @@ const shownTexts = new WeakMap<MarkdownSource, { saved: string; shown: string }>
 const savedText: ReadMarkdown = (source) => source.text
 
 function withoutBackslashes(markdown: string): string {
-  return /`|~~~/.test(markdown)
+  return markdown.includes('`')
     ? rewriteMarkdownProse(markdown, unescapeMarkdownPunctuation)
     : unescapeMarkdownPunctuation(markdown)
 }

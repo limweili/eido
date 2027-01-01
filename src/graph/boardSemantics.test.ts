@@ -74,6 +74,14 @@ it('finds a Note by the text that it shows and by its saved text', () => {
     .toBe('…' + 'a '.repeat(24) + String.raw`Snake\_case \==b== C:\new\_folder \&amp;`)
 })
 
+it('finds the text between tildes, which a Note does not show as code', () => {
+  const index = createBoardSearchIndex({
+    cards: [card('note', 'Text', '~~~\na\\_b\n~~~', 0)], connections: [], outputs: [], runs: [],
+  })
+  expect(queryBoardSearchIndex(index, 'a_b').results()[0].excerpt).toBe('~~~ a_b ~~~')
+  expect(queryBoardSearchIndex(index, String.raw`a\_b`).count).toBe(1)
+})
+
 it('finds an AI answer by the text that it shows', () => {
   const index = createBoardSearchIndex({
     cards: [{ ...card('result', 'Answer', '', 0), kind: 'result' }],
@@ -96,7 +104,6 @@ it('finds an AI answer by the text that it shows', () => {
 it.each([
   ['code between signs', { title: 'Text', text: String.raw`run `+'`a\\_b`' }],
   ['a code block', { title: 'Text', text: '```\na\\_b\n```' }],
-  ['a code block between tildes', { title: 'Text', text: '~~~\na\\_b\n~~~' }],
   ['a title', { title: String.raw`a\_b`, text: 'Text' }],
   ['a Title Card', { title: '', text: String.raw`a\_b`, kind: 'title' as const }],
   ['a question in an Ask AI Card', { title: '', text: String.raw`a\_b`, kind: 'askAi' as const }],
@@ -159,9 +166,9 @@ it('reads the shown text of a Note again only after that Note changed', () => {
   const escaped = card('escaped', 'Escaped', String.raw`snake\_case`, 1)
   const search = (cards: Card[], query: string) =>
     queryBoardSearchIndex(createBoardSearchIndex({ cards, connections: [], outputs: [], runs: [] }), query).count
+  vi.mocked(rewriteMarkdownProse).mockClear()
   const [{ normalizedText }] = createBoardSearchIndex({ cards: [plain], connections: [], outputs: [], runs: [] }).entries
   expect(normalizedText.split('code')).toHaveLength(2)
-  vi.mocked(rewriteMarkdownProse).mockClear()
   vi.mocked(unescapeMarkdownPunctuation).mockClear()
   expect(search([plain, escaped], 'snake_case')).toBe(1)
   expect(search([{ ...plain, position: { x: 5, y: 5 } }, { ...escaped, position: { x: 5, y: 5 } }], 'snake_case')).toBe(1)
