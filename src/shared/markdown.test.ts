@@ -3,6 +3,7 @@ import {
   isDirectMarkdownHref,
   linkLocalFiles,
   localFileTarget,
+  markdownProseOnly,
   neutralizeUnsafeMarkdownLinks,
   normalizeMarkdownTransport,
   renderMarkdown,
@@ -319,6 +320,40 @@ describe('renderMarkdown', () => {
     [String.raw`[a](\<data:x\>)`, '[a](&lt;data:x&gt;)'],
   ])('reads an address in angle brackets without them: %s', (markdown, html) => {
     expect(renderMarkdown(markdown)).toBe(`<p>${html}</p>`)
+  })
+
+  it.each([
+    ['two items', '\\- a\n\\* b', '- a\n* b'],
+    ['items with numbers', '\\+ a\n12\\. b', '+ a\n12. b'],
+    ['old line ends', 'R\r\n\\- a\r\n\\- b\r\n', 'R\r\n- a\r\n- b\r\n'],
+    ['one item below a line', 'R\n\\* a', 'R\n* a'],
+    ['items that are moved in', 'R\n  \\- a\n    \\- b', 'R\n  - a\n    - b'],
+    ['items with code', '`x`\n\\- `y`\n1\\. `z`', '`x`\n- `y`\n1. `z`'],
+    ['items between empty lines', 'a\n\n\\- b\n\\- c\n\nd', 'a\n\n- b\n- c\n\nd'],
+  ])('restores list signs that arrived escaped: %s', (_name, markdown, expected) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(expected)
+  })
+
+  it.each([
+    ['one line', '\\- a', '<p>- a</p>'],
+    ['a number', '1\\. a', '<p>1. a</p>'],
+    ['lines of one paragraph', 'Buy  \n\\- milk  \n\\- eggs', '<p>Buy<br />- milk<br />- eggs</p>'],
+    ['numbers in one paragraph', 'Do  \n1\\. one  \n2\\. two', '<p>Do<br />1. one<br />2. two</p>'],
+    ['lines with a backslash at the end', 'Buy\\\n\\- milk\\\n\\- eggs', '<p>Buy<br />- milk<br />- eggs</p>'],
+    ['lines with old line ends', 'Buy  \r\n\\- milk  \r\n\\- eggs', null],
+    ['paragraphs', '\\- a\n\n\\* b\n\n1\\. c', '<p>- a</p>\n<p>* b</p>\n<p>1. c</p>'],
+    ['a line in a list item', '* a\n  \\- b', '<ul>\n<li>a</li>\n</ul>\n<p>- b</p>'],
+    ['a line in a numbered item', '1. a\n   \\- b', '<ol>\n<li>a</li>\n</ol>\n<p>- b</p>'],
+    ['a line in a nested list item', '* a\n  * b\n    \\- c', null],
+    ['lines in a list item', '* a\n  \\- b  \n  \\- c', null],
+    ['a line below a line with a bar', '| a\n\\- b', '<p>| a - b</p>'],
+    ['a line above a code block', '\\- a\n\n```\n\\- b\n```', '<p>- a</p>\n<pre><code>\\- b</code></pre>'],
+    ['a line directly above a code block', '\\- a\n```\n\\- b\n```', '<p>- a</p>\n<pre><code>\\- b</code></pre>'],
+    ['a star directly before a word', 'a \\* b\n\\*c\\* d', '<p>a * b *c* d</p>'],
+    ['a space in front', '&#x20;\\- a', null],
+  ])('leaves list signs that the user typed: %s', (_name, markdown, shown) => {
+    expect(normalizeMarkdownTransport(markdown)).toBe(markdown.replace('&#x20;', ' '))
+    if (shown) expect(renderMarkdown(markdown)).toBe(shown)
   })
 
   it('renders escaped opening brackets as literal brackets without a visible slash', () => {
@@ -662,6 +697,26 @@ describe('links to files on this computer', () => {
     expect(linkLocalFiles('[odd](\ud800.md)')).toBe('[odd](\ud800.md)')
     expect(localFileTarget('https://example.org')).toBeUndefined()
     expect(localFileTarget('#ai-file=%E0%A4%A')).toBeUndefined()
+  })
+})
+
+describe('the lines that are code', () => {
+  it.each([
+    ['a plus sign directly below text', 'a\n+ ~~~\n  x', 'a\n     \n   '],
+    ['a number with a bracket directly below text', 'a\n1) ~~~\n   x', 'a\n      \n    '],
+    ['a quote sign that is moved in by 3 spaces', '   > ~~~\n> x', '        \n   '],
+    ['a list number with 9 digits', '123456789. ~~~\n           x', '              \n            '],
+    ['a list sign alone directly below text', 'a\n*\n  ~~~\nx', 'a\n*\n     \n '],
+  ])('follow %s', (_name, markdown, prose) => {
+    expect(markdownProseOnly(markdown)).toBe(prose)
+  })
+
+  it.each([
+    ['a quote sign that is moved in by 4 spaces', '    > ~~~\nx'],
+    ['a list number with 10 digits', '1234567890. ~~~\nx'],
+    ['a list number other than 1 directly below text', 'a\n2. ~~~\n   x'],
+  ])('do not start after %s', (_name, markdown) => {
+    expect(markdownProseOnly(markdown)).toBe(markdown)
   })
 })
 
