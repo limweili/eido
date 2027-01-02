@@ -79,10 +79,10 @@ export function createCodexHarnessProtocol(options: Readonly<{
       cwd: options.cwd,
       ...approvals,
       sandbox: options.workspaceRoots?.length ? 'workspace-write' : 'read-only',
-      ...(options.ignoreProjectInstructions || options.boardTools ? { config: {
+      config: {
         ...(options.ignoreProjectInstructions ? { project_doc_max_bytes: 0 } : {}),
-        ...(options.boardTools ? { mcp_servers: codexServers(options.boardTools) } : {}),
-      } } : {}),
+        mcp_servers: codexServers(options.boardTools),
+      },
       ...(options.threadId
         ? { threadId: options.threadId, excludeTurns: true }
         : { ephemeral: !options.persistSession }),
@@ -438,16 +438,16 @@ function deniedServerRequest(method: string): JsonRecord | undefined {
   }
 }
 
-function codexServers({ url, key }: BoardTools): JsonRecord {
+function codexServers(boardTools?: BoardTools): JsonRecord {
   return {
     eido: { command: 'eido', args: ['mcp'], enabled: false },
-    [BOARD_TOOLS_SERVER_NAME]: {
-      url,
-      http_headers: { Authorization: `Bearer ${key}` },
+    ...(boardTools ? { [BOARD_TOOLS_SERVER_NAME]: {
+      url: boardTools.url,
+      http_headers: { Authorization: `Bearer ${boardTools.key}` },
       startup_timeout_sec: 30,
       tool_timeout_sec: 86_400,
       default_tools_approval_mode: 'approve',
-    },
+    } } : {}),
   }
 }
 

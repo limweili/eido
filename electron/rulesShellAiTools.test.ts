@@ -53,8 +53,8 @@ describe('starting the AI tool a person chose', () => {
   })
 
   it.each([
-    ['ignores instructions that an AI saved in the private Board folder', undefined, { project_doc_max_bytes: 0 }],
-    ['follows the instructions in a folder the person chose', workspaceId, undefined],
+    ['ignores instructions that an AI saved in the private Board folder', undefined, { project_doc_max_bytes: 0, mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } }],
+    ['follows the instructions in a folder the person chose', workspaceId, { mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } }],
   ])('%s', async (_rule, chosen, config) => {
     const tool = toolProcess()
     const run = start({

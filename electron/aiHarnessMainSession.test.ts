@@ -969,6 +969,22 @@ describe('installed AI harness main session', () => {
     } finally { await session.close() }
   })
 
+  it('keeps a run that does not name its Board away from every Board', async () => {
+    let env: NodeJS.ProcessEnv | undefined
+    const spawnProcess = vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      env = options.env
+      const child = fakeChild()
+      complete(child, { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
+      return child
+    })
+    const { event, target } = trustedRenderer()
+    const session = createInstalledAiHarnessMainSession({ target, spawnProcess: spawnProcess as never })
+    try {
+      await expect(session.route(event, [createAiHarnessRunRequest('antigravity', 'agy', 'default', 'medium', 'Prompt', [])])).resolves.toEqual({ ok: true, text: 'done' })
+      expect(env).toMatchObject({ EIDO_BOARD_RUN: '1' })
+    } finally { await session.close() }
+  })
+
   describe.each([
     ['darwin', '/Projects/Main folder', '/Library/Notes [v1]', '//Library/Notes \\[v1\\]/**', '/Eido/board-files'],
     ['win32', 'C:\\Projects\\Main folder', 'D:\\Library\\Notes [v1]', '//d/Library/Notes \\[v1\\]/**', 'C:\\Eido\\board-files'],
@@ -977,7 +993,7 @@ describe('installed AI harness main session', () => {
       const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
       const child = fakeChild()
       let input = ''
-      let launched: { args: string[]; cwd: string } | undefined
+      let launched: { args: string[]; cwd: string; env: NodeJS.ProcessEnv } | undefined
       child.stdin.on('data', (chunk) => {
         input += String(chunk)
         for (const [id, result] of [[1, { userAgent: 'eido/0.178.0 (Windows)' }], [2, { thread: { id: 's' } }]] as const) {
@@ -985,8 +1001,8 @@ describe('installed AI harness main session', () => {
         }
         if (String(chunk).includes('"id":3,')) child.emit('close', 1)
       })
-      const spawnProcess = vi.fn((_command: string, args: string[], options: { cwd: string }) => {
-        launched = { args, cwd: options.cwd }
+      const spawnProcess = vi.fn((_command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => {
+        launched = { args, cwd: options.cwd, env: options.env }
         if (harness === 'claude-code') complete(child, { type: 'result', subtype: 'success', result: 'done' })
         if (harness === 'antigravity') complete(child, { event: 'result', result: { status: 'SUCCESS', response: 'done' } })
         return child
@@ -1030,6 +1046,13 @@ describe('installed AI harness main session', () => {
       expect(args).not.toContain('--add-dir')
       expect(settings.permissions.allow).toContain(`read_file(${reference})`)
       expect(settings.permissions.deny).toEqual([`write_file(${reference})`])
+    })
+
+    it.each(['claude-code', 'codex', 'antigravity'] as const)('keeps %s away from the other Boards, also without Board tools', async (harness) => {
+      const { env, thread } = await launch(harness, { editable: [editable], readOnly: [reference] })
+      expect(env).toMatchObject({ EIDO_BOARD_RUN: '1' })
+      expect(env).not.toHaveProperty('EIDO_BOARD_KEY')
+      if (harness === 'codex') expect(thread.config.mcp_servers).toEqual({ eido: { command: 'eido', args: ['mcp'], enabled: false } })
     })
 
     it('keeps the folder out of the places Codex can write, in a sandbox that also stops deletes on Windows', async () => {
@@ -1079,7 +1102,7 @@ describe('installed AI harness main session', () => {
       const codex = await launch('codex', roots)
       expect(codex.cwd).toBe(boardFiles)
       expect(codex.turn.sandboxPolicy.writableRoots).toEqual([boardFiles])
-      expect(codex.thread.config).toEqual({ project_doc_max_bytes: 0 })
+      expect(codex.thread.config).toEqual({ project_doc_max_bytes: 0, mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } })
     })
   })
 

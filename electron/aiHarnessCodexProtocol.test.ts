@@ -33,6 +33,7 @@ describe('Codex app-server protocol', () => {
     expect(h.write.mock.calls.map(([message]) => message.method)).toEqual(['initialize', 'initialized', 'thread/start', 'turn/start'])
     expect(h.write.mock.calls[2]![0]).toEqual({ id: 2, method: 'thread/start', params: {
       model: 'gpt-test', cwd: '/synthetic', approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true,
+      config: { mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } },
     } })
     expect(h.write.mock.calls[3]![0]).toEqual({ id: 3, method: 'turn/start', params: {
       threadId: 'thread-1', model: 'gpt-test', cwd: '/synthetic', approvalPolicy: 'never',
@@ -44,7 +45,13 @@ describe('Codex app-server protocol', () => {
   it.each([undefined, 'thread-1'])('never takes a file another AI saved as instructions (thread: %s)', (threadId) => {
     const h = harness({ threadId, ignoreProjectInstructions: true })
     h.open()
-    expect(h.write.mock.calls[2]![0].params.config).toEqual({ project_doc_max_bytes: 0 })
+    expect(h.write.mock.calls[2]![0].params.config).toEqual({ project_doc_max_bytes: 0, mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } })
+  })
+
+  it.each([undefined, 'thread-1'])('turns off the Eido server that opens every Board, also without Board tools (thread: %s)', (threadId) => {
+    const h = harness({ threadId })
+    h.open()
+    expect(h.write.mock.calls[2]![0].params.config).toEqual({ mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } })
   })
 
   it('resumes only the exact thread and avoids receiving its transcript', () => {
@@ -52,6 +59,7 @@ describe('Codex app-server protocol', () => {
     h.open()
     expect(h.write.mock.calls[2]![0]).toEqual({ id: 2, method: 'thread/resume', params: {
       threadId: 'thread-1', excludeTurns: true, cwd: '/synthetic', approvalPolicy: 'never', sandbox: 'read-only',
+      config: { mcp_servers: { eido: { command: 'eido', args: ['mcp'], enabled: false } } },
     } })
     const wrong = harness({ threadId: 'different-thread', persistSession: true })
     wrong.open()

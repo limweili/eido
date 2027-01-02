@@ -20,7 +20,7 @@ import { createStandaloneProfileMcpBridge } from './profileMcpLiveBridge'
 import { runProfileMcpStdio } from './profileMcpStdio'
 
 const PROOF_ROOT = '--eido-profile-proof-root='
-const ONE_BOARD_ONLY = 'This agent works on the Board its Card is on. Use the eido_board tools instead of the eido command.\n'
+const ONE_BOARD_ONLY = 'An agent in a Card cannot use the eido command. To work on the Board of the Card, use the eido_board tools if you have them.\n'
 const MCP_HELP = `Usage: eido mcp [options]
 Serve 12 Eido tools over stdio. Use the live app or open the existing Profile headlessly.
 

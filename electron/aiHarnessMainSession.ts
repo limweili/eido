@@ -418,7 +418,10 @@ const runHarness = (
         useAcp, asks, boardTools,
       }), {
         cwd,
-        env: asks ? runEnvironment(env, boardTools) : env,
+        env: {
+          ...(asks ? runEnvironment(env, boardTools) : env),
+          [EIDO_BOARD_RUN_VARIABLE]: '1',
+        },
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         detached: process.platform !== 'win32',
@@ -625,7 +628,6 @@ function runEnvironment(env: NodeJS.ProcessEnv, boardTools?: BoardTools): NodeJS
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     ...(boardTools ? {
       [BOARD_KEY_VARIABLE]: boardTools.key,
-      [EIDO_BOARD_RUN_VARIABLE]: '1',
       MCP_TOOL_TIMEOUT: NO_TOOL_LIMIT_MS,
       CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: NO_TOOL_LIMIT_MS,
       NO_PROXY: direct,
