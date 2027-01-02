@@ -591,6 +591,7 @@ export const words = {
   cliMcpConnecting: 'Connecting',
   cliMcpConnected: 'Connected',
   cliMcpConnectFailed: 'Eido could not connect. Try the command below in Terminal.',
+  cliMcpPowerShell: 'Use PowerShell for this command, not Command Prompt.',
   cliMcpCopyCommand: 'Copy command',
   cliMcpCopyJson: 'Copy JSON',
   cliMcpCopyFailed: 'Select the text and copy it by hand.',

@@ -219,12 +219,13 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
   const next = !commandReady ? 1 : !canTest ? 2 : !verified ? 3 : null
   const primary = disabled ? null : next
   const command = snapshot?.cliInvokeCommand ?? ''
-  const snippet = selected === 'claude-code' ? formatClaudeCodeConnectCommand(command)
-    : selected === 'codex' ? formatCodexConnectCommand(command)
-    : selected === 'antigravity' ? formatAntigravityConnectCommand((installed && snapshot.cliCommandPath) || command)
+  const platform = snapshot?.platform ?? 'unknown'
+  const snippet = selected === 'claude-code' ? formatClaudeCodeConnectCommand(command, platform)
+    : selected === 'codex' ? formatCodexConnectCommand(command, platform)
+    : selected === 'antigravity' ? formatAntigravityConnectCommand((installed && snapshot.cliCommandPath) || command, platform)
     : formatGenericMcpJsonConfig(command)
   const connection = feedback?.kind === 'connect' && feedback.client === selected ? feedback : null
-  const replaces = selected === 'antigravity' && (!!client?.detail || connection?.ok === false)
+  const replaces = selected === 'antigravity' && (connected || !!client?.detail || connection?.ok === false)
 
   return (
     <div className="cli-mcp">
@@ -314,6 +315,7 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
             )}
             <Result feedback={connection} />
             {replaces && <span className="t-hint" role="status">{words.cliMcpAntigravityReplaces}</span>}
+            {client && platform === 'win32' && <span className="t-hint">{words.cliMcpPowerShell}</span>}
             <CopyWell
               key={selected + snippet}
               text={snippet}

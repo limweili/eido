@@ -36,16 +36,21 @@ const testResult = { ok: true, message: 'Ready.', route: 'active-owner', toolCou
 describe('copyable MCP commands', () => {
   const bundle = '/Applications/Eido Shell Proof.app/Contents/Resources/bin/eido'
   it.each([
-    ['eido', 'eido'],
-    ['/usr/local/bin/eido', '/usr/local/bin/eido'],
-    [bundle, `'${bundle}'`],
-    ['/tmp/$(app);&/eido', "'/tmp/$(app);&/eido'"],
-    ["/tmp/Eido's $app (test);&/eido", "'/tmp/Eido'\\''s $app (test);&/eido'"],
-    ['  ', 'eido'],
-  ])('passes %s as one shell argument', (command, quoted) => {
-    expect(formatClaudeCodeConnectCommand(command)).toBe(`claude mcp add --scope user eido -- ${quoted} mcp`)
-    expect(formatCodexConnectCommand(command)).toBe(`codex mcp add eido -- ${quoted} mcp`)
-    expect(formatAntigravityConnectCommand(command)).toBe(`agy mcp add eido -- ${quoted} mcp`)
+    ['darwin', 'eido', 'eido'],
+    ['darwin', '/usr/local/bin/eido', '/usr/local/bin/eido'],
+    ['darwin', bundle, `'${bundle}'`],
+    ['linux', '/tmp/$(app);&/eido', "'/tmp/$(app);&/eido'"],
+    ['linux', "/tmp/Eido's $app (test);&/eido", "'/tmp/Eido'\\''s $app (test);&/eido'"],
+    ['unknown', '  ', 'eido'],
+    ['unknown', "/tmp/Eido's/eido", "'/tmp/Eido'\\''s/eido'"],
+    ['win32', 'eido', 'eido'],
+    ['win32', 'C:\\Program Files\\Eido\\eido.exe', "'C:\\Program Files\\Eido\\eido.exe'"],
+    ['win32', "C:\\Users\\O'Test $app\\eido.exe", "'C:\\Users\\O''Test $app\\eido.exe'"],
+    ['win32', 'C:\\\u2018\u2019\u201A\u201B\\eido.exe', "'C:\\\u2018\u2018\u2019\u2019\u201A\u201A\u201B\u201B\\eido.exe'"],
+  ] as const)('on %s, passes %s as one shell argument', (platform, command, quoted) => {
+    expect(formatClaudeCodeConnectCommand(command, platform)).toBe(`claude mcp add --scope user eido -- ${quoted} mcp`)
+    expect(formatCodexConnectCommand(command, platform)).toBe(`codex mcp add eido -- ${quoted} mcp`)
+    expect(formatAntigravityConnectCommand(command, platform)).toBe(`agy mcp add eido -- ${quoted} mcp`)
   })
 })
 

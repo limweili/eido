@@ -118,23 +118,27 @@ export function getEidoCliMcpBridge(): EidoCliMcpBridge | null {
   return bridge as EidoCliMcpBridge
 }
 
-function shellCommand(cliInvokeCommand: string): string {
+type Platform = EidoCliMcpSetupSnapshot['platform']
+
+function shellCommand(cliInvokeCommand: string, platform: Platform): string {
   const command = cliInvokeCommand.trim() ? cliInvokeCommand : 'eido'
-  return /^[A-Za-z0-9_./:@+-]+$/.test(command) ? command : `'${command.replace(/'/g, "'\\''")}'`
+  if (/^[A-Za-z0-9_./:@+-]+$/.test(command)) return command
+  const escaped = platform === 'win32' ? command.replace(/['\u2018-\u201B]/g, '$&$&') : command.replace(/'/g, "'\\''")
+  return `'${escaped}'`
 }
 
-export function formatClaudeCodeConnectCommand(cliInvokeCommand: string): string {
-  const command = shellCommand(cliInvokeCommand)
+export function formatClaudeCodeConnectCommand(cliInvokeCommand: string, platform: Platform): string {
+  const command = shellCommand(cliInvokeCommand, platform)
   return `claude mcp add --scope user eido -- ${command} mcp`
 }
 
-export function formatCodexConnectCommand(cliInvokeCommand: string): string {
-  const command = shellCommand(cliInvokeCommand)
+export function formatCodexConnectCommand(cliInvokeCommand: string, platform: Platform): string {
+  const command = shellCommand(cliInvokeCommand, platform)
   return `codex mcp add eido -- ${command} mcp`
 }
 
-export function formatAntigravityConnectCommand(cliInvokeCommand: string): string {
-  const command = shellCommand(cliInvokeCommand)
+export function formatAntigravityConnectCommand(cliInvokeCommand: string, platform: Platform): string {
+  const command = shellCommand(cliInvokeCommand, platform)
   return `agy mcp add eido -- ${command} mcp`
 }
 
