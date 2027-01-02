@@ -59,6 +59,7 @@ async function createBoard(page: Page, count = 1) {
       skills: async () => [{ name: 'review', description: 'Review an outline' }],
       locate: async () => null,
       previewBoardFile: async () => null,
+      showPage: async () => null,
       openFile: async () => true,
       preview: async (id, path, root) => {
         if (root === other.id && path === 'poster.md' && [grant([folder, other]).workspaceId, other.id].includes(id)) {
@@ -1037,7 +1038,7 @@ test('the side preview resizes across a page and the Board without closing', asy
   await page.evaluate(() => {
     Object.assign(window.eidoWorkspaces!, {
       locate: async (_id: string, target: string) => ({ folderId: '00000000-0000-4000-8000-000000000000', path: target }),
-      previewBoardFile: async () => ({ name: 'page.html', kind: 'html', content: '<h1>Storyboard</h1>' }),
+      previewBoardFile: async () => ({ name: 'page.html', kind: 'markdown', content: '# Storyboard\n\n' + 'A scene. '.repeat(2_000) }),
     })
     Object.assign(window.eidoAiHarness!, { run: async () => ({ ok: true, text: 'Saved as [page.html](page.html).' }) })
   })
@@ -1046,7 +1047,7 @@ test('the side preview resizes across a page and the Board without closing', asy
   await link.click()
   const preview = page.getByRole('dialog', { name: 'page.html' })
   const edge = preview.getByRole('separator', { name: 'Resize side panel' })
-  await expect(preview.frameLocator('iframe').getByRole('heading', { name: 'Storyboard' })).toBeVisible()
+  await expect(preview.getByRole('heading', { name: 'Storyboard' })).toBeVisible()
   const width = async () => (await preview.boundingBox())!.width
   const boardWidth = async () => (await page.locator('.board-wrap').boundingBox())!.width
   const drag = async (by: number) => {
@@ -1077,6 +1078,31 @@ test('the side preview resizes across a page and the Board without closing', asy
   await expect.poll(width).toBe(1280 - 384)
   await edge.dblclick({ position: { x: 2, y: 200 } })
   await expect.poll(width).toBeCloseTo(initial, 0)
+})
+
+test('a side preview that is kept open stays while the Board is used, until it is closed', async ({ page }) => {
+  const card = await createBoard(page)
+  await page.evaluate(() => {
+    Object.assign(window.eidoWorkspaces!, {
+      locate: async (_id: string, target: string) => ({ folderId: '00000000-0000-4000-8000-000000000000', path: target }),
+      previewBoardFile: async () => ({ name: 'plan.md', kind: 'markdown', content: '# Plan' }),
+    })
+    Object.assign(window.eidoAiHarness!, { run: async () => ({ ok: true, text: 'Saved as [plan.md](plan.md).' }) })
+  })
+  await send(card, 'Write the plan')
+  const link = card.getByRole('link', { name: 'plan.md' })
+  const preview = page.getByRole('dialog', { name: 'plan.md' })
+  const keep = preview.getByRole('button', { name: 'Keep open' })
+  await link.click()
+  await keep.click()
+  await expect(keep).toHaveAttribute('aria-pressed', 'true')
+  await page.mouse.click(5, 300)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (window as unknown as RoomWindow).__eido.setState({ cards: [] }))
+  await expect(card).toHaveCount(0)
+  await expect(preview.getByRole('heading', { name: 'Plan', exact: true })).toBeVisible()
+  await keep.press('Escape')
+  await expect(preview).toHaveCount(0)
 })
 
 test('a quote routes only its new mention and a side thread uses the same flat history with its own draft', async ({ page }) => {

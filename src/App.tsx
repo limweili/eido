@@ -3,6 +3,7 @@ import { ReactFlowProvider, useReactFlow, type Viewport } from '@xyflow/react'
 import { AlertTriangle, ChevronDown, MoreHorizontal } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { Board } from './canvas/Board'
+import { SidePreviewHost } from './canvas/SidePreviewHost'
 import { BoardsPopover } from './canvas/BoardsPopover'
 import { EarlierCopyRow } from './canvas/EarlierCopies'
 import { MakeRoom } from './canvas/MakeRoom'
@@ -165,6 +166,7 @@ export default function App() {
         triggerRef={ideaPillRef}
         onClose={() => setIdeaManagerOpen(false)}
       />
+      <SidePreviewHost />
       <UpdateSurfaces />
     </ReactFlowProvider>
   )

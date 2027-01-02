@@ -35,12 +35,12 @@ function shortName(file: string): string | undefined {
   return name.includes('~') ? name : undefined
 }
 
-async function drawPage(use: (source: ReportPageSource) => Promise<void>) {
+async function openPage(use: (source: ReportPageSource) => Promise<void>) {
   const openFile = vi.fn(async () => {})
   const service = createWorkspaceService({
     root: path.join(root, 'state'), filesRoot: path.join(root, 'files'), homeDirectory: path.join(root, 'home'),
     chooseDirectory: async () => folder, openFile,
-    renderPage: async (_html, source) => { await use(source!); return '<p>Drawn</p>' },
+    showPage: async (_html, source) => { await use(source!); return 'report://page' },
   })
   await writeFile(path.join(folder, 'page.html'), '<script></script>')
   const { workspaceId, folders } = await service.addBoardFolder('board')
@@ -59,7 +59,7 @@ describe('other names for a blocked file', () => {
     if (!page || names.some(name => !name)) return context.skip()
     const [secret, hidden, hiddenFolder] = names as string[]
     const seen: unknown[] = []
-    const { service, folderId, openFile } = await drawPage(async source => {
+    const { service, folderId, openFile } = await openPage(async source => {
       for (const name of [secret, hidden, path.join(hiddenFolder, 'hidden.css'), 'long ordinary name.css']) {
         seen.push((await source.read(path.join(folder, name), 100))?.bytes.toString() ?? null)
       }
@@ -76,7 +76,7 @@ describe('other names for a blocked file', () => {
       await writeFile(path.join(place, 'logo.png'), path.basename(place))
     }
     const seen: unknown[] = []
-    await drawPage(async source => {
+    await openPage(async source => {
       const read = async () => (await source.read(path.join(folder, 'art', 'logo.png'), 100))?.bytes.toString() ?? null
       seen.push(await read())
       beforeOpen.run = async () => {
@@ -90,11 +90,11 @@ describe('other names for a blocked file', () => {
   })
 })
 
-describe('what a page may still read while it is drawn', () => {
+describe('what a page may still read while it is open', () => {
   it('keeps to the size it was given', async () => {
     const sizes: unknown[] = []
     await writeFile(path.join(folder, 'logo.png'), '12345')
-    await drawPage(async source => {
+    await openPage(async source => {
       for (const limit of [5, 4]) sizes.push((await source.read(path.join(folder, 'logo.png'), limit))?.bytes.length ?? null)
     })
     expect(sizes).toEqual([5, null])
@@ -110,13 +110,13 @@ describe('what a page may still read while it is drawn', () => {
     const service = createWorkspaceService({
       root: path.join(root, 'state'), filesRoot: path.join(root, 'files'), homeDirectory: path.join(root, 'home'),
       chooseDirectory: async () => choice, confirmEditing: async () => true,
-      renderPage: async (_html, source) => {
+      showPage: async (_html, source) => {
         expect(Object.keys(source!).sort()).toEqual(['path', 'read'])
         const read = async () => reads.push((await source!.read(path.join(reference, 'logo.png'), 100))?.bytes.toString() ?? null)
         await read()
         if (switchTo.readOnly !== undefined) await service.setBoardFolderAccess('board', readOnlyId, switchTo.readOnly)
         await read()
-        return '<p>Drawn</p>'
+        return 'report://page'
       },
     })
     await service.addBoardFolder('board')
@@ -125,33 +125,55 @@ describe('what a page may still read while it is drawn', () => {
     const readOnlyId = folders.find(entry => entry.readOnly)!.id
     await writeFile(path.join((await service.boardFilesDirectory('board'))!, 'page.html'), '<script></script>')
     await writeFile(path.join(reference, 'page.html'), '<script></script>')
-    await expect(service.previewBoardFile('board', 'page.html')).resolves.toHaveProperty('rendered')
-    await expect(service.preview(workspaceId!, 'page.html', readOnlyId)).resolves.toHaveProperty('rendered')
+    await expect(service.previewBoardFile('board', 'page.html')).resolves.toHaveProperty('address')
+    await expect(service.preview(workspaceId!, 'page.html', readOnlyId)).resolves.toHaveProperty('address')
     expect(reads.splice(0)).toEqual(['reference', 'reference', 'reference', 'reference'])
     await expect(service.resolveWorkspaceRoots(workspaceId, 'board')).resolves.toEqual({ editable: [folder], readOnly: [reference] })
 
     switchTo.readOnly = false
-    await expect(service.previewBoardFile('board', 'page.html')).resolves.not.toHaveProperty('rendered')
+    await expect(service.previewBoardFile('board', 'page.html')).resolves.not.toHaveProperty('address')
     expect(reads).toEqual(['reference', null])
   })
 
-  it('stops reading and drops the drawing once a folder is taken off the Board', async () => {
+  it('keeps reading for an open page when one more folder is added to the Board', async () => {
+    let source: ReportPageSource | undefined
+    let choice = folder
+    const service = createWorkspaceService({
+      root: path.join(root, 'state'), filesRoot: path.join(root, 'files'), homeDirectory: path.join(root, 'home'),
+      chooseDirectory: async () => choice, showPage: async (_html, from) => { source = from; return 'report://page' },
+    })
+    await writeFile(path.join(folder, 'page.html'), '<p>Page</p>')
+    await writeFile(path.join(folder, 'logo.png'), 'logo')
+    const more = path.join(root, 'more')
+    await mkdir(more)
+    await writeFile(path.join(more, 'logo.png'), 'more')
+    const read = async (place: string) => (await source!.read(path.join(place, 'logo.png'), 100))?.bytes.toString() ?? null
+    const { workspaceId, folders } = await service.addBoardFolder('board')
+    await service.preview(workspaceId!, 'page.html', folders[0].id)
+    choice = more
+    await service.addBoardFolder('board')
+    expect([await read(folder), await read(more)]).toEqual(['logo', null])
+    await service.removeBoardFolder('board', folders[0].id)
+    expect(await read(folder)).toBeNull()
+  })
+
+  it('stops reading and drops the page once a folder is taken off the Board', async () => {
     const reads: boolean[] = []
     const service = createWorkspaceService({
       root: path.join(root, 'state'), filesRoot: path.join(root, 'files'), homeDirectory: path.join(root, 'home'),
       chooseDirectory: async () => folder,
-      renderPage: async (_html, source) => {
+      showPage: async (_html, source) => {
         const read = async () => reads.push(await source!.read(path.join(folder, 'logo.png'), 100) !== null)
         await read()
         await service.forgetBoardFolders('board')
         await read()
-        return '<p>Drawn</p>'
+        return 'report://page'
       },
     })
     await writeFile(path.join(folder, 'logo.png'), 'x')
     await service.addBoardFolder('board')
     await writeFile(path.join((await service.boardFilesDirectory('board'))!, 'page.html'), '<script></script>')
-    await expect(service.previewBoardFile('board', 'page.html')).resolves.not.toHaveProperty('rendered')
+    await expect(service.previewBoardFile('board', 'page.html')).resolves.not.toHaveProperty('address')
     expect(reads).toEqual([true, false])
   })
 })

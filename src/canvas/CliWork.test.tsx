@@ -6,18 +6,9 @@ import { startCliWork } from '../brain/cliWork'
 import { OverlayProvider } from '../ui/overlays'
 import { BOARD_FILES_ID } from '../../electron/workspaceBridgeContract'
 import { beginRoomTurn } from '../brain/roomInput'
-import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
 import { CliWork, OnceToolEnded, openReplyFile, StopTurn } from './CliWork'
-
-vi.mock('./cleanCliPage', async () => {
-  const { cleanedCliPage } = await import('./cliWorkDocuments')
-  return {
-    cleanCliPage: vi.fn((page: CliWorkDocument, done: (result: CleanedCliPage | null) => void) => {
-      done(cleanedCliPage(page))
-      return () => {}
-    }),
-  }
-})
+import { closeSidePreview } from './sidePreview'
+import { SidePreviewHost } from './SidePreviewHost'
 
 const folderId = '11111111-1111-4111-8111-111111111111'
 const fileRef = (path: string) => ({ folderId, path })
@@ -27,6 +18,7 @@ const readFirst = () => vi.advanceTimersByTime(1000)
 
 afterEach(() => {
   cleanup()
+  closeSidePreview()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   document.body.replaceChildren()
@@ -209,7 +201,7 @@ describe('native work and result preview', () => {
   it('leaves out the file button when the reply links the same file', () => {
     vi.stubGlobal('eidoWorkspaces', { preview: vi.fn(), boardFolders })
     render(<OverlayProvider><CliWork workKey="linked-file" ideaId="board" files={[fileRef('docs/report.md'), fileRef('notes.md')]}
-      text="Saved [the report](report.md)." /></OverlayProvider>)
+      text="Saved [the report](report.md)." /><SidePreviewHost /></OverlayProvider>)
     expect(screen.queryByRole('button', { name: 'report.md' })).toBeNull()
     expect(screen.getByRole('button', { name: 'notes.md' })).toBeInTheDocument()
   })
@@ -217,7 +209,7 @@ describe('native work and result preview', () => {
   it('keeps live activity on one row and separates read files from deliverables', () => {
     vi.stubGlobal('eidoWorkspaces', { preview: vi.fn(), boardFolders })
     const run = startCliWork('quiet-work', 'codex', 'workspace-id')
-    render(<OverlayProvider><CliWork workKey="quiet-work" text="" ideaId="board" files={[fileRef("private/report.md")]} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="quiet-work" text="" ideaId="board" files={[fileRef("private/report.md")]} /><SidePreviewHost /></OverlayProvider>)
     expect(screen.getByRole('status')).toHaveTextContent('Working')
     act(() => run.activity({ kind: 'file', label: 'Reading a file', path: 'private/source.md' }))
     expect(screen.getByRole('status')).toHaveTextContent('Reading source.md')
@@ -241,7 +233,7 @@ describe('native work and result preview', () => {
   })
 
   it('keeps short ordinary replies free of preview controls', () => {
-    render(<OverlayProvider><CliWork workKey="short-reply" text="Ready." /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="short-reply" text="Ready." /><SidePreviewHost /></OverlayProvider>)
     expect(screen.queryByRole('button')).toBeNull()
   })
 
@@ -253,7 +245,7 @@ describe('native work and result preview', () => {
       <a href="#ai-file=report.md" onClick={event => { event.preventDefault(); openReplyFile('linked', 'report.md', event.currentTarget) }}>the report</a>
       <a href="#ai-file=gone.md" onClick={event => { event.preventDefault(); openReplyFile('linked', 'gone.md', event.currentTarget) }}>a lost file</a>
       <CliWork workKey="linked" text="Saved." ideaId="board" />
-    </OverlayProvider>)
+    <SidePreviewHost /></OverlayProvider>)
     const trigger = screen.getByRole('link', { name: 'the report' })
     trigger.focus()
     fireEvent.click(trigger)
@@ -270,7 +262,7 @@ describe('native work and result preview', () => {
   })
 
   it('leaves a long reply in the chat without a second way to read it', () => {
-    render(<OverlayProvider><CliWork workKey="long-reply" text={'# A report\n' + 'The answer. '.repeat(80)} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="long-reply" text={'# A report\n' + 'The answer. '.repeat(80)} /><SidePreviewHost /></OverlayProvider>)
     expect(screen.queryByRole('button')).toBeNull()
   })
 
@@ -280,7 +272,7 @@ describe('native work and result preview', () => {
     const run = startCliWork('file-preview', 'codex', 'workspace-id')
     run.activity({ kind: 'edit', label: 'Wrote report', path: 'docs/report.md' })
     run.finish('done')
-    render(<OverlayProvider><CliWork workKey="file-preview" text="Done" ideaId="board" files={[fileRef("docs/report.md")]} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="file-preview" text="Done" ideaId="board" files={[fileRef("docs/report.md")]} /><SidePreviewHost /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'report.md' }))
     expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
     expect(preview).toHaveBeenCalledWith('current-set', 'docs/report.md', folderId)
@@ -292,7 +284,7 @@ describe('native work and result preview', () => {
     const files = ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(fileRef)
     const preview = vi.fn().mockResolvedValue({ kind: 'text', name: 'c.txt', content: 'Third file' })
     vi.stubGlobal('eidoWorkspaces', { preview, boardFolders })
-    render(<OverlayProvider><CliWork workKey="many-files" text="Done" ideaId="board" files={files} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="many-files" text="Done" ideaId="board" files={files} /><SidePreviewHost /></OverlayProvider>)
     expect(screen.getByRole('button', { name: 'a.txt' })).toBeVisible()
     expect(screen.queryByText('c.txt')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '+2 more' }))
@@ -301,12 +293,12 @@ describe('native work and result preview', () => {
     expect(preview).toHaveBeenCalledWith('current-set', 'c.txt', folderId)
   })
 
-  it('renders HTML artifacts in a sandbox with a source view', async () => {
-    render(<OverlayProvider><CliWork workKey="html-preview" text={'```html\n<h1>Report</h1>\n```'} /></OverlayProvider>)
+  it('runs a page from the answer in a closed frame, with a source view', async () => {
+    render(<OverlayProvider><CliWork workKey="html-preview" text={'```html\n<h1>Report</h1>\n```'} /><SidePreviewHost /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'Page 1' }))
     const frame = await within(screen.getByRole('dialog')).findByTitle('Page 1')
-    expect(frame).toHaveAttribute('sandbox', '')
-    expect(frame.getAttribute('srcdoc')).toContain("default-src 'none'")
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-forms allow-popups')
+    expect(frame).toHaveAttribute('srcdoc', '<h1>Report</h1>\n')
     fireEvent.click(screen.getByRole('button', { name: 'View code' }))
     expect(screen.getByLabelText('File contents')).toHaveTextContent('<h1>Report</h1>')
   })
@@ -318,7 +310,7 @@ describe('native work and result preview', () => {
     run.activity({ kind: 'file', label: 'Writing a file', path: 'drafts/outline.txt' })
     run.activity({ kind: 'file', label: 'Writing a file', path: 'drafts/captions.txt' })
     run.finish('done')
-    render(<OverlayProvider><CliWork workKey="several-files" text="Your drafts are ready." ideaId="board" files={[fileRef("drafts/outline.txt"), fileRef("drafts/captions.txt")]} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="several-files" text="Your drafts are ready." ideaId="board" files={[fileRef("drafts/outline.txt"), fileRef("drafts/captions.txt")]} /><SidePreviewHost /></OverlayProvider>)
     const trigger = screen.getByRole('button', { name: 'outline.txt' })
     expect(screen.getByRole('button', { name: 'captions.txt' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Open preview' })).not.toBeInTheDocument()
@@ -332,7 +324,7 @@ describe('native work and result preview', () => {
   it('restores a direct file link without a live work cache and resolves the current Board set', async () => {
     const preview = vi.fn().mockResolvedValue({ kind: 'markdown', name: 'report.md', content: '# Restored' })
     vi.stubGlobal('eidoWorkspaces', { preview, boardFolders })
-    render(<OverlayProvider><CliWork workKey="after-reload" ideaId="board" files={[fileRef('docs/report.md')]} text="Ready." /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="after-reload" ideaId="board" files={[fileRef('docs/report.md')]} text="Ready." /><SidePreviewHost /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'report.md' }))
     expect(await screen.findByRole('heading', { name: 'Restored' })).toBeInTheDocument()
     expect(preview).toHaveBeenCalledWith('current-set', 'docs/report.md', folderId)
@@ -342,7 +334,7 @@ describe('native work and result preview', () => {
     render(<OverlayProvider>
       <CliWork workKey="first-answer" text={'```html\n<h1>First draft</h1>\n```'} />
       <CliWork workKey="second-answer" text={'```html\n<h1>Second draft</h1>\n```'} />
-    </OverlayProvider>)
+    <SidePreviewHost /></OverlayProvider>)
     const triggers = screen.getAllByRole('button', { name: 'Page 1' })
     expect(triggers).toHaveLength(2)
     for (const [index, text] of ['First draft', 'Second draft'].entries()) {

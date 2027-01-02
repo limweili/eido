@@ -3,7 +3,8 @@ import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 export const WORKSPACE_BRIDGE_CHANNEL = 'eido:workspaces:v1' as const
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export const BOARD_FILES_ID = '00000000-0000-4000-8000-000000000000' as const
-export const MAX_RENDERED_PAGE = 24 * 1024 * 1024
+const MAX_PAGE_LENGTH = 1024 * 1024
+const PAGE_ADDRESS = /^report:\/\/page-[0-9a-f]{32}\//
 export type WorkspaceDescription = Readonly<{ id: string; name: string; readOnly?: true }>
 const FOLDER_REFUSALS = ['overlap', 'other-drive', 'network', 'hidden-share', 'protected', 'unchecked', 'silent', 'unusable'] as const
 export type FolderRefusal = typeof FOLDER_REFUSALS[number]
@@ -17,7 +18,7 @@ export type WorkspacePreview = Readonly<{
   kind: 'text' | 'markdown' | 'html' | 'image' | 'pdf'
   content: string
   name: string
-  rendered?: string
+  address?: string
 }>
 export type WorkspaceFileReference = Readonly<{ folderId: string; path: string }>
 export type WorkspaceOpenMode = 'browser' | 'folder'
@@ -26,6 +27,7 @@ export type WorkspaceRequest =
   | Readonly<{ version: 1; operation: 'describe'; id: string }>
   | Readonly<{ version: 1; operation: 'preview'; id: string; path: string; folderId: string }>
   | Readonly<{ version: 1; operation: 'previewBoardFile'; ideaId: string; path: string }>
+  | Readonly<{ version: 1; operation: 'showPage'; content: string }>
   | Readonly<{ version: 1; operation: 'locate'; ideaId: string; target: string }>
   | Readonly<{ version: 1; operation: 'openFile'; ideaId: string; folderId: string; path: string; mode: WorkspaceOpenMode }>
   | Readonly<{ version: 1; operation: 'skills'; provider: LocalHarnessId; workspaceId?: string }>
@@ -37,6 +39,7 @@ export type InstalledWorkspacesBridge = Readonly<{
   describe(id: string): Promise<WorkspaceDescription | null>
   preview(id: string, path: string, folderId: string): Promise<WorkspacePreview | null>
   previewBoardFile(ideaId: string, path: string): Promise<WorkspacePreview | null>
+  showPage(content: string): Promise<string | null>
   locate(ideaId: string, target: string): Promise<WorkspaceFileReference | null>
   openFile(ideaId: string, file: WorkspaceFileReference, mode: WorkspaceOpenMode): Promise<boolean>
   skills(provider: LocalHarnessId, workspaceId?: string): Promise<readonly WorkspaceSkill[]>
@@ -77,6 +80,10 @@ export function assertWorkspaceRequest(value: unknown): WorkspaceRequest {
       if (exact(value, ['version', 'operation', 'ideaId', 'path']) && validWorkspaceBoardId(value.ideaId)
         && validPath(value.path)) return value as WorkspaceRequest
       break
+    case 'showPage':
+      if (exact(value, ['version', 'operation', 'content']) && typeof value.content === 'string'
+        && value.content.length <= MAX_PAGE_LENGTH) return value as WorkspaceRequest
+      break
     case 'locate':
       if (exact(value, ['version', 'operation', 'ideaId', 'target']) && validWorkspaceBoardId(value.ideaId)
         && validPath(value.target)) return value as WorkspaceRequest
@@ -107,6 +114,10 @@ export function createInstalledWorkspacesBridge(
     describe: async (id) => description(await invoke(assertWorkspaceRequest({ version: 1, operation: 'describe', id }))),
     preview: async (id, path, folderId) => filePreview(await invoke(assertWorkspaceRequest({ version: 1, operation: 'preview', id, path, folderId }))),
     previewBoardFile: async (ideaId, path) => filePreview(await invoke(assertWorkspaceRequest({ version: 1, operation: 'previewBoardFile', ideaId, path }))),
+    showPage: async (content) => {
+      const value = await invoke(assertWorkspaceRequest({ version: 1, operation: 'showPage', content }))
+      return value === null || pageAddress(value) ? value : denied()
+    },
     locate: async (ideaId, target) => {
       const value = await invoke(assertWorkspaceRequest({ version: 1, operation: 'locate', ideaId, target }))
       if (value === null) return null
@@ -132,10 +143,10 @@ export function createInstalledWorkspacesBridge(
 
 function filePreview(value: unknown): WorkspacePreview | null {
   if (value === null) return null
-  if (!record(value) || !exact(value, ['kind', 'content', 'name', ...(value.rendered === undefined ? [] : ['rendered'])])
+  if (!record(value) || !exact(value, ['kind', 'content', 'name', ...(value.address === undefined ? [] : ['address'])])
     || !['text', 'markdown', 'html', 'image', 'pdf'].includes(value.kind as string)
     || typeof value.content !== 'string' || value.content.length > 12 * 1024 * 1024
-    || (value.rendered !== undefined && (value.kind !== 'html' || typeof value.rendered !== 'string' || value.rendered.length > MAX_RENDERED_PAGE))
+    || (value.address !== undefined && (value.kind !== 'html' || !pageAddress(value.address)))
     || !validName(value.name)) return denied()
   return value as WorkspacePreview
 }
@@ -170,6 +181,9 @@ function description(value: unknown): WorkspaceDescription | null {
 function validId(value: unknown): value is string { return typeof value === 'string' && WORKSPACE_ID.test(value) }
 function validPath(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\0\r\n]/.test(value)
+}
+function pageAddress(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 16_384 && PAGE_ADDRESS.test(value)
 }
 function validName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 255 && !/[\\/\0\r\n]/.test(value)

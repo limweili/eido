@@ -687,58 +687,65 @@ describe('native workspace binding and preview', () => {
       await expect(current.previewBoardFile('b', 'report.html')).resolves.toMatchObject({ content: '<h1>B</h1>' })
     })
 
-    it('draws only pages that need a script, and shows the page as written when that fails', async () => {
-      const renderPage = vi.fn(async (html: string): Promise<string | undefined> => html.replace(/<script>.*<\/script>/, '<svg></svg>'))
+    it('opens every page live, and shows its code only when that fails', async () => {
+      const address = 'report://page'
+      const showPage = vi.fn(async (_html: string) => address)
       const current = createWorkspaceService({
-        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), renderPage,
+        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), showPage,
         chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home'),
       })
       const own = (await current.boardFilesDirectory('a'))!
-      const chart = '<h1>A</h1><script>draw()</script>'
-      await writeFile(path.join(own, 'chart.html'), chart)
-      await writeFile(path.join(own, 'plain.html'), '<h1>A</h1>')
+      const content = '<h1>A</h1><script>draw()</script>'
+      await writeFile(path.join(own, 'chart.html'), content)
       await writeFile(path.join(own, 'notes.md'), 'Use <script> here')
-      const chartPage = { kind: 'html', name: 'chart.html', content: chart }
-      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual({ ...chartPage, rendered: '<h1>A</h1><svg></svg>' })
-      for (const file of ['plain.html', 'notes.md']) await expect(current.previewBoardFile('a', file)).resolves.not.toHaveProperty('rendered')
-      expect(renderPage).toHaveBeenCalledTimes(1)
-      renderPage.mockResolvedValueOnce(undefined)
-      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(chartPage)
-      renderPage.mockRejectedValueOnce(Error('closed'))
-      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(chartPage)
+      const page = { kind: 'html', name: 'chart.html', content }
+      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual({ ...page, address })
+      await expect(current.previewBoardFile('a', 'notes.md')).resolves.not.toHaveProperty('address')
+      expect(showPage.mock.calls.map(([html]) => html)).toEqual([content])
+      showPage.mockRejectedValueOnce(Error('closed'))
+      await expect(current.previewBoardFile('a', 'chart.html')).resolves.toEqual(page)
+
+      await expect(current.showPage('<p>Answer</p>')).resolves.toBe(address)
+      expect(showPage.mock.lastCall).toEqual(['<p>Answer</p>'])
+      showPage.mockRejectedValueOnce(Error('closed'))
+      await expect(current.showPage('<p>Answer</p>')).resolves.toBeNull()
+      showPage.mockClear()
+      current.close()
+      await expect(current.showPage('<p>Answer</p>')).resolves.toBeNull()
+      expect(showPage).not.toHaveBeenCalled()
     })
 
-    it('gives a drawn page only the files in this Board’s folders', async () => {
+    it('gives a page only the files in this Board’s folders', async () => {
       const seen: Record<string, string | null> = {}
       const outside = path.join(await realpath(root), 'outside.png')
       const linked = await realpath(workspace)
-      const renderPage = vi.fn(async (_html: string, source?: ReportPageSource) => {
+      const showPage = vi.fn(async (_html: string, source?: ReportPageSource) => {
         const folder = path.dirname(source!.path)
         for (const file of [
-          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(linked, 'app.js'),
+          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(folder, 'next.html'), path.join(linked, 'app.js'),
           path.join(folder, 'gone.png'), path.join(folder, 'notes.md'), path.join(folder, '.hidden.png'),
           path.join(folder, 'credentials.js'), path.join(folder, 'folder.png'), path.join(folder, 'large.png'), outside,
         ]) {
           const asset = await source!.read(file, Infinity)
           seen[path.basename(file)] = asset && asset.mime + ' ' + asset.bytes.toString()
         }
-        return '<h1>Drawn</h1>'
+        return 'report://page'
       })
       const current = createWorkspaceService({
-        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), renderPage,
+        root: path.join(root, 'device-cache'), filesRoot: path.join(root, 'ai-files'), showPage,
         chooseDirectory: async () => workspace, homeDirectory: path.join(root, 'home'),
       })
       await current.addBoardFolder('a')
       const own = (await current.boardFilesDirectory('a'))!
       await writeFile(path.join(own, 'page.html'), '<img src="logo.png">')
-      for (const file of ['logo.png', 'tokens.css', '.hidden.png', 'credentials.js', 'notes.md']) await writeFile(path.join(own, file), file)
+      for (const file of ['logo.png', 'tokens.css', 'next.html', '.hidden.png', 'credentials.js', 'notes.md']) await writeFile(path.join(own, file), file)
       await writeFile(path.join(own, 'large.png'), Buffer.alloc(8 * 1024 * 1024 + 1))
       await mkdir(path.join(own, 'folder.png'))
       await writeFile(path.join(workspace, 'app.js'), 'app.js')
       await writeFile(outside, 'outside')
-      await expect(current.previewBoardFile('a', 'page.html')).resolves.toMatchObject({ rendered: '<h1>Drawn</h1>' })
+      await expect(current.previewBoardFile('a', 'page.html')).resolves.toMatchObject({ address: 'report://page' })
       expect(seen).toEqual({
-        'logo.png': 'image/png logo.png', 'tokens.css': 'text/css tokens.css', 'app.js': 'text/javascript app.js',
+        'logo.png': 'image/png logo.png', 'tokens.css': 'text/css tokens.css', 'next.html': 'text/html next.html', 'app.js': 'text/javascript app.js',
         'gone.png': null, 'notes.md': null, '.hidden.png': null, 'credentials.js': null, 'folder.png': null, 'large.png': null, 'outside.png': null,
       })
     })

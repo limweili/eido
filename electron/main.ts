@@ -121,7 +121,7 @@ import { createInstalledProfileSaveIdentity } from './profileSaveIdentity'
 import { createEidoProtocolHandler, EIDO_CONNECT_SRC, isEidoProviderRequest } from './protocol'
 import { drawAllTextForScreenReaders } from './screenReaderText'
 import { createWindowSecurityPolicy, isTrustedAppUrl } from './security'
-import { createSecureWebPreferences, EIDO_APP_URL, forbidPageNameLookups, registerEidoScheme } from './shellPolicy'
+import { createSecureWebPreferences, EIDO_APP_URL, forbidPageNameLookups, registerEidoSchemes } from './shellPolicy'
 import {
   createInstalledLinkPreviewMainSession,
   type InstalledLinkPreviewMainSession,
@@ -129,7 +129,8 @@ import {
 import { LINK_PREVIEW_BRIDGE_CHANNEL } from './linkPreviewContract'
 import { createLinkPreviewService } from './linkPreviewService'
 import { createElectronLocalHtmlPageCapturer } from './localHtmlPageCapturer'
-import { createReportPageRenderer } from './reportPageRenderer'
+import { createLivePages, LIVE_PAGE_PARTITION } from './livePages'
+import { confirmOpenLink } from './linkDialogs'
 import { createLocalHtmlPreviewService } from './localHtmlPreviewService'
 import { createLocalHtmlPreviewSourceStore } from './localHtmlPreviewSourceStore'
 import { startInstalledUpdater, type InstalledUpdater } from './installedUpdater'
@@ -149,7 +150,7 @@ type ProfileProofSecurity = Readonly<{
   requireGlobal: 'undefined'
   permissionState: 'denied'
   popupDenied: true
-  webviewCapability: 'undefined'
+  webviewCapability: 'function'
   connectSrc: typeof EIDO_CONNECT_SRC
 }>
 
@@ -227,7 +228,7 @@ function resolveInstalledProfile(argv: readonly string[]): ProfileInstallation {
 }
 
 function configurePrimaryBeforeReady(): void {
-  registerEidoScheme((schemes) => protocol.registerSchemesAsPrivileged(schemes))
+  registerEidoSchemes((schemes) => protocol.registerSchemesAsPrivileged(schemes))
   forbidPageNameLookups((name, value) => app.commandLine.appendSwitch(name, value))
 }
 
@@ -392,10 +393,16 @@ const startApplication = Effect.fnUntraced(function* (
     }),
     target: window.webContents,
   })
+  const livePages = createLivePages({
+    session: session.fromPartition(LIVE_PAGE_PARTITION),
+    confirmOpenLink: (url) => confirmOpenLink(window, url),
+    openExternal: (url) => shell.openExternal(url),
+  })
+  livePages.guard(window.webContents)
   const workspaces = createWorkspaceService({
     root: readOnly ? undefined : path.join(installation.userDataRoot, 'cli-workspaces'),
     filesRoot: readOnly ? undefined : path.join(installation.userDataRoot, 'ai-files'),
-    renderPage: createReportPageRenderer(),
+    showPage: livePages.show,
     protectedDirectories: [installation.userDataRoot, credentialInstallation.userDataRoot],
     beforeFolderChange: (ideaId, deleting) => installedAiHarnessSession?.beforeFolderChange(ideaId, deleting),
     chooseDirectory: async (readOnly) => {
@@ -503,7 +510,6 @@ const startApplication = Effect.fnUntraced(function* (
   })
 
   window.webContents.on('will-navigate', securityPolicy.preventNavigation)
-  window.webContents.on('will-attach-webview', securityPolicy.preventWebview)
   window.webContents.setWindowOpenHandler(securityPolicy.handleWindowOpen)
   window.webContents.on('did-navigate', () => installedAiHarnessSession?.cancelRuns())
   window.webContents.on('render-process-gone', (_event, details) => {
@@ -1136,7 +1142,7 @@ function readProfileProofRendererResult(
       || security.requireGlobal !== 'undefined'
       || security.permissionState !== 'denied'
       || security.popupDenied !== true
-      || security.webviewCapability !== 'undefined'
+      || security.webviewCapability !== 'function'
       || security.connectSrc !== EIDO_CONNECT_SRC) {
       throw new Error('Packaged Profile proof renderer security boundary failed')
     }

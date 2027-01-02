@@ -111,6 +111,15 @@ vi.mock('electron', async () => {
         setSpellCheckerEnabled: nothing,
         webRequest: { onBeforeRequest: nothing },
       },
+      fromPartition: () => ({
+        on: nothing,
+        enableNetworkEmulation: nothing,
+        setProxy: async () => {},
+        setPermissionCheckHandler: nothing,
+        setPermissionRequestHandler: nothing,
+        protocol: { handle: nothing },
+        webRequest: { onBeforeRequest: nothing },
+      }),
     },
   }
   return new Proxy(electron, {

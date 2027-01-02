@@ -1,36 +1,30 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { OverlayProvider } from '../ui/overlays'
-import { cleanCliPage } from './cleanCliPage'
-import type { CleanedCliPage, CliWorkDocument } from './cliWorkDocuments'
+import { OverlayProvider, useOverlayContract } from '../ui/overlays'
 import { CliWork } from './CliWork'
+import { closeSidePreview, keepSidePreview } from './sidePreview'
+import { SidePreviewHost } from './SidePreviewHost'
 
-vi.mock('./cleanCliPage', async () => {
-  const { cleanedCliPage } = await import('./cliWorkDocuments')
-  return {
-    cleanCliPage: vi.fn((page: CliWorkDocument, done: (result: CleanedCliPage | null) => void) => {
-      done(cleanedCliPage(page))
-      return () => {}
-    }),
-  }
-})
-
+const pageAddress = 'report://page-' + '0'.repeat(32) + '/'
 const folderId = '11111111-1111-4111-8111-111111111111'
 
 afterEach(() => {
   cleanup()
+  closeSidePreview()
+  keepSidePreview(false)
   vi.unstubAllGlobals()
   document.body.replaceChildren()
 })
 
-async function openPreview(path: string, document: object | null, openFile = vi.fn(async () => true)) {
+async function openPreview(path: string, document: object | null, openFile = vi.fn(async () => true), showPage = vi.fn(async (): Promise<string | null> => pageAddress)) {
   vi.stubGlobal('eidoWorkspaces', {
-    openFile, preview: vi.fn(async () => document),
+    openFile, preview: vi.fn(async () => document), showPage,
     boardFolders: async () => ({ workspaceId: 'current-set', folders: [{ id: folderId, name: 'Project' }] }),
   })
-  render(<OverlayProvider><CliWork workKey={path} text="Done" ideaId="board" files={[{ folderId, path }]} /></OverlayProvider>)
+  render(<OverlayProvider><CliWork workKey={path} text="Done" ideaId="board" files={[{ folderId, path }]} /><SidePreviewHost /></OverlayProvider>)
   fireEvent.click(screen.getByRole('button', { name: path }))
   await screen.findByRole('button', { name: 'Show in folder' })
   return openFile
@@ -43,6 +37,110 @@ it('stays open when a text drag ends outside it, and closes on a click outside',
   expect(screen.getByRole('button', { name: 'Close preview' })).toBeInTheDocument()
   fireEvent.click(document.body.appendChild(document.createElement('main')))
   expect(screen.queryByRole('button', { name: 'Close preview' })).toBeNull()
+})
+
+describe('keeping the side panel open', () => {
+  const plan = { kind: 'markdown', name: 'plan.md', content: '# Plan' }
+  const close = () => screen.queryByRole('button', { name: 'Close preview' })
+  const keep = () => screen.getByRole('button', { name: 'Keep open' })
+  const clickBoard = () => fireEvent.click(document.body.appendChild(document.createElement('main')))
+  const answer = (shown: boolean) => <OverlayProvider>{shown && <CliWork workKey="kept" ideaId="board" text="Done" files={[{ folderId, path: 'plan.md' }]} />}<SidePreviewHost /></OverlayProvider>
+
+  it('stays through clicks and Escape on the Board until the person closes it', async () => {
+    await openPreview('plan.md', plan)
+    expect(keep()).toHaveAttribute('aria-pressed', 'false')
+    await act(async () => { fireEvent.click(keep()) })
+    expect(keep()).toHaveAttribute('aria-pressed', 'true')
+    clickBoard()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(close()).toBeInTheDocument()
+    fireEvent.click(close()!)
+    expect(close()).toBeNull()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'plan.md' })).toHaveFocus())
+  })
+
+  it('closes on Escape inside the panel', async () => {
+    await openPreview('plan.md', plan)
+    await act(async () => { fireEvent.click(keep()) })
+    fireEvent.keyDown(keep(), { key: 'Escape' })
+    expect(close()).toBeNull()
+  })
+
+  it('leaves Escape to a page that the person uses in a kept panel, and closes an ordinary one', async () => {
+    await openPreview('sales.html', { kind: 'html', name: 'sales.html', content: '<p>Sales</p>', address: pageAddress })
+    const pressInPage = () => {
+      const view = document.querySelector<HTMLElement>('webview')!
+      view.tabIndex = -1
+      view.focus()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+    }
+    await act(async () => { fireEvent.click(keep()) })
+    const board = vi.fn()
+    window.addEventListener('keydown', board)
+    pressInPage()
+    expect(board).not.toHaveBeenCalled()
+    expect(close()).toBeInTheDocument()
+    keep().focus()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(board).toHaveBeenCalledOnce()
+    window.removeEventListener('keydown', board)
+    await act(async () => { fireEvent.click(keep()) })
+    pressInPage()
+    expect(close()).toBeNull()
+  })
+
+  it('cannot be used while a question covers it', async () => {
+    await openPreview('plan.md', plan)
+    await act(async () => { fireEvent.click(keep()) })
+    const Question = () => {
+      const ref = useRef<HTMLDivElement>(null)
+      const { overlayRoot, surfaceRef } = useOverlayContract({ dismissOnBackdrop: false, onDismiss() {}, initialFocusRef: ref })
+      return overlayRoot && <div ref={node => { ref.current = surfaceRef.current = node }} tabIndex={-1}>Question</div>
+    }
+    const panel = screen.getByRole('dialog', { name: 'plan.md' })
+    expect(panel).not.toHaveAttribute('inert')
+    cleanup()
+    render(<OverlayProvider><SidePreviewHost /><Question /></OverlayProvider>)
+    await waitFor(() => expect(document.querySelector('.cli-preview')).toHaveAttribute('inert'))
+  })
+
+  it('remembers the choice for the next file, and closes as before once it is let go', async () => {
+    await openPreview('plan.md', plan)
+    fireEvent.click(keep())
+    expect(localStorage.getItem('eido-side-preview-kept')).toBe('true')
+    fireEvent.click(close()!)
+    fireEvent.click(screen.getByRole('button', { name: 'plan.md' }))
+    await waitFor(() => expect(keep()).toHaveAttribute('aria-pressed', 'true'))
+    clickBoard()
+    expect(close()).toBeInTheDocument()
+    fireEvent.click(keep())
+    expect(localStorage.getItem('eido-side-preview-kept')).toBeNull()
+    clickBoard()
+    expect(close()).toBeNull()
+  })
+
+  it.each([[true, 1], [false, 0]])('when kept is %s, a Card that leaves the screen leaves %i panels', async (kept, panels) => {
+    vi.stubGlobal('eidoWorkspaces', {
+      openFile: vi.fn(), preview: async () => plan,
+      boardFolders: async () => ({ workspaceId: 'current-set', folders: [{ id: folderId, name: 'Project' }] }),
+    })
+    const { rerender } = render(answer(true))
+    fireEvent.click(screen.getByRole('button', { name: 'plan.md' }))
+    await screen.findByRole('heading', { name: 'Plan' })
+    if (kept) fireEvent.click(keep())
+    rerender(answer(false))
+    expect(screen.queryAllByRole('dialog')).toHaveLength(panels)
+    expect(screen.queryAllByRole('heading', { name: 'Plan' })).toHaveLength(panels)
+  })
+
+  it('still closes like a sheet in a narrow window', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+    keepSidePreview(true)
+    await openPreview('plan.md', plan)
+    expect(screen.queryByRole('button', { name: 'Keep open' })).toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(close()).toBeNull()
+  })
 })
 
 describe('opening a previewed file outside Eido', () => {
@@ -59,44 +157,64 @@ describe('opening a previewed file outside Eido', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('It may have moved')
   })
 
-  const frame = () => waitFor(() => document.querySelector('iframe')!.getAttribute('srcdoc')!)
   const content = '<h1>Sales</h1><script>draw()</script>'
+  const page = { kind: 'html', name: 'sales.html', content }
+  const view = () => document.querySelector('webview')
 
-  it('shows the drawn page without its script', async () => {
-    await openPreview('drawn.html', { kind: 'html', name: 'drawn.html', content, rendered: '<h1>Sales</h1><svg></svg><script>draw()</script>' })
-    expect(await frame()).toContain('<svg')
-    expect(await frame()).not.toContain('<script')
-    expect(screen.queryByText(/only show in a browser/)).toBeNull()
-  })
-
-  it('says when parts of a page need a browser', async () => {
-    await openPreview('failed.html', { kind: 'html', name: 'failed.html', content })
-    expect(await frame()).toContain('Sales')
-    expect(screen.getByText(/only show in a browser/)).toBeInTheDocument()
-  })
-
-  it('says so when a page takes too long to clean, and still offers its code and the browser', async () => {
-    let answer: ((result: CleanedCliPage | null) => void) | undefined
-    vi.mocked(cleanCliPage).mockImplementationOnce((_page, done) => { answer = done; return () => {} })
-    await openPreview('heavy.html', { kind: 'html', name: 'heavy.html', content })
-    expect(screen.getByText('Opening…')).toBeInTheDocument()
-    await waitFor(() => expect(answer).toBeDefined())
-    act(() => answer?.(null))
-    expect(screen.getByText('Eido can’t preview this page. Open it in a browser instead.')).toBeInTheDocument()
+  it('runs a page in its own sealed view, with nothing taken out', async () => {
+    await openPreview('sales.html', { ...page, address: pageAddress + 'C:/sales.html' })
+    expect(view()).toHaveAttribute('src', pageAddress + 'C:/sales.html')
+    expect(view()).toHaveAttribute('partition', 'report-page')
     expect(document.querySelector('iframe')).toBeNull()
+    expect(screen.queryByText(/need the internet/)).toBeNull()
+  })
+
+  it('keeps the running page while its code is shown', async () => {
+    await openPreview('sales.html', { ...page, address: pageAddress })
+    const running = view()
+    fireEvent.click(screen.getByRole('button', { name: 'View code' }))
+    expect(screen.getByText(content)).toBeInTheDocument()
+    expect(view()).toBe(running)
+    expect(running).toHaveAttribute('hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to preview' }))
+    expect(view()).toBe(running)
+    expect(running).not.toHaveAttribute('hidden')
+  })
+
+  it('says when parts of a page need the internet', async () => {
+    await openPreview('web.html', { ...page, content: '<script src="https://example.test/a.js"></script>', address: pageAddress })
+    expect(screen.getByText('Parts of this page need the internet. Open it in a browser to see them.')).toBeInTheDocument()
+  })
+
+  it('says so when Eido cannot run a page, and still offers its code and the browser', async () => {
+    let answer: ((address: string | null) => void) | undefined
+    const showPage = vi.fn(() => new Promise<string | null>(resolve => { answer = resolve }))
+    await openPreview('heavy.html', page, undefined, showPage)
+    expect(screen.getByText('Opening…')).toBeInTheDocument()
+    await act(async () => answer?.(null))
+    expect(screen.getByText('Eido can’t preview this page. Open it in a browser instead.')).toBeInTheDocument()
+    expect(document.querySelector('iframe, webview')).toBeNull()
     expect(screen.getByRole('button', { name: 'Open in browser' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'View code' }))
     expect(screen.getByText(content)).toBeInTheDocument()
   })
 
-  it('stops cleaning a page when its preview closes', async () => {
-    const stop = vi.fn()
-    const start = vi.fn(() => stop)
-    vi.mocked(cleanCliPage).mockImplementationOnce(start)
-    await openPreview('heavy.html', { kind: 'html', name: 'heavy.html', content })
-    await waitFor(() => expect(start).toHaveBeenCalled())
-    fireEvent.click(screen.getByRole('button', { name: 'Close preview' }))
-    expect(stop).toHaveBeenCalledOnce()
+  it.each(['render-process-gone', 'close'])('says when a page ended (%s), and starts it again', async end => {
+    await openPreview('sales.html', { ...page, address: pageAddress })
+    fireEvent(view()!, new Event(end))
+    expect(screen.getByText('This page stopped. It closed itself, or it did too much at once.')).toBeInTheDocument()
+    expect(view()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start again' }))
+    expect(view()).toHaveAttribute('src', pageAddress)
+  })
+
+  it('runs a page written inside the answer', async () => {
+    const showPage = vi.fn(async () => pageAddress)
+    vi.stubGlobal('eidoWorkspaces', { showPage })
+    render(<OverlayProvider><CliWork workKey="live-inline" text={'```html\n<h1>Report</h1>\n```'} /><SidePreviewHost /></OverlayProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Page 1' }))
+    await waitFor(() => expect(view()).toHaveAttribute('src', pageAddress))
+    expect(showPage.mock.calls).toEqual([['<h1>Report</h1>\n']])
   })
 
   it('never offers other files to the browser', async () => {
@@ -111,7 +229,7 @@ describe('opening a previewed file outside Eido', () => {
   })
 
   it('hides both for a page written inside the answer', async () => {
-    render(<OverlayProvider><CliWork workKey="inline" text={'```html\n<h1>Report</h1>\n```'} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="inline" text={'```html\n<h1>Report</h1>\n```'} /><SidePreviewHost /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'Page 1' }))
     expect(await screen.findByRole('button', { name: 'View code' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /browser|folder/ })).toBeNull()
@@ -203,7 +321,7 @@ describe('switching between previewed files', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(9_000)
     const text = ['ब'.repeat(21_000), 'ब'].map(code => '```ts\n' + code + '\n```').join('\n\n')
-    render(<OverlayProvider><CliWork workKey="end" text={text} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="end" text={text} /><SidePreviewHost /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'Code 1' }))
     const body = await screen.findByLabelText('File contents')
     fireEvent.keyDown(body, { key: 'End', shiftKey: true })
@@ -239,7 +357,7 @@ describe('switching between previewed files', () => {
 
   it('keeps the code view with the page it was opened on', async () => {
     const text = '```html\n<h1>First</h1>\n```\n\n```html\n<h1>Second</h1>\n```'
-    render(<OverlayProvider><CliWork workKey="pages" text={text} /></OverlayProvider>)
+    render(<OverlayProvider><CliWork workKey="pages" text={text} /><SidePreviewHost /></OverlayProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'Page 1' }))
     fireEvent.click(await screen.findByRole('button', { name: 'View code' }))
     expect(screen.getByText('<h1>First</h1>')).toBeInTheDocument()
@@ -247,7 +365,7 @@ describe('switching between previewed files', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Page 2' }))
     expect(screen.getByRole('button', { name: 'View code' })).toBeInTheDocument()
     expect(screen.queryByText('<h1>Second</h1>')).toBeNull()
-    expect(document.querySelector('iframe')).toBeVisible()
+    expect(document.querySelector('iframe')).not.toHaveAttribute('hidden')
 
     fireEvent.click(screen.getByRole('tab', { name: 'Page 1' }))
     expect(screen.getByRole('button', { name: 'Back to preview' })).toBeInTheDocument()

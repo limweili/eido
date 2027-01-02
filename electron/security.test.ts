@@ -165,19 +165,16 @@ describe('Electron shell security policy', () => {
     )).toThrow('Keychain bridge request was denied')
   })
 
-  it('denies navigation, webviews, permissions, and every popup while externalizing web links', async () => {
+  it('denies navigation, permissions, and every popup while externalizing web links', async () => {
     const openExternal = vi.fn(async () => undefined)
     const policy = createWindowSecurityPolicy(openExternal)
     const navigationEvent = { preventDefault: vi.fn() }
-    const webviewEvent = { preventDefault: vi.fn() }
     const permissionDecision = vi.fn()
 
     policy.preventNavigation(navigationEvent)
-    policy.preventWebview(webviewEvent)
     policy.denyPermissionRequest({}, 'geolocation', permissionDecision)
 
     expect(navigationEvent.preventDefault).toHaveBeenCalledOnce()
-    expect(webviewEvent.preventDefault).toHaveBeenCalledOnce()
     expect(policy.checkPermission()).toBe(false)
     expect(permissionDecision).toHaveBeenCalledWith(false)
 
