@@ -17,7 +17,7 @@ import {
   ensureOpenRouterCatalogFresh,
   useOpenRouterCatalog,
 } from '../brain/openRouterCatalog'
-import { nearestReasoningEffort, type ReasoningEffort } from '../graph/types'
+import type { ReasoningEffort } from '../graph/types'
 import { words } from '../shared/words'
 import { OpenRouterModelList } from './OpenRouterModelList'
 import { useFloatingLayer, type FloatingDismissReason } from './primitives/floating'
@@ -27,7 +27,7 @@ import { focusQuietly } from './primitives/focus'
 import { useExitPresence } from './primitives/presence'
 import { Segmented } from './primitives/Segmented'
 import { Tooltip } from './primitives/Tooltip'
-import { reasoningOptionsFor } from './reasoningOptions'
+import { reasoningOptionsFor, selectedReasoningOption } from './reasoningOptions'
 
 export type ModelPickerProps = Readonly<{
   provider: AiProvider
@@ -116,13 +116,15 @@ function ReasoningControl({ provider, value, savedModels, reasoningEffort, onRea
       {variants ? (
         <Segmented className="e-model-picker__reasoning-control" ariaLabel={words.reasoningEffort}
           value={value} disabled={disabled} onValueChange={onValueChange}
-          options={variants.map(id => ({ value: id, label: id.endsWith('-xhigh') ? words.reasoningXHigh
+          options={variants.map(id => ({ value: id, label: id.endsWith('-xhigh') ? words.reasoningVeryHigh
             : id.endsWith('-high') ? words.reasoningHigh : id.endsWith('-low') ? words.reasoningLow : words.reasoningMedium }))} />
       ) : reasoningEffort && onReasoningEffortChange && (
         <Segmented className="e-model-picker__reasoning-control" ariaLabel={words.reasoningEffort}
-          value={nearestReasoningEffort(provider, reasoningEffort, value)}
+          value={selectedReasoningOption(provider, reasoningEffort, value)}
           options={reasoningOptionsFor(provider, value, provider === 'openrouter')}
-          onValueChange={onReasoningEffortChange}
+          onValueChange={next => onReasoningEffortChange(
+            next === selectedReasoningOption(provider, reasoningEffort, value) ? reasoningEffort : next,
+          )}
           disabled={disabled}
         />
       )}

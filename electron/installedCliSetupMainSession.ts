@@ -22,11 +22,11 @@ export type InstalledCliSetupMainSession = Readonly<{
   close(): Promise<void>
 }>
 
-export function createInstalledCliSetupMainSession({ target, run, models, confirmInstall }: {
+export function createInstalledCliSetupMainSession({ target, run, models, confirm }: {
   target: RendererBridgeWebContents & { send(channel: string, provider: LocalHarnessId): void }
   run: typeof runCliSetup
   models: typeof listCliModels
-  confirmInstall: (provider: LocalHarnessId) => Promise<boolean>
+  confirm: (provider: LocalHarnessId, action: 'install' | 'update') => Promise<boolean>
 }): InstalledCliSetupMainSession {
   const pending = new Map<LocalHarnessId, Pending>()
   const listing = new Map<LocalHarnessId, Promise<readonly CliModel[]>>()
@@ -44,14 +44,30 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
     return tool
   }
 
+  function readModels(provider: LocalHarnessId): Promise<readonly CliModel[]> {
+    const current = listing.get(provider)
+    if (current) return current
+    const result: Promise<readonly CliModel[]> = track(models(provider, shutdown.signal)).catch(() => []).finally(() => {
+      if (listing.get(provider) === result) listing.delete(provider)
+    })
+    listing.set(provider, result)
+    return result
+  }
+
   async function perform(
     provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal,
   ): Promise<CliSetupResult> {
+    if (action === 'update') {
+      if (!await confirm(provider, action) || signal.aborted) return 'cancelled'
+      const updated = await track(run(provider, action, signal, () => reportStopping(provider)))
+      listing.delete(provider)
+      return answerAfterStop(updated, signal)
+    }
     const before = await track(run(provider, 'status', signal))
     if (signal.aborted || action === 'status' || before === 'ready') return answerAfterStop(before, signal)
     if (action === 'install') {
       if (before !== 'missing') return before
-      if (!await confirmInstall(provider) || signal.aborted) return 'cancelled'
+      if (!await confirm(provider, action) || signal.aborted) return 'cancelled'
     } else if (before !== 'signed-out') return before
 
     const result = await track(run(provider, action, signal, () => reportStopping(provider)))
@@ -66,17 +82,18 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
         || !isTrustedAppUrl(event.senderFrame.url) || hasProfileReviewPolicyMarker(event.senderFrame.url)
         || args.length !== 1) throw new Error('AI setup request denied')
       const { provider, operation } = assertCliSetupRequest(args[0])
-      if (operation === 'models') {
-        const current = listing.get(provider)
-        if (current) return current
-        const result = track(models(provider, shutdown.signal)).catch(() => []).finally(() => listing.delete(provider))
-        listing.set(provider, result)
-        return result
-      }
       const active = pending.get(provider)
+      if (operation === 'models') {
+        return active?.action === 'update'
+          ? active.result.then(() => closed ? [] : readModels(provider))
+          : readModels(provider)
+      }
       if (operation === 'cancel') {
         active?.controller.abort()
         return 'cancelled'
+      }
+      if (active?.action === 'update' && operation === 'status') {
+        return track(run(provider, 'status', shutdown.signal)).catch(() => 'failed' as const)
       }
       if (active) return active.action === operation || operation === 'status' ? active.result : 'failed'
       const controller = new AbortController()

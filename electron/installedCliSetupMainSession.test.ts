@@ -9,11 +9,11 @@ function fixture() {
   const target = { mainFrame: { url: 'eido://app/' }, send }
   const event = { sender: target, senderFrame: target.mainFrame }
   const run = vi.fn<typeof runCliSetup>()
-  const confirmInstall = vi.fn(async () => true)
+  const confirm = vi.fn(async () => true)
   const models = vi.fn<typeof listCliModels>(async () => [{ id: 'opus', name: 'Opus' }])
-  const session = createInstalledCliSetupMainSession({ target, run, confirmInstall, models })
+  const session = createInstalledCliSetupMainSession({ target, run, confirm, models })
   const bridge = createInstalledCliSetupBridge(request => session.route(event, [request]), listener => { receive = listener })
-  return { run, models, confirmInstall, bridge, event, session, send }
+  return { run, models, confirm, bridge, event, session, send }
 }
 
 describe('desktop AI setup', () => {
@@ -50,10 +50,10 @@ describe('desktop AI setup', () => {
   })
 
   it('rechecks the selected provider before and after an explicit action', async () => {
-    const { bridge, run, confirmInstall } = fixture()
+    const { bridge, run, confirm } = fixture()
     run.mockResolvedValueOnce('missing').mockResolvedValueOnce('installed').mockResolvedValueOnce('signed-out')
     await expect(bridge.request('codex', 'install')).resolves.toBe('signed-out')
-    expect(confirmInstall).toHaveBeenCalledExactlyOnceWith('codex')
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('codex', 'install')
     run.mockResolvedValueOnce('signed-out').mockResolvedValueOnce('ready').mockResolvedValueOnce('ready')
     await expect(bridge.request('codex', 'login')).resolves.toBe('ready')
     expect(run.mock.calls.map(c => c[1])).toEqual(['status', 'install', 'status', 'status', 'login', 'status'])
@@ -61,13 +61,99 @@ describe('desktop AI setup', () => {
     expect(run.mock.calls.every(c => c[0] === 'codex')).toBe(true)
   })
 
+  it('updates a tool only after consent and then reads its models again', async () => {
+    const { bridge, run, confirm, models } = fixture()
+    confirm.mockResolvedValueOnce(false)
+    await expect(bridge.request('codex', 'update')).resolves.toBe('cancelled')
+    expect(run).not.toHaveBeenCalled()
+    models.mockImplementationOnce(() => new Promise(() => undefined))
+    void bridge.models('codex')
+    run.mockResolvedValueOnce('ready')
+    await expect(bridge.request('codex', 'update')).resolves.toBe('ready')
+    expect(confirm).toHaveBeenLastCalledWith('codex', 'update')
+    expect(run.mock.calls.map(call => call[1])).toEqual(['update'])
+    await expect(bridge.models('codex')).resolves.toEqual([{ id: 'opus', name: 'Opus' }])
+  })
+
+  it('runs no updater when the window closes during consent, and waits for a running one at quit', async () => {
+    const closing = fixture()
+    closing.confirm.mockImplementationOnce(async () => { await Promise.resolve(); void closing.session.close(); return true })
+    await expect(closing.bridge.request('codex', 'update')).resolves.toBe('cancelled')
+    expect(closing.run).not.toHaveBeenCalled()
+
+    const { bridge, run, session, send } = fixture()
+    let end!: (result: CliSetupResult) => void
+    run.mockImplementationOnce((_provider, _action, _signal, onStopping) => new Promise(resolve => { onStopping!(); end = resolve }))
+    const updating = bridge.request('codex', 'update')
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(CLI_SETUP_STOPPING_CHANNEL, 'codex'))
+    run.mockResolvedValueOnce('signed-out')
+    await expect(bridge.request('codex', 'status')).resolves.toBe('signed-out')
+    const closed = vi.fn()
+    const quit = session.close().then(closed)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(closed).not.toHaveBeenCalled()
+    end('ready')
+    await quit
+    await expect(updating).resolves.toBe('cancelled')
+  })
+
+  it.each(['ready', 'failed'] as const)('reads no models while the tool is updated, and reads them once after it (%s)', async (answer) => {
+    const { bridge, run, models } = fixture()
+    let end!: (result: CliSetupResult) => void
+    run.mockImplementationOnce(() => new Promise(resolve => { end = resolve }))
+    const updating = bridge.request('codex', 'update')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    const waiting = [bridge.models('codex'), bridge.models('codex')]
+    await expect(bridge.models('claude-code')).resolves.toHaveLength(1)
+    expect(models.mock.calls.map(call => call[0])).toEqual(['claude-code'])
+    end(answer)
+    await expect(updating).resolves.toBe(answer)
+    await expect(Promise.all(waiting)).resolves.toEqual([[{ id: 'opus', name: 'Opus' }], [{ id: 'opus', name: 'Opus' }]])
+    expect(models.mock.calls.map(call => call[0])).toEqual(['claude-code', 'codex'])
+  })
+
+  it('starts no tool for a waiting model menu when Eido closes during an update', async () => {
+    const { bridge, run, models, session } = fixture()
+    let end!: (result: CliSetupResult) => void
+    run.mockImplementationOnce(() => new Promise(resolve => { end = resolve }))
+    void bridge.request('codex', 'update')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    const waiting = bridge.models('codex')
+    const closing = session.close()
+    end('ready')
+    await closing
+    await expect(waiting).resolves.toEqual([])
+    expect(models).not.toHaveBeenCalled()
+  })
+
+  it.each(['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout', 'still-running', 'unchanged'] as const)('passes the answer %s to the screen', async (answer) => {
+    const bridge = createInstalledCliSetupBridge(async () => answer, () => undefined)
+    await expect(bridge.request('codex', 'update')).resolves.toBe(answer)
+  })
+
+  it('keeps sharing the new model lookup when the one from before an update ends late', async () => {
+    const { bridge, run, models } = fixture()
+    const answers: ((list: { id: string; name: string }[]) => void)[] = []
+    models.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    const old = bridge.models('codex')
+    run.mockResolvedValueOnce('ready')
+    await bridge.request('codex', 'update')
+    const fresh = [bridge.models('codex')]
+    answers[0]!([])
+    await old
+    fresh.push(bridge.models('codex'))
+    expect(models).toHaveBeenCalledTimes(2)
+    answers[1]!([{ id: 'gpt', name: 'GPT' }])
+    await expect(Promise.all(fresh)).resolves.toEqual([[{ id: 'gpt', name: 'GPT' }], [{ id: 'gpt', name: 'GPT' }]])
+  })
+
   it('will not overwrite a working setup, assume failure means missing or repeat an install', async () => {
-    const { bridge, run, confirmInstall } = fixture()
+    const { bridge, run, confirm } = fixture()
     for (const result of ['ready', 'signed-out', 'unknown', 'failed', 'timeout'] as const) {
       run.mockResolvedValueOnce(result)
       await expect(bridge.request('claude-code', 'install')).resolves.toBe(result)
     }
-    expect(confirmInstall).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
     run.mockResolvedValueOnce('missing').mockResolvedValueOnce('installed').mockResolvedValueOnce('missing')
     await expect(bridge.request('claude-code', 'install')).resolves.toBe('installed')
     run.mockRejectedValueOnce(new Error('private path'))
@@ -75,9 +161,9 @@ describe('desktop AI setup', () => {
   })
 
   it('cancels cleanly when native consent is declined or the window closes during consent', async () => {
-    const { bridge, run, confirmInstall, session } = fixture()
+    const { bridge, run, confirm, session } = fixture()
     run.mockResolvedValue('missing')
-    confirmInstall.mockResolvedValueOnce(false).mockImplementationOnce(async () => { session.close(); return true })
+    confirm.mockResolvedValueOnce(false).mockImplementationOnce(async () => { session.close(); return true })
     await expect(bridge.request('codex', 'install')).resolves.toBe('cancelled')
     await expect(bridge.request('codex', 'install')).resolves.toBe('cancelled')
     expect(run.mock.calls.map(c => c[1])).toEqual(['status', 'status'])
@@ -177,12 +263,12 @@ describe('desktop AI setup', () => {
   })
 
   it('does not wait at quit for an open question or for tools that have ended', async () => {
-    const { bridge, run, confirmInstall, session } = fixture()
+    const { bridge, run, confirm, session } = fixture()
     run.mockResolvedValue('missing')
-    confirmInstall.mockReturnValue(new Promise(() => undefined))
+    confirm.mockReturnValue(new Promise(() => undefined))
     await bridge.request('antigravity', 'status')
     void bridge.request('codex', 'install')
-    await vi.waitFor(() => expect(confirmInstall).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
     await session.close()
   })
 

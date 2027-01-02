@@ -27,6 +27,12 @@ function harness(overrides: Partial<Parameters<typeof createCodexHarnessProtocol
 }
 
 describe('Codex app-server protocol', () => {
+  it.each([['veryHigh', 'xhigh'], ['xhigh', 'xhigh'], ['high', 'high']] as const)('sends reasoning %s as %s', (reasoningEffort, effort) => {
+    const h = harness({ reasoningEffort })
+    h.open()
+    expect(h.write.mock.calls[3]![0]).toMatchObject({ method: 'turn/start', params: { effort } })
+  })
+
   it('negotiates one ephemeral read-only turn with model, effort and image inputs', () => {
     const h = harness({ model: 'gpt-test', imagePaths: ['/synthetic/picture.png'] })
     h.open()

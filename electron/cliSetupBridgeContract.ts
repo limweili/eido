@@ -1,7 +1,7 @@
 import type { LocalHarnessId } from '../src/brain/aiProviderTypes'
 
-export type CliSetupAction = 'status' | 'login' | 'install'
-export type CliSetupResult = 'ready' | 'signed-out' | 'missing' | 'unknown' | 'failed' | 'installed' | 'cancelled' | 'timeout' | 'still-running'
+export type CliSetupAction = 'status' | 'login' | 'install' | 'update'
+export type CliSetupResult = 'ready' | 'signed-out' | 'missing' | 'unknown' | 'failed' | 'installed' | 'cancelled' | 'timeout' | 'still-running' | 'unchanged'
 export const CLI_SETUP_CHANNEL = 'eido:cli-setup:v1' as const
 export const CLI_SETUP_STOPPING_CHANNEL = 'eido:cli-setup:stopping:v1' as const
 export type CliSetupOperation = CliSetupAction | 'cancel' | 'models'
@@ -30,7 +30,7 @@ export function assertCliSetupRequest(value: unknown): Request {
   if (!request || typeof request !== 'object' || Array.isArray(request)
     || Object.keys(request).sort().join(',') !== 'operation,provider,version'
     || request.version !== 1 || !['claude-code', 'codex', 'antigravity'].includes(request.provider as string)
-    || !['status', 'login', 'install', 'cancel', 'models'].includes(request.operation as string)) {
+    || !['status', 'login', 'install', 'update', 'cancel', 'models'].includes(request.operation as string)) {
     throw new Error('AI setup request denied')
   }
   return request as Request
@@ -47,7 +47,7 @@ export function createInstalledCliSetupBridge(
       const request = assertCliSetupRequest({ version: 1, provider, operation })
       if (onStopping) listeners.set(provider, onStopping)
       const result = await invoke(request).finally(() => { if (onStopping) listeners.delete(provider) })
-      if (!['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout', 'still-running']
+      if (!['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout', 'still-running', 'unchanged']
         .includes(result as string)) throw new Error('Unexpected AI setup response')
       return result as CliSetupResult
     },

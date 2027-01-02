@@ -4,6 +4,7 @@ import {
   AI_PROVIDERS, DEFAULT_LOCAL_HARNESS_SETTINGS, isLocalHarness,
   type AiProvider, type LocalHarnessId, type LocalHarnessSettingsMap,
 } from '../brain/aiProviderTypes'
+import { loadCliModels } from '../brain/cliModels'
 import { isProfileReviewExecution } from '../shared/profileReviewPolicy'
 
 export const LOCAL_AIS = AI_PROVIDERS.filter(isLocalHarness)
@@ -21,6 +22,7 @@ type Status = {
   result?: CliSetupResult
   pending?: CliSetupAction
   attempted?: CliSetupAction
+  updated?: CliSetupResult
   stopping?: boolean
 }
 type Snapshot = Partial<Record<LocalHarnessId, Status>>
@@ -42,7 +44,7 @@ export async function checkAi(provider: LocalHarnessId, action: CliSetupAction =
   if (!hasAiSetup()) return
   const previous = snapshot[provider]
   if (previous?.pending) return
-  publish(provider, { ...previous, pending: action })
+  publish(provider, { ...previous, pending: action, ...(action === 'update' ? { updated: undefined } : {}) })
   let result: CliSetupResult
   try {
     result = await window.eidoCliSetup!.request(provider, action, () => {
@@ -52,7 +54,13 @@ export async function checkAi(provider: LocalHarnessId, action: CliSetupAction =
   } catch {
     result = 'failed'
   }
-  publish(provider, result === 'cancelled' ? previous ?? { result } : { result, attempted: action })
+  if (action === 'update') {
+    publish(provider, { ...previous, updated: result === 'cancelled' ? undefined : result })
+    if (result !== 'cancelled') void loadCliModels(provider, true)
+    void checkAi(provider)
+    return
+  }
+  publish(provider, result === 'cancelled' ? previous ?? { result } : { result, attempted: action, updated: previous?.updated })
 }
 
 export async function stopSetup(provider: LocalHarnessId) {

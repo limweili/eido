@@ -25,7 +25,8 @@ const MAC_INSTALL_REDIRECTS: Readonly<Record<LocalHarnessId, string>> = {
   antigravity: CLI_SETUP_INSTALL_SOURCES.antigravity.darwin,
 }
 
-const ACTION_TIMEOUT_MS: Readonly<Record<CliSetupAction, number>> = { status: 15_000, login: 300_000, install: 300_000 }
+const ACTION_TIMEOUT_MS: Readonly<Record<CliSetupAction, number>> = { status: 15_000, login: 300_000, install: 300_000, update: 600_000 }
+const VERSION_TIMEOUT_MS = 15_000
 const MAX_STATUS_BYTES = 32 * 1024
 const MAX_MODELS_BYTES = 1024 * 1024
 const MODELS_TIMEOUT_MS = 20_000
@@ -122,13 +123,51 @@ const install = Effect.fnUntraced(function* (provider: LocalHarnessId, directory
     command = '/bin/bash'
     args = [installer]
   } else if (process.platform === 'win32') {
-    const localAppData = environment.LOCALAPPDATA
-    if (!localAppData || !fullyQualifiedWindowsPath(localAppData)) return yield* new WinGetUnavailable()
-    command = path.win32.join(localAppData, 'Microsoft', 'WindowsApps', 'winget.exe')
+    const winget = wingetProgram(environment)
+    if (!winget) return yield* new WinGetUnavailable()
+    command = winget
     args = ['install', '--id', CLI_SETUP_INSTALL_SOURCES[provider].win32, '--exact', '--source', 'winget', '--scope', 'user', '--no-upgrade', '--silent', '--disable-interactivity']
   } else return 'failed'
   const installed = yield* runProcess(command, args, directory, { ...environment, CODEX_NON_INTERACTIVE: '1' }, 'install')
   return installed.kind === 'exited' && installed.code === 0 ? 'installed' : 'failed'
+})
+
+const installedVersion = (command: string, directory: string, environment: NodeJS.ProcessEnv) => (
+  runProcess(command, ['--version'], directory, environment, 'status').pipe(
+    Effect.timeoutOption(VERSION_TIMEOUT_MS),
+    Effect.map(Option.match({
+      onNone: () => undefined,
+      onSome: (result) => result.kind === 'exited' && result.code === 0 ? result.stdout.trim() : undefined,
+    })),
+  )
+)
+
+function wingetProgram(environment: NodeJS.ProcessEnv): string | undefined {
+  const localAppData = environment.LOCALAPPDATA
+  return localAppData && fullyQualifiedWindowsPath(localAppData)
+    ? path.win32.join(localAppData, 'Microsoft', 'WindowsApps', 'winget.exe') : undefined
+}
+
+const succeeded = (result: ProcessResult) => result.kind === 'exited' && result.code === 0
+
+const update = Effect.fnUntraced(function* (provider: LocalHarnessId, directory: string, environment: NodeJS.ProcessEnv) {
+  const command = yield* findDefaultCliCommand(provider, environment)
+  if (!command) return 'missing'
+  const before = yield* installedVersion(command, directory, environment)
+  const updater = yield* runProcess(command, ['update'], directory, { ...environment, CODEX_NON_INTERACTIVE: '1' }, 'update')
+  const changed = (last: ProcessResult) => Effect.gen(function* () {
+    const current = yield* findDefaultCliCommand(provider, environment)
+    const after = current && (yield* installedVersion(current, directory, environment))
+    return Boolean(after && (before ? after !== before : succeeded(last)))
+  })
+  const winget = process.platform === 'win32' && provider !== 'antigravity' && /\\Microsoft\\WinGet\\/i.test(command)
+    ? wingetProgram(environment) : undefined
+  if ((before || !winget) && (yield* changed(updater))) return 'ready'
+  if (winget) {
+    const upgrade = yield* runProcess(winget, ['upgrade', '--id', CLI_SETUP_INSTALL_SOURCES[provider].win32, '--exact', '--source', 'winget', '--silent', '--disable-interactivity'], directory, environment, 'update')
+    if (yield* changed(upgrade)) return 'ready'
+  }
+  return succeeded(updater) ? 'unchanged' : 'failed'
 })
 
 const performSetup = Effect.fnUntraced(function* (provider: LocalHarnessId, action: CliSetupAction, directory: string) {
@@ -136,6 +175,7 @@ const performSetup = Effect.fnUntraced(function* (provider: LocalHarnessId, acti
   const environment = harnessEnvironment()
   if (action === 'status') return yield* checkStatus(provider, directory, environment)
   if (action === 'login') return yield* logIn(provider, directory, environment)
+  if (action === 'update') return yield* update(provider, directory, environment)
   return yield* install(provider, directory, environment)
 })
 

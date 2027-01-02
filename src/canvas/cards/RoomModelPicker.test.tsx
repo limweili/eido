@@ -30,6 +30,11 @@ function renderPrimary() {
   return screen.getByRole('combobox', { name: 'Model' })
 }
 
+const LISTED: Record<string, { id: string; name: string }[]> = {
+  codex: [{ id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol' }],
+  antigravity: [{ id: 'gemini-4-neon-medium', name: 'Gemini Neon (Medium)' }],
+}
+
 describe('Ask AI model picker', () => {
   beforeEach(() => {
     useGraph.setState({
@@ -130,6 +135,7 @@ describe('Ask AI model picker', () => {
   })
 
   it('returns to the saved provider on Escape and supports keyboard selection', async () => {
+    vi.stubGlobal('eidoCliSetup', { request: vi.fn(), models: async (provider: string) => LISTED[provider] ?? [] })
     const user = userEvent.setup()
     const trigger = renderPrimary()
     await user.click(trigger)
@@ -241,6 +247,7 @@ describe('Ask AI model picker', () => {
   })
 
   it.each(['wire:source', 'second'])('changes only the chosen participant (%s)', async id => {
+    vi.stubGlobal('eidoCliSetup', { request: vi.fn(), models: async (provider: string) => LISTED[provider] ?? [] })
     const participant = { id, model: 'default' }
     const user = userEvent.setup()
     if (id === 'second') useGraph.getState().updateAskV3State('ask', room => ({
@@ -251,7 +258,7 @@ describe('Ask AI model picker', () => {
     </FloatingPortalScope>)
     await user.click(screen.getByRole('combobox', { name: 'Participant model' }))
     await user.click(screen.getByRole('radio', { name: 'Antigravity' }))
-    await user.click(screen.getByRole('option', { name: 'Gemini Neon' }))
+    await user.click(await screen.findByRole('option', { name: 'Gemini Neon' }))
     const { connections, cards } = useGraph.getState()
     const chosen = id === 'second' ? readAskV3State(cards[0]?.meta).standaloneParticipants[0]
       : connections[0]?.meta?.aiParticipant

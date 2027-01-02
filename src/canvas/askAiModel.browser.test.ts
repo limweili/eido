@@ -111,7 +111,10 @@ test('Antigravity sends the exact native model variant selected with the reasoni
   const node = await seedAskCard(page)
   await page.evaluate(() => {
     const models: string[] = []
-    Object.assign(window, { nativeModels: models, eidoAiHarness: {
+    Object.assign(window, { nativeModels: models, eidoCliSetup: {
+      request: async () => 'ready',
+      models: async () => ['Low', 'Medium'].map(level => ({ id: 'gemini-4-carbon-' + level.toLowerCase(), name: `Gemini Carbon (${level})` })),
+    }, eidoAiHarness: {
       run: async (request: { model: string }, onChunk: (text: string) => void) => {
         models.push(request.model)
         onChunk('Done')

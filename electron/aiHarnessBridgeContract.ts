@@ -234,7 +234,7 @@ export function assertAiHarnessRequest(candidate: unknown): AiHarnessRequest {
     || !boundedString(candidate.command, 1024)
     || candidate.command.includes('\0')
     || !boundedString(candidate.model, 256)
-    || !['xhigh', 'high', 'medium', 'low', 'minimal', 'none'].includes(candidate.reasoningEffort as string)
+    || !['xhigh', 'veryHigh', 'high', 'medium', 'low', 'minimal', 'none'].includes(candidate.reasoningEffort as string)
     || !boundedString(candidate.prompt, AI_HARNESS_REQUEST_MAX_BYTES)
     || !Array.isArray(candidate.assets)
     || !validAiHarnessAssets(candidate.assets)

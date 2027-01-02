@@ -741,6 +741,89 @@ it.each([
   expect(fs.rm).toHaveBeenCalledOnce()
 })
 
+describe('updating an installed AI tool', () => {
+  const commands = () => vi.mocked(crossSpawn).mock.calls.map(([command, args]) => [path.win32.basename(path.posix.basename(command)), ...args as string[]].slice(0, 2).join(' '))
+
+  it.each([
+    ['claude-code', 0, '2', 'ready'], ['codex', 1, '2', 'ready'],
+    ['codex', 0, '1', 'unchanged'], ['antigravity', 1, '1', 'failed'], ['antigravity', 0, '', 'unchanged'],
+  ] as const)('believes the version and not the updater (%s, exit %i, version %s)', async (provider, code, after, answer) => {
+    completes(0, '1')
+    completes(code)
+    completes(after ? 0 : 1, after)
+    await expect(runCliSetup(provider, 'update', new AbortController().signal)).resolves.toBe(answer)
+    const name = { 'claude-code': 'claude', codex: 'codex', antigravity: 'agy' }[provider]
+    expect(commands()).toEqual([name + ' --version', name + ' update', name + ' --version'])
+  })
+
+  it.each([
+    ['claude-code', 'WinGet\\Links', true], ['codex', 'WinGet\\Links', true], ['claude-code', 'Other', false], ['antigravity', 'WinGet\\Links', false],
+  ] as const)('asks WinGet only for a Claude Code or Codex that WinGet installed (%s in %s)', async (provider, folder, asks) => {
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ PATH: 'C:\\synthetic\\Microsoft\\' + folder, LOCALAPPDATA: syntheticEnvironment.LOCALAPPDATA })
+    vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
+    completes(0, '1')
+    completes(0)
+    completes(0, '1')
+    if (asks) { completes(0); completes(0, '2') }
+    await expect(runCliSetup(provider, 'update', new AbortController().signal)).resolves.toBe(asks ? 'ready' : 'unchanged')
+    expect(vi.mocked(crossSpawn).mock.calls.some(([command]) => command.endsWith('winget.exe'))).toBe(asks)
+    if (asks) expect(vi.mocked(crossSpawn).mock.calls[3]?.[1]).toEqual(['upgrade', '--id', CLI_SETUP_INSTALL_SOURCES[provider].win32, '--exact', '--source', 'winget', '--silent', '--disable-interactivity'])
+  })
+
+  it.each([[0, 'ready'], [1, 'failed']] as const)('believes the updater when the old version is unknown (exit %i)', async (code, answer) => {
+    completes(1)
+    completes(code)
+    completes(0, '2')
+    await expect(runCliSetup('codex', 'update', new AbortController().signal)).resolves.toBe(answer)
+  })
+
+  it.each([[0, 'ready'], [1, 'unchanged']] as const)('believes WinGet and not the updater when the old version is unknown (exit %i)', async (code, answer) => {
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ PATH: 'C:\\synthetic\\Microsoft\\WinGet\\Links', LOCALAPPDATA: syntheticEnvironment.LOCALAPPDATA })
+    vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
+    completes(1)
+    completes(0)
+    completes(code)
+    completes(0, '2')
+    await expect(runCliSetup('codex', 'update', new AbortController().signal)).resolves.toBe(answer)
+  })
+
+  it('updates a tool that does not tell its version within 15 seconds', async () => {
+    vi.useFakeTimers()
+    vi.mocked(crossSpawn).mockReturnValueOnce(fakeChild())
+    completes(0)
+    completes(0, '2')
+    const running = runCliSetup('codex', 'update', new AbortController().signal)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(14_000)
+    expect(crossSpawn).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(commands()).toEqual(['codex --version', 'codex update', 'codex --version'])
+    await running
+  })
+
+  it('stops an updater after ten minutes and not before', async () => {
+    vi.useFakeTimers()
+    completes(0, '1')
+    vi.mocked(crossSpawn).mockReturnValueOnce(fakeChild())
+    const stopping = vi.fn()
+    const running = runCliSetup('codex', 'update', new AbortController().signal, stopping)
+    await vi.waitFor(() => expect(crossSpawn).toHaveBeenCalledTimes(2))
+    await vi.advanceTimersByTimeAsync(590_000)
+    expect(stopping).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(stopping).toHaveBeenCalledOnce()
+    await expect(running).resolves.toBe('still-running')
+  })
+
+  it('does not install a tool that is missing', async () => {
+    vi.mocked(fs.stat).mockRejectedValue(new Error('missing'))
+    await expect(runCliSetup('codex', 'update', new AbortController().signal)).resolves.toBe('missing')
+    expect(crossSpawn).not.toHaveBeenCalled()
+  })
+})
+
 describe('model lists from an installed AI tool', () => {
   const ask = (provider: Parameters<typeof listCliModels>[0], stdout: string, code = 0) => {
     const child = Object.assign(completes(code, stdout), { stdin: new PassThrough() })

@@ -422,20 +422,23 @@ const startApplication = Effect.fnUntraced(function* (
     target: window.webContents,
     run: runCliSetup,
     models: listCliModels,
-    async confirmInstall(provider) {
+    async confirm(provider, action) {
       if (process.platform !== 'darwin' && process.platform !== 'win32') return false
       const tool = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }[provider]
       const source = CLI_SETUP_INSTALL_SOURCES[provider][process.platform]
-      const method = process.platform === 'win32'
+      const verb = action === 'update' ? 'Update ' : 'Install '
+      const method = action === 'update' ? 'Eido will run the updater of ' + tool + (process.platform === 'win32' && provider !== 'antigravity' ? ', or Windows Package Manager if that installed it,' : '')
+        : process.platform === 'win32'
         ? 'Eido will ask Windows Package Manager to install ' + source
         : 'Eido will download and run the official installer from ' + new URL(source).hostname
       const choice = await dialog.showMessageBox(window, {
         type: 'question',
-        buttons: ['Cancel', 'Install ' + tool],
+        buttons: ['Cancel', verb + tool],
         defaultId: 0,
         cancelId: 0,
-        message: 'Install ' + tool + ' on this computer?',
-        detail: method + ' for your user account. It can change files on this computer. Your Cards stay in Eido during setup.',
+        message: verb + tool + ' on this computer?',
+        detail: method + ' for your user account. It can change files on this computer. Your Cards stay in Eido during setup.'
+          + (action === 'update' ? ' Wait for running answers to finish first.' : ''),
       })
       return choice.response === 1
     },

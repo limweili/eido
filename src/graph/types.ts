@@ -246,14 +246,16 @@ export type RunStatus = 'running' | 'done' | 'failed' | 'canceled'
 
 export type RunKind = 'ask' | 'groupDigest' | 'conversation'
 
-export type ReasoningEffort = 'xhigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none'
+export type ReasoningEffort = 'xhigh' | 'veryHigh' | 'high' | 'medium' | 'low' | 'minimal' | 'none'
 
-export const REASONING_EFFORTS: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
+export const REASONING_EFFORTS: ReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'veryHigh', 'xhigh']
+
+const HIGHEST_EFFORTS: readonly ReasoningEffort[] = ['veryHigh', 'xhigh']
 
 const REASONING_EFFORTS_BY_PROVIDER: Readonly<Record<AiProvider, readonly ReasoningEffort[]>> = {
-  openrouter: REASONING_EFFORTS,
-  'claude-code': ['low', 'medium', 'high', 'xhigh'],
-  codex: ['low', 'medium', 'high', 'xhigh'],
+  openrouter: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+  'claude-code': ['low', 'medium', 'high', 'veryHigh', 'xhigh'],
+  codex: ['low', 'medium', 'high', 'veryHigh'],
   antigravity: ['low', 'medium', 'high'],
 }
 
@@ -275,7 +277,7 @@ export function nearestReasoningEffort(
   model?: string,
 ): ReasoningEffort {
   const available = reasoningEffortsFor(provider, model)
-  if (available.includes(effort)) return effort
+  if (available.includes(effort) || (HIGHEST_EFFORTS.includes(effort) && available.some(value => HIGHEST_EFFORTS.includes(value)))) return effort
   const target = REASONING_EFFORTS.indexOf(effort)
   const distance = (candidate: ReasoningEffort) => Math.abs(REASONING_EFFORTS.indexOf(candidate) - target)
   return available.reduce((best, candidate) => (distance(candidate) <= distance(best) ? candidate : best))

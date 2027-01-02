@@ -5,7 +5,9 @@ import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { OverlayProvider } from '../ui/overlays'
-import { AiConnectionList } from './AiConnections'
+import { AiConnectionList, ToolUpdateRow } from './AiConnections'
+import { useCliModels } from '../brain/cliModels'
+import { useGraph } from '../graph/store'
 import { DEFAULT_LOCAL_HARNESS_SETTINGS } from '../brain/aiProviderTypes'
 
 afterEach(() => {
@@ -90,4 +92,61 @@ it.each([
   expect(codex.getByText(working)).toBeVisible()
   expect(codex.getByRole('button', { name: 'Cancel' })).toBeEnabled()
   await act(async () => answer('timeout'))
+})
+
+it('updates a tool on request, then shows its new models and keeps it connected', async () => {
+  let answer!: (result: string) => void
+  const request = vi.fn((_provider: string, operation: string) => operation === 'update'
+    ? new Promise(resolve => { answer = resolve }) : Promise.resolve('ready'))
+  const models = vi.fn(async () => [{ id: 'opus', name: 'Opus 5.6' }])
+  vi.stubGlobal('eidoCliSetup', { request, models })
+  const Names = () => <p>{useCliModels()['claude-code']?.models.map(model => model.name)}</p>
+  render(<OverlayProvider>
+    <AiConnectionList mode="choose" choose={vi.fn()} hasKey={false} manageKey={vi.fn()} />
+    <ToolUpdateRow id="claude-code" /><Names />
+  </OverlayProvider>)
+  const user = userEvent.setup()
+  const claude = within(screen.getByRole('group', { name: 'Claude Code' }))
+  await user.click(screen.getByRole('button', { name: 'Check again' }))
+  await claude.findByRole('button', { name: 'Use Claude Code' })
+
+  await user.click(screen.getByRole('button', { name: 'Update Claude Code' }))
+  expect(claude.getByText('Updating…')).toBeVisible()
+  expect(models).not.toHaveBeenCalled()
+  await act(async () => answer('ready'))
+  expect(screen.getByText('Update finished.')).toBeVisible()
+  expect(request.mock.calls.filter(call => call[0] === 'claude-code').slice(-1)[0]?.[1]).toBe('status')
+  expect(screen.getByText('Opus 5.6')).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: 'Update Claude Code' }))
+  await act(async () => answer('failed'))
+  expect(screen.getByText('Couldn’t update. Run “claude update” in a terminal.')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Check again' }))
+  expect(screen.getByText('Couldn’t update. Run “claude update” in a terminal.')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Update Claude Code' }))
+  await act(async () => answer('unchanged'))
+  expect(screen.getByText(/^Claude Code did not change\./)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Update Claude Code' }))
+  await act(async () => answer('cancelled'))
+  expect(screen.getByText(/^This list comes from Claude Code\./)).toBeVisible()
+  expect(claude.getByRole('button', { name: 'Use Claude Code' })).toBeVisible()
+})
+
+it.each([
+  ['missing', undefined], ['ready', { command: 'claude', paused: true }], ['ready', { command: '/opt/claude' }],
+] as const)('offers no update for a tool that Eido cannot update (%s, %o)', async (status, claude) => {
+  vi.stubGlobal('eidoCliSetup', { request: vi.fn(async () => status), models: vi.fn(async () => []) })
+  const settings = useGraph.getState().settings
+  const view = () => <OverlayProvider>
+    <AiConnectionList mode="choose" choose={vi.fn()} hasKey={false} manageKey={vi.fn()} />
+    <ToolUpdateRow id="claude-code" /><ToolUpdateRow id="codex" />
+  </OverlayProvider>
+  try {
+    render(view())
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Check again' }))
+    if (status === 'ready') expect(await screen.findByRole('button', { name: 'Update Claude Code' })).toBeVisible()
+    act(() => useGraph.setState({ settings: { ...settings, harnesses: { ...DEFAULT_LOCAL_HARNESS_SETTINGS, ...(claude ? { 'claude-code': claude } : {}) } } }))
+    if (status === 'ready') expect(screen.getByRole('button', { name: 'Update Codex' })).toBeVisible()
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Update Claude Code' })).toBeNull())
+  } finally { useGraph.setState({ settings }) }
 })

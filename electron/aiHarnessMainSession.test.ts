@@ -341,6 +341,7 @@ describe('installed AI harness main session', () => {
 
   it.each([
     ['xhigh', 'max'],
+    ['veryHigh', 'xhigh'],
     ['high', 'high'],
     ['medium', 'medium'],
     ['low', 'low'],
