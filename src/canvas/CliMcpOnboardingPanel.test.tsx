@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createBrowserFallbackCliMcpSnapshot,
+  formatAntigravityConnectCommand,
   formatClaudeCodeConnectCommand,
   formatCodexConnectCommand,
   formatGenericMcpJsonConfig,
@@ -32,6 +33,7 @@ function desktop(overrides: Partial<EidoCliMcpSetupSnapshot> = {}): EidoCliMcpSe
     clients: {
       'claude-code': { ...browser.clients['claude-code'], installed: true },
       codex: { ...browser.clients.codex, installed: true },
+      antigravity: { ...browser.clients.antigravity, installed: true },
     },
     ...overrides,
   }
@@ -104,7 +106,7 @@ describe('CliMcpOnboardingPanel', () => {
     expect(screen.getByText('Command is ready.').closest('[aria-live="polite"]')).toBeTruthy()
     expect(screen.getByText('Installed')).toBeVisible()
     expect(screen.getByText('1 quick step left to connect your AI tool')).toBeVisible()
-    expect(screen.getByText(formatClaudeCodeConnectCommand(command))).toBeVisible()
+    expect(screen.getByText(formatClaudeCodeConnectCommand(command, 'darwin'))).toBeVisible()
     expectPrimary('Connect Claude Code')
   })
 
@@ -167,13 +169,14 @@ describe('CliMcpOnboardingPanel', () => {
   it.each([
     ['claude-code', 'Claude Code', formatClaudeCodeConnectCommand],
     ['codex', 'Codex', formatCodexConnectCommand],
+    ['antigravity', 'Antigravity', formatAntigravityConnectCommand],
   ] as const)('connects and reconnects %s, with its own copyable command', async (id, name, format) => {
     const user = userEvent.setup()
     const write = vi.spyOn(navigator.clipboard, 'writeText')
     const bridge = setupBridge()
     render(<CliMcpOnboardingPanel cliMcpBridge={bridge} />)
     await user.click(await screen.findByRole('radio', { name }))
-    expect(screen.getByText(format(command))).toBeVisible()
+    expect(screen.getByText(format(command, 'darwin'))).toBeVisible()
     expectPrimary(`Connect ${name}`)
     await user.click(button(`Connect ${name}`))
     expect(bridge.connectClient).toHaveBeenCalledWith(id)
@@ -185,13 +188,86 @@ describe('CliMcpOnboardingPanel', () => {
     expect(bridge.connectClient.mock.calls).toEqual([[id], [id]])
     expectPrimary('Test connection')
     await user.click(button('Copy command'))
-    expect(write).toHaveBeenCalledWith(format(command))
+    expect(write).toHaveBeenCalledWith(format(command, 'darwin'))
     expect(button('Copied')).toHaveClass('e-button--ghost')
     await user.click(screen.getByRole('radio', { name: id === 'codex' ? 'Claude Code' : 'Codex' }))
     expect(screen.queryByText('Connected')).toBeNull()
     expect(screen.queryByText('Restart your AI tool.')).toBeNull()
     expect(button('Copy command')).toBeEnabled()
     expectPrimary(id === 'codex' ? 'Connect Claude Code' : 'Connect Codex')
+  })
+
+  it('copies the full path for Antigravity, because its app may not share the PATH of the terminal', async () => {
+    const user = userEvent.setup()
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(desktop({ cliInvokeCommand: 'eido' }))} />)
+    await user.click(await screen.findByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByText(formatAntigravityConnectCommand(command, 'darwin'))).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    expect(screen.getByText(formatCodexConnectCommand('eido', 'darwin'))).toBeVisible()
+  })
+
+  it('does not copy the path of another program that uses the eido name', async () => {
+    const user = userEvent.setup()
+    const initial = desktop({ cliState: 'conflict', cliCommandPath: '/foreign/eido' })
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(initial)} />)
+    await user.click(await screen.findByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByText(formatAntigravityConnectCommand(command, 'darwin'))).toBeVisible()
+  })
+
+  it('warns what the Antigravity command replaces when an entry needs attention', async () => {
+    const user = userEvent.setup()
+    const bridge = setupBridge()
+    bridge.connectClient.mockResolvedValue({ ok: false, message: 'Nothing was changed.', snapshot: desktop() })
+    const { unmount } = render(<CliMcpOnboardingPanel cliMcpBridge={bridge} />)
+    await user.click(await screen.findByRole('radio', { name: 'Antigravity' }))
+    expect(screen.queryByText(words.cliMcpAntigravityReplaces)).toBeNull()
+    await user.click(button('Connect Antigravity'))
+    expect(screen.getByText(words.cliMcpAntigravityReplaces)).toBeVisible()
+    unmount()
+
+    const { clients } = desktop()
+    const detail = 'Antigravity points to an old path.'
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(desktop({
+      clients: { ...clients, codex: { ...clients.codex, detail }, antigravity: { ...clients.antigravity, detail } },
+    }))} />)
+    await user.click(await screen.findByRole('radio', { name: 'Codex' }))
+    expect(screen.queryByText(words.cliMcpAntigravityReplaces)).toBeNull()
+    await user.click(screen.getByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByText(words.cliMcpAntigravityReplaces)).toBeVisible()
+  })
+
+  it('warns what the Antigravity command replaces when Eido is already connected', async () => {
+    const user = userEvent.setup()
+    const { clients } = connected('antigravity')
+    const initial = desktop({ clients: { ...clients, codex: { ...clients.codex, connected: true } } })
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(initial)} />)
+    await user.click(await screen.findByRole('radio', { name: 'Codex' }))
+    expect(screen.queryByRole('status')).toBeNull()
+    await user.click(screen.getByRole('radio', { name: 'Antigravity' }))
+    expect(screen.getByRole('status')).toHaveTextContent(words.cliMcpAntigravityReplaces)
+  })
+
+  it('quotes the command for PowerShell on Windows and says so', async () => {
+    const user = userEvent.setup()
+    const windowsCommand = "C:\\Users\\O'Test\\eido.exe"
+    const initial = desktop({ platform: 'win32', cliCommandPath: windowsCommand, cliInvokeCommand: windowsCommand })
+    const { unmount } = render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge(initial)} />)
+    for (const [name, format] of [
+      ['Claude Code', formatClaudeCodeConnectCommand],
+      ['Codex', formatCodexConnectCommand],
+      ['Antigravity', formatAntigravityConnectCommand],
+    ] as const) {
+      await user.click(await screen.findByRole('radio', { name }))
+      expect(screen.getByText(format(windowsCommand, 'win32'))).toBeVisible()
+      expect(screen.getByText(words.cliMcpPowerShell)).toBeVisible()
+    }
+    await user.click(screen.getByRole('radio', { name: 'Cursor' }))
+    expect(screen.queryByText(words.cliMcpPowerShell)).toBeNull()
+    unmount()
+
+    render(<CliMcpOnboardingPanel cliMcpBridge={setupBridge()} />)
+    expect(await screen.findByText(formatClaudeCodeConnectCommand(command, 'darwin'))).toBeVisible()
+    expect(screen.queryByText(words.cliMcpPowerShell)).toBeNull()
   })
 
   it('offers Terminal instructions for missing clients and supports keyboard selection', async () => {
@@ -207,7 +283,12 @@ describe('CliMcpOnboardingPanel', () => {
     expect(screen.getByRole('radio', { name: 'Codex' })).toHaveFocus()
     expect(screen.getByText(/Install Codex first/)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Connect Codex' })).toBeNull()
-    expect(screen.getByText(formatCodexConnectCommand(command))).toBeVisible()
+    expect(screen.getByText(formatCodexConnectCommand(command, 'darwin'))).toBeVisible()
+    await user.keyboard('{ArrowRight}')
+    expect(screen.getByRole('radio', { name: 'Antigravity' })).toHaveFocus()
+    expect(screen.getByText(/Install the Antigravity CLI first/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Connect Antigravity' })).toBeNull()
+    expect(screen.getByText(formatAntigravityConnectCommand(command, 'darwin'))).toBeVisible()
     expectPrimary()
   })
 
@@ -381,7 +462,7 @@ describe('CliMcpOnboardingPanel', () => {
     await user.click(screen.getByRole('radio', { name: 'Codex' }))
     expect(button('Connect Codex')).toBeDisabled()
     await user.click(button('Copy command'))
-    expect(write).toHaveBeenCalledWith(formatCodexConnectCommand(command))
+    expect(write).toHaveBeenCalledWith(formatCodexConnectCommand(command, 'darwin'))
     bridge.inspect.mockResolvedValue(connected('codex'))
     await user.click(button('Refresh'))
     expect(bridge.inspect).toHaveBeenCalledTimes(2)

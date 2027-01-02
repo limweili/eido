@@ -3,6 +3,7 @@ import { Check, Copy, RefreshCw } from 'lucide-react'
 import { writeTextToClipboard } from '../shared/clipboardText'
 import {
   createBrowserFallbackCliMcpSnapshot,
+  formatAntigravityConnectCommand,
   formatClaudeCodeConnectCommand,
   formatCodexConnectCommand,
   formatGenericMcpJsonConfig,
@@ -26,6 +27,7 @@ import { Button, Chip, IconButton, Segmented, StateWord, Tooltip } from '../ui/p
 const clientNames = {
   'claude-code': words.aiProviderClaudeCode,
   codex: words.cliMcpCodex,
+  antigravity: words.cliMcpAntigravity,
   cursor: words.cliMcpCursor,
   'other-mcp': words.cliMcpOther,
 } satisfies Record<ExternalAiClientId, string>
@@ -191,7 +193,7 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
   const bridge = cliMcpBridge ?? getEidoCliMcpBridge()
   const { snapshot, pending, feedback, run } = useSetup(bridge)
   const [selected, setSelected] = useState<ExternalAiClientId>('claude-code')
-  const client = selected === 'claude-code' || selected === 'codex' ? snapshot?.clients[selected] : undefined
+  const client = selected === 'cursor' || selected === 'other-mcp' ? undefined : snapshot?.clients[selected]
   const name = clientNames[selected]
   const preview = snapshot?.environment === 'browser'
   const disabled = !bridge || preview || profileReview || pending !== null
@@ -217,8 +219,13 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
   const next = !commandReady ? 1 : !canTest ? 2 : !verified ? 3 : null
   const primary = disabled ? null : next
   const command = snapshot?.cliInvokeCommand ?? ''
-  const snippet = selected === 'claude-code' ? formatClaudeCodeConnectCommand(command)
-    : selected === 'codex' ? formatCodexConnectCommand(command) : formatGenericMcpJsonConfig(command)
+  const platform = snapshot?.platform ?? 'unknown'
+  const snippet = selected === 'claude-code' ? formatClaudeCodeConnectCommand(command, platform)
+    : selected === 'codex' ? formatCodexConnectCommand(command, platform)
+    : selected === 'antigravity' ? formatAntigravityConnectCommand((installed && snapshot.cliCommandPath) || command, platform)
+    : formatGenericMcpJsonConfig(command)
+  const connection = feedback?.kind === 'connect' && feedback.client === selected ? feedback : null
+  const replaces = selected === 'antigravity' && (connected || !!client?.detail || connection?.ok === false)
 
   return (
     <div className="cli-mcp">
@@ -297,12 +304,18 @@ export function CliMcpOnboardingPanel({ cliMcpBridge, profileReview = false }: {
                 </Button>
               )}
             </div>
-            {client && !client.installed && !preview && <span className="t-hint">{cliMcpMissingClientHint(name)}</span>}
+            {client && !client.installed && !preview && (
+              <span className="t-hint">
+                {cliMcpMissingClientHint(client.id === 'antigravity' ? words.cliMcpAntigravityCli : name)}
+              </span>
+            )}
             {client?.detail && <span className="t-hint" role="status">{client.detail}</span>}
             {!client && (
               <span className="t-hint">{selected === 'cursor' ? words.cliMcpCursorHint : words.cliMcpOtherHint}</span>
             )}
-            <Result feedback={feedback?.kind === 'connect' && feedback.client === selected ? feedback : null} />
+            <Result feedback={connection} />
+            {replaces && <span className="t-hint" role="status">{words.cliMcpAntigravityReplaces}</span>}
+            {client && platform === 'win32' && <span className="t-hint">{words.cliMcpPowerShell}</span>}
             <CopyWell
               key={selected + snippet}
               text={snippet}

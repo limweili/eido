@@ -37,7 +37,7 @@ export function createInstalledEidoCliMcpBridge(invoke: Invoke): EidoCliMcpBridg
 }
 
 export function isConnectableExternalClientId(value: unknown): value is ConnectableExternalClientId {
-  return value === 'claude-code' || value === 'codex'
+  return value === 'claude-code' || value === 'codex' || value === 'antigravity'
 }
 
 export function isEidoCliMcpWireRequest(value: unknown): value is EidoCliMcpWireRequest {
@@ -68,7 +68,7 @@ export function parseEidoCliMcpSetupSnapshot(value: unknown): EidoCliMcpSetupSna
     || !nullableString(value.cliCommandPath)
     || !boundedString(value.cliInvokeCommand)
     || typeof value.liveGatewayReady !== 'boolean'
-    || !exactRecord(value.clients, ['claude-code', 'codex'])) {
+    || !exactRecord(value.clients, ['claude-code', 'codex', 'antigravity'])) {
     return deniedResponse()
   }
   return Object.freeze({
@@ -82,6 +82,7 @@ export function parseEidoCliMcpSetupSnapshot(value: unknown): EidoCliMcpSetupSna
     clients: Object.freeze({
       'claude-code': parseClient(value.clients['claude-code'], 'claude-code'),
       codex: parseClient(value.clients.codex, 'codex'),
+      antigravity: parseClient(value.clients.antigravity, 'antigravity'),
     }),
   })
 }

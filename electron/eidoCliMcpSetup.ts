@@ -26,7 +26,9 @@ import {
 
 const execFileAsync = promisify(execFile)
 const standardDirectories = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
-const clientNames = { 'claude-code': 'Claude Code', codex: 'Codex' }
+const clientNames = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
+const clientCommands = { 'claude-code': 'claude', codex: 'codex', antigravity: 'agy' } as const
+const invalidSettingsMessage = 'Eido can\'t read the MCP settings file of Antigravity. It has comments or invalid settings.'
 const conflictMessage = 'Another command uses /usr/local/bin/eido. Rename it or use the bundled eido command.'
 
 type CommandEntry = Readonly<{ executable: boolean; source: string | null }>
@@ -67,6 +69,8 @@ class ClientCommandFailed extends Data.TaggedError('ClientCommandFailed')<{ caus
 
 class RegistrationUnreadable extends Data.TaggedError('RegistrationUnreadable')<{ cause: unknown }> {}
 
+class SettingsInvalid extends Data.TaggedError('SettingsInvalid')<{ cause: unknown }> {}
+
 class ExecutableUnreadable extends Data.TaggedError('ExecutableUnreadable')<{ cause: unknown }> {}
 
 class CommandInstallFailed extends Data.TaggedError('CommandInstallFailed')<{ cause: unknown }> {}
@@ -97,7 +101,11 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
     path.join(homeDirectory, '.local', 'bin'),
     path.join(homeDirectory, '.claude', 'local'),
     path.join(homeDirectory, '.volta', 'bin'),
-    ...(windows ? [path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin')] : []),
+    ...(windows ? [
+      path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin'),
+      path.join(localAppData, 'agy', 'bin'),
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+    ] : []),
   ])]
   const searchPath = directories.join(path.delimiter)
   const { inspectExecutable: inspectGiven } = deps
@@ -115,7 +123,7 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
     }
   }
 
-  const candidates = (name: 'eido' | 'claude' | 'codex') => Effect.forEach(directories, directory => {
+  const candidates = (name: 'eido' | typeof clientCommands[ConnectableExternalClientId]) => Effect.forEach(directories, directory => {
     const file = path.join(directory, windows ? `${name}.exe` : name)
     return lookup(file).pipe(
       Effect.map(entry => entry && { ...entry, file, standard: standard.has(directory) }),
@@ -173,12 +181,25 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
   })
 
   const findClient = (id: ConnectableExternalClientId) => (
-    candidates(id === 'codex' ? 'codex' : 'claude').pipe(
+    candidates(clientCommands[id]).pipe(
       Effect.map(entries => entries.find(entry => entry.executable)?.file ?? null),
     )
   )
 
-  const getRegistration = Effect.fnUntraced(function* (executable: string, json = false) {
+  const readAntigravityRegistration = fromConfig(
+    () => readFile(path.join(homeDirectory, '.gemini', 'config', 'mcp_config.json'), 'utf8'),
+  ).pipe(
+    Effect.catchIf(({ cause }) => isRecord(cause) && cause.code === 'ENOENT', () => Effect.succeed('')),
+    Effect.flatMap(text => Effect.try({
+      try: () => parseAntigravityConfig(text),
+      catch: cause => new SettingsInvalid({ cause }),
+    })),
+  )
+
+  const getRegistration = Effect.fnUntraced(function* (
+    id: ConnectableExternalClientId, executable: string, json = false,
+  ) {
+    if (id === 'antigravity') return yield* readAntigravityRegistration
     const args = ['mcp', 'get', 'eido']
     if (json) args.push('--json')
     const printed = yield* execute(executable, args, 2_500).pipe(
@@ -187,18 +208,24 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
     )
     if (printed === null) return null
     return yield* Effect.try({
-      try: () => parseRegistration(printed),
+      try: () => parseRegistration(registrationFields(printed.trim())),
       catch: cause => new RegistrationUnreadable({ cause }),
     })
   })
 
   const checkRegistration = (id: ConnectableExternalClientId, commandPath: string, commands: string[]) => (
-    getRegistration(commandPath).pipe(
+    getRegistration(id, commandPath).pipe(
       Effect.map(registration => {
-        const detail = registration && registrationProblem(clientNames[id], registration, commands, windows)
+        const problem = registration && registrationProblem(clientNames[id], registration, commands, windows)
+        const detail = problem && id === 'antigravity' && !registration.disabled && !registration.canRestore
+          ? 'The Eido entry in Antigravity has custom settings, so Eido can\'t safely replace it. Change it in the MCP settings in Antigravity.'
+          : problem
         return { connected: registration !== null && detail === null, detail }
       }),
-      Effect.catch(({ cause }) => {
+      Effect.catch(({ _tag, cause }) => {
+        if (_tag === 'SettingsInvalid') {
+          return Effect.succeed({ connected: false, detail: `${invalidSettingsMessage} Correct the file, then click Refresh.` })
+        }
         const timedOut = isRecord(cause) && (cause.killed || cause.code === 'ETIMEDOUT')
         return Effect.succeed({
           connected: false,
@@ -231,8 +258,9 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
       commands.push('eido')
       if (windows) commands.push('eido.exe', 'eido.cmd')
     }
-    const [claude, codex] = yield* Effect.all([
+    const [claude, codex, antigravity] = yield* Effect.all([
       inspectClient('claude-code', commands), inspectClient('codex', commands),
+      inspectClient('antigravity', commands),
     ], { concurrency: 'unbounded' })
     const liveGatewayReady = yield* Effect.try({
       try: () => deps.liveGatewayReady(),
@@ -243,7 +271,7 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
       platform,
       ...cli,
       liveGatewayReady,
-      clients: Object.freeze({ 'claude-code': claude, codex }),
+      clients: Object.freeze({ 'claude-code': claude, codex, antigravity }),
     })
   })
 
@@ -272,7 +300,7 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
     client: ConnectableExternalClientId,
   ): Effect.fn.Return<EidoCliMcpActionResult, SetupRefused> {
     if (!isConnectableExternalClientId(client)) {
-      return yield* new SetupRefused({ message: 'Choose Claude Code or Codex.' })
+      return yield* new SetupRefused({ message: 'Choose Claude Code, Codex, or Antigravity.' })
     }
     const name = clientNames[client]
     const executable = yield* findClient(client)
@@ -281,12 +309,17 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
     }
     const bundle = bundledCommand()
     const cli = cliStatus(bundle, yield* candidates('eido'))
-    const command = registrationCommand(cli, bundle)
+    const invoke = registrationCommand(cli, bundle)
+    const command = client === 'antigravity' && invoke === 'eido' ? cli.cliCommandPath : invoke
     if (!command) {
       return yield* new SetupRefused({ message: 'Install the eido command first, then try again.' })
     }
-    const previous = yield* getRegistration(executable, client === 'codex').pipe(
-      refuseWith(`Could not check the Eido registration in ${name}. Nothing was changed. Try again.`),
+    const previous = yield* getRegistration(client, executable, client === 'codex').pipe(
+      Effect.mapError(({ _tag }) => new SetupRefused({
+        message: _tag === 'SettingsInvalid'
+          ? `${invalidSettingsMessage} Nothing was changed. Correct the file, then try again.`
+          : `Could not check the Eido registration in ${name}. Nothing was changed. Try again.`,
+      })),
     )
     if (previous && !previous.canRestore) {
       return yield* new SetupRefused({
@@ -303,7 +336,7 @@ export function createEidoCliMcpSetupService(deps: EidoCliMcpSetupDependencies):
         message: `Could not reconnect Eido to ${name}. Your previous Eido setup was restored.`,
       })),
     )
-    const register = previous
+    const register = previous && client !== 'antigravity'
       ? execute(executable, ['mcp', 'remove', ...scope, 'eido'], 10_000).pipe(
         refuseWith(`Could not remove the previous Eido registration. Check your ${name} settings and try again.`),
         Effect.andThen(addNew.pipe(Effect.catch(() => restore(previous)))),
@@ -401,6 +434,8 @@ function desktopPlatform(platform: string): EidoCliMcpSetupSnapshot['platform'] 
 
 const fromFile = callsFailingAs(ExecutableUnreadable)
 
+const fromConfig = callsFailingAs(RegistrationUnreadable)
+
 const isExecutableFile = (file: string) => fromFile(async () => {
   await access(file, constants.X_OK)
   return (await stat(file)).isFile()
@@ -497,8 +532,31 @@ function hasCustomSettings(fields: Record<string, unknown>): boolean {
   })
 }
 
-function parseRegistration(stdout: string): Registration {
-  const fields = registrationFields(stdout.trim())
+function parseAntigravityConfig(text: string): Registration | null {
+  const json = text.trim()
+  if (!json) return null
+  const config: unknown = JSON.parse(json)
+  if (!isRecord(config)) throw new Error('Invalid MCP settings')
+  const servers = config.mcpServers ?? {}
+  if (!isRecord(servers)) throw new Error('Invalid MCP settings')
+  if (!Object.hasOwn(servers, 'eido')) return null
+  if (!isRecord(servers.eido)) throw new Error('Invalid MCP registration')
+  const given = Object.entries(servers.eido).filter(([, value]) => value !== null)
+    .map(([key, value]) => [key.toLowerCase(), value])
+  const {
+    command = '', args = [], disabled = false, type = 'stdio', env = {}, disabledtools = [], ...custom
+  }: Record<string, unknown> = Object.fromEntries(given)
+  if (typeof command !== 'string' || typeof disabled !== 'boolean' || !isRecord(env)
+    || !Array.isArray(args) || !args.every(arg => typeof arg === 'string') || !Array.isArray(disabledtools)) {
+    throw new Error('Invalid MCP registration')
+  }
+  const stdio = typeof type === 'string' && /^(?:stdio)?$/i.test(type) && !('serverurl' in custom) && !('url' in custom)
+  const customized = [custom, env, disabledtools].some(value => Object.keys(value).length !== 0)
+  const canRestore = !!command && stdio && !disabled && !customized
+  return { command, args, scope: 'user', disabled, stdio, failed: false, canRestore }
+}
+
+function parseRegistration(fields: Record<string, unknown>): Registration {
   const field = (key: string) => unquote(String(fields[key] ?? ''))
   const status = field('status')
   const disabled = /^false$/i.test(field('enabled')) || /^true$/i.test(field('disabled')) || /\bdisabled\b/i.test(status)

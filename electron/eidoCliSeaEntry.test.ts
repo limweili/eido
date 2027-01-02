@@ -77,6 +77,7 @@ describe('standalone eido mcp', () => {
       expect(help).toContain(text)
     }
     expect(help).toContain('codex mcp add eido -- eido mcp')
+    expect(help).toContain('agy mcp add eido -- eido mcp')
     expect(help).not.toMatch(/\u2014/)
     expect(JSON.parse(help.split('\n').find((line) => line.startsWith('{'))!)).toEqual({
       mcpServers: { eido: { command: 'eido', args: ['mcp'] } },
