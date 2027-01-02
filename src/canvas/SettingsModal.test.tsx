@@ -1115,6 +1115,26 @@ describe('SettingsModal', () => {
     expect(screen.queryByRole('radio', { name: 'Sonnet-Custom' })).not.toBeInTheDocument()
   })
 
+  it('selects and removes the saved Antigravity model and no other level while there is no list', async () => {
+    const user = userEvent.setup()
+    useGraph.getState().setProvider('antigravity', {
+      ...useGraph.getState().settings.providerModels,
+      antigravity: { model: 'default', models: ['default', 'gemini-3.1-pro-high'] },
+    } as never)
+    render(
+      <OverlayProvider>
+        <SettingsModal onClose={vi.fn()} />
+      </OverlayProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: words.settingsAiNav }))
+    await user.click(screen.getByRole('radio', { name: 'Gemini 3.1 Pro' }))
+    await user.click(screen.getByRole('radio', { name: /^Default/ }))
+    await user.click(screen.getByRole('button', { name: `${words.modelRemove} Gemini 3.1 Pro` }))
+    expect(screen.queryByRole('radio', { name: 'Gemini 3.1 Pro' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: words.settingsSaveAndClose }))
+    expect(useGraph.getState().settings.models).toEqual(['default'])
+  })
+
   it('keeps the Claude level when the same level is clicked for Codex', async () => {
     const user = userEvent.setup()
     useGraph.getState().setReasoningEffort('veryHigh')

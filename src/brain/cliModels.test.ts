@@ -20,14 +20,15 @@ describe('model names from an installed tool', () => {
     expect(values(cliModelChoices('antigravity', 'default', ['default'], []))).toEqual(['default'])
   })
 
-  it('reads the name and levels of a saved Antigravity model from its id until the tool answers', () => {
+  it('names a saved Antigravity model from its id and offers only saved levels until the tool answers', () => {
     expect(cliModelLabel('antigravity', 'gemini-4-carbon-low', {})).toBe('Gemini 4 Carbon')
     expect(cliModelLabel('antigravity', 'claude-opus-5-5-high', {})).toBe('Claude Opus 5.5')
     expect(cliModelChoices('antigravity', 'gemini-4-carbon-low', ['default', 'gemini-4-carbon-high'], [])).toEqual([
       { label: 'Default', value: 'default', variants: [] },
-      { label: 'Gemini 4 Carbon', value: 'gemini-4-carbon-low', variants: ['gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high'] },
+      { label: 'Gemini 4 Carbon', value: 'gemini-4-carbon-low', variants: ['gemini-4-carbon-low', 'gemini-4-carbon-high'] },
     ])
-    expect(cliModelChoices('antigravity', 'gemini-4-neon-xhigh', [], [])[1].variants).toHaveLength(4)
+    expect(cliModelChoices('antigravity', 'default', ['default', 'gemini-3.1-pro-high'], [])[1])
+      .toEqual({ label: 'Gemini 3.1 Pro', value: 'gemini-3.1-pro-high', variants: [] })
     expect(cliModelChoices('codex', 'gpt-x-high', [], [])[1]).toEqual({ label: 'GPT-X-High', value: 'gpt-x-high', variants: [] })
   })
 
