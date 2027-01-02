@@ -113,7 +113,7 @@ async function prove() {
   }
 
   const site: Record<string, string> = {
-    'one.html': '<input id=typed><a id=link href=two.html#part>Two</a>', 'two.html': '<a id=link href=gone.html>Gone</a>', 'gone.html': '<a id=link href=one.html>One</a>',
+    'one.html': '<input id=typed><a id=link href=two.html#part>Two</a><a id=odd href=//odd.localhost/x>Odd</a>', 'two.html': '<a id=link href=gone.html>Gone</a>', 'gone.html': '<a id=link href=one.html>One</a>',
     'video.html': 'Video',
   }
   const from = (file: string) => ({
@@ -146,12 +146,18 @@ async function prove() {
     await pause(200)
     visited.push(walker.getURL().split('/').pop() + ' ' + await walker.executeJavaScript(`document.getElementById('typed')?.value ?? ''`))
   }
-  await walk(`typed.value = 'kept'; link.click()`, 'two.html')
+  await walk(`typed.value = 'kept'; odd.click()`, 'one.html')
+  await walk('link.click()', 'two.html')
   await walk('history.back()', 'one.html')
   await walk('history.forward()', 'two.html')
   await walk('link.click()', 'gone.html')
   await walk('history.back()', 'two.html')
   later = 10_000
+  await pause(2_500)
+  site['two.html'] = 'Two again' + site['two.html']
+  await walk('location.reload()', 'two.html')
+  const reread = await walker.executeJavaScript('document.body.innerText')
+  later = 20_000
   await pause(2_500)
   await walk('history.back()', 'one.html')
   delete site['two.html']
@@ -168,7 +174,7 @@ async function prove() {
   await keep.executeJavaScript(`localStorage.setItem('a', 'kept'); new Promise(resolve => { const opening = indexedDB.open('a'); opening.onsuccess = () => resolve() })`)
   const again = await open(address)
   const stored = await again.executeJavaScript('indexedDB.databases().then(found => [localStorage.length, found.length])')
-  return { frames: FRAMES, hovered, asked, kept, framed: frames, visited, missing, pickers, stored }
+  return { frames: FRAMES, hovered, asked, kept, framed: frames, visited, reread, missing, pickers, stored }
 }
 
 void app.whenReady().then(prove).then(

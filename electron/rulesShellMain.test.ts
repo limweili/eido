@@ -31,6 +31,7 @@ describe('how the desktop app starts', () => {
     expect(main.indexOf('livePages.guard(window.webContents)')).toBeLessThan(main.indexOf('window.loadURL('))
     expect(main).toContain('confirmOpenLink: (url) => confirmOpenLink(window, url),')
     expect(main).toContain('session: session.fromPartition(LIVE_PAGE_PARTITION),')
+    expect(main).toContain('processes: () => app.getAppMetrics(),')
   })
 
   it('never lets the spelling checker download a dictionary', () => {

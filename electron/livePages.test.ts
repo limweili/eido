@@ -205,15 +205,46 @@ describe('the sealed place where a page runs', () => {
   it('reads the files of a page anew when it is loaded again later', async () => {
     const files: Record<string, [string, string]> = { 'a.css': ['text/css', 'old'] }
     const { show, source, get, clock } = desk(files)
-    const { address } = await show('<h1>A</h1>', source)
+    const { address, view } = await show('<h1>A</h1>', source)
+    const load = (isMainFrame: boolean, isSameDocument: boolean) => view.emit('did-start-navigation', { isMainFrame, isSameDocument })
     const style = async () => (await get(new URL('a.css', address).href)).text()
     expect(await style()).toBe('old')
     files['a.css'] = ['text/css', 'new']
-    await get(address)
+    load(true, false)
     expect(await style()).toBe('old')
     clock.now += 5_001
+    load(false, false)
+    load(true, true)
     await get(address)
+    expect(await style()).toBe('old')
+    load(true, false)
     expect(await style()).toBe('new')
+  })
+
+  it('still hands over a file that it was reading when a link led nowhere', async () => {
+    const { show, get, clock } = desk()
+    let arrive: (() => void) | undefined
+    const read = (file: string) => file.endsWith('.png')
+      ? new Promise<{ mime: string; bytes: Buffer }>(resolve => { arrive = () => resolve({ mime: 'image/png', bytes: Buffer.from('png') }) })
+      : Promise.resolve(null)
+    const { address, view } = await show('<h1>A</h1>', { path: path.join(folder, 'page.html'), read })
+    const slow = get(new URL('slow.png', address).href)
+    clock.now += 5_001
+    await view.follow(new URL('gone.html', address).href)
+    arrive!()
+    expect((await slow).status).toBe(200)
+  })
+
+  it('opens a linked page that was made after the first try', async () => {
+    const files: Record<string, [string, string]> = {}
+    const { show, source, clock } = desk(files)
+    const { address, view } = await show('<h1>A</h1>', source)
+    const next = new URL('next.html', address).href
+    await view.follow(next)
+    files['next.html'] = ['text/html', '<h1>Next</h1>']
+    clock.now += 5_001
+    await view.follow(next)
+    expect(view.guest.loadURL).toHaveBeenLastCalledWith(next)
   })
 })
 
@@ -389,7 +420,7 @@ describe('what is in place before a page runs', () => {
 
   it.each([
     ['titles', ['page-title-updated', {}, 'title']], ['errors', ['console-message', { message: 'error' }]], ['icons', ['page-favicon-updated', {}, ['a.png']]],
-    ['loading', ['did-start-loading']], ['new addresses', ['did-start-navigation']], ['colors', ['did-change-theme-color']], ['link hints', ['update-target-url', {}, 'a']],
+    ['loading', ['did-start-loading']], ['new addresses', ['did-start-navigation', { isMainFrame: false, isSameDocument: false }]], ['colors', ['did-change-theme-color']], ['link hints', ['update-target-url', {}, 'a']],
     ['leaving', ['will-navigate', { url: 'https://example.test/', preventDefault() {} }]],
   ] as [string, [string, ...unknown[]]][])('stops a page that floods Eido with %s, and leaves a busy one alone', async (_, event) => {
     const { pages, open, clock } = desk()
@@ -484,25 +515,26 @@ describe('which page views Eido lets in', () => {
 describe('links in a page', () => {
   it('sends a web address to the question before Chromium can refuse it, and leaves its own addresses alone', async () => {
     const { pages, open } = desk()
-    const { scripts } = await open(await pages.show('<h1>A</h1>'))
+    const address = await pages.show('<h1>A</h1>')
+    const { scripts } = await open(address)
     const asked = vi.fn()
     let go: Listener = () => undefined
     let press: Listener = () => undefined
     const place = createContext({ console: {}, open: asked, addEventListener: (_event: string, listener: Listener) => { press = listener }, navigation: { addEventListener: (_event: string, listener: Listener) => { go = listener } } })
     runInContext('globalThis.top = globalThis', place)
     runInContext(scripts[0], place)
-    for (const url of ['https://example.test/a', 'mailto:a@example.test']) {
+    for (const url of ['https://example.test/a', 'mailto:a@example.test', 'report://example.test/a', 'report://page-' + 'a'.repeat(32) + '/b.html']) {
       const event = prevented({ destination: { url } })
       go(event)
       expect(event.preventDefault).toHaveBeenCalledOnce()
       expect(asked).toHaveBeenLastCalledWith(url)
     }
-    for (const url of ['report://page-1/b.html', 'about:srcdoc', 'blob:report://page-1/2', 'data:text/html,a']) {
+    for (const url of [address + 'b.html', 'about:srcdoc', 'blob:report://page-1/2', 'data:text/html,a']) {
       const event = prevented({ destination: { url } })
       go(event)
       expect(event.preventDefault, url).not.toHaveBeenCalled()
     }
-    expect(asked).toHaveBeenCalledTimes(2)
+    expect(asked).toHaveBeenCalledTimes(4)
     runInContext('globalThis.top = {}', place)
     for (const [isTrusted, pressed, timeStamp, asks] of [[true, 0, 1_001, false], [false, 2_000, 2_000, false], [true, 2_000, 2_900, true]] as const) {
       press({ isTrusted, timeStamp: pressed })
@@ -511,7 +543,7 @@ describe('links in a page', () => {
       expect(event.preventDefault).toHaveBeenCalledTimes(asks ? 1 : 0)
     }
     go(prevented({ destination: { url: 'https://example.test/link' }, userInitiated: true }))
-    expect(asked.mock.calls.slice(2)).toEqual([['https://example.test/video'], ['https://example.test/link']])
+    expect(asked.mock.calls.slice(4)).toEqual([['https://example.test/video'], ['https://example.test/link']])
   })
 
   it('keeps calls from showing the address of this computer', async () => {
