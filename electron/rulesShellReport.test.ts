@@ -1,11 +1,19 @@
 import { expect, it, vi } from 'vitest'
-import { createReportPageRenderer } from './reportPageRenderer'
+import { createLivePages } from './livePages'
 
-vi.mock('electron', () => ({ BrowserWindow: class {} }))
+it('runs a report where its scripts cannot show a message to the person', async () => {
+  const pages = createLivePages({
+    session: {
+      on: vi.fn(), enableNetworkEmulation: vi.fn(), setProxy: async () => undefined, clearStorageData: async () => undefined, setPermissionCheckHandler: vi.fn(),
+      setPermissionRequestHandler: vi.fn(), protocol: { handle: vi.fn() }, webRequest: { onBeforeRequest: vi.fn() },
+    },
+    confirmOpenLink: async () => false, openExternal: async () => undefined, processes: () => [],
+  })
+  const on = vi.fn()
+  pages.guard({ on, sendInputEvent: vi.fn() })
+  const src = await pages.show('<script>alert("Sign in again")</script>')
+  const preferences = {}
+  on.mock.calls.find(([event]) => event === 'will-attach-webview')![1]({ preventDefault: vi.fn() }, preferences, { partition: 'report-page', src })
 
-it('draws a report where its scripts cannot show a message to the person', async () => {
-  const createWindow = vi.fn((_options: unknown): never => { throw new Error('No window in this test') })
-  await createReportPageRenderer({ createWindow })('<script>alert("Sign in again")</script>')
-
-  expect(createWindow.mock.calls[0]![0]).toMatchObject({ show: false, webPreferences: { disableDialogs: true } })
+  expect(preferences).toMatchObject({ disableDialogs: true })
 })

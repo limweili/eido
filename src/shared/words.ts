@@ -195,6 +195,8 @@ export const words = {
   boardSearchPages: 'Board search pages',
   boardSearchResize: 'Resize Search panel',
   sidePreviewResize: 'Resize side panel',
+  sidePreviewKeep: 'Keep open',
+  sidePreviewKept: 'Kept open. Select to let it close when you click outside',
   boardSearchEmptyTitle: 'Nothing found.',
   boardSearchEmptyHint: 'Try fewer words or a different phrase.',
   previousResults: 'Previous',

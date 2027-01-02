@@ -114,7 +114,7 @@ describe('packaged preload boundary', () => {
     expect(electronBoundary.exposed[0]?.[1]).toBe(true)
     const workspace = electronBoundary.exposed.find(([name]) => name === 'eidoWorkspaces')?.[1] as object
     expect(Object.isFrozen(workspace)).toBe(true)
-    expect(Object.keys(workspace)).toEqual(['boardFolders', 'forgetBoardFolders', 'addBoardFolder', 'addReadOnlyBoardFolder', 'removeBoardFolder', 'setBoardFolderAccess', 'describe', 'preview', 'previewBoardFile', 'locate', 'openFile', 'skills'])
+    expect(Object.keys(workspace)).toEqual(['boardFolders', 'forgetBoardFolders', 'addBoardFolder', 'addReadOnlyBoardFolder', 'removeBoardFolder', 'setBoardFolderAccess', 'describe', 'preview', 'previewBoardFile', 'showPage', 'locate', 'openFile', 'skills'])
 
     const bridge = electronBoundary.exposed[1]?.[1] as InstalledProfileBridge
     expect(Object.isFrozen(bridge)).toBe(true)

@@ -136,9 +136,6 @@ export function createWindowSecurityPolicy(openExternal: ExternalOpener) {
     preventNavigation(event: PreventableEvent): void {
       event.preventDefault()
     },
-    preventWebview(event: PreventableEvent): void {
-      event.preventDefault()
-    },
     checkPermission(): false {
       return false
     },

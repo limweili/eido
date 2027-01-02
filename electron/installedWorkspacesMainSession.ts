@@ -29,6 +29,7 @@ export function createInstalledWorkspacesMainSession({ service, target }: Readon
         case 'describe': return service.describe(request.id)
         case 'preview': return service.preview(request.id, request.path, request.folderId)
         case 'previewBoardFile': return service.previewBoardFile(request.ideaId, request.path)
+        case 'showPage': return service.showPage(request.content)
         case 'locate': return service.locate(request.ideaId, request.target)
         case 'openFile': return service.openFile(request.ideaId, { folderId: request.folderId, path: request.path }, request.mode)
         case 'skills': return service.skills(request.provider, request.workspaceId)

@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createInstalledWorkspacesMainSession } from './installedWorkspacesMainSession'
-import { MAX_RENDERED_PAGE, assertWorkspaceRequest, createInstalledWorkspacesBridge } from './workspaceBridgeContract'
+import { assertWorkspaceRequest, createInstalledWorkspacesBridge } from './workspaceBridgeContract'
 
 const id = '00000000-0000-4000-8000-000000000000'
+const pageAddress = 'report://page-' + '0'.repeat(32) + '/'
 
 describe('installed workspace bridge', () => {
   function fixture() {
@@ -19,6 +20,7 @@ describe('installed workspace bridge', () => {
       preview: vi.fn(async () => ({ kind: 'text' as const, content: 'Preview', name: 'file.txt' })),
       boardFilesDirectory: vi.fn(async () => '/unused'),
       previewBoardFile: vi.fn(async () => ({ kind: 'text' as const, content: 'Private', name: 'report.txt' })),
+      showPage: vi.fn(async () => pageAddress),
       locate: vi.fn(async () => ({ folderId: id, path: 'file.txt' })),
       openFile: vi.fn(async () => true),
       skills: vi.fn(async () => [{ name: 'review', description: 'Review work' }]),
@@ -37,6 +39,8 @@ describe('installed workspace bridge', () => {
     expect(service.preview).toHaveBeenCalledWith(id, 'file.txt', id)
     await expect(bridge.previewBoardFile('board-a', 'report.txt')).resolves.toMatchObject({ content: 'Private' })
     expect(service.previewBoardFile).toHaveBeenCalledWith('board-a', 'report.txt')
+    await expect(bridge.showPage('<h1>A</h1>')).resolves.toBe(pageAddress)
+    expect(service.showPage).toHaveBeenCalledWith('<h1>A</h1>')
     await expect(bridge.locate('board-a', 'file.txt:3')).resolves.toEqual({ folderId: id, path: 'file.txt' })
     await expect(bridge.openFile('board-a', { folderId: id, path: 'report.html' }, 'browser')).resolves.toBe(true)
     expect(service.openFile).toHaveBeenCalledWith('board-a', { folderId: id, path: 'report.html' }, 'browser')
@@ -130,12 +134,17 @@ describe('installed workspace bridge', () => {
     }
   })
 
-  it('accepts a drawn page only for HTML and within its size limit', async () => {
+  it('accepts only the address of a page that Eido opened, and only for HTML', async () => {
     const page = { kind: 'html', name: 'report.html', content: '<h1>A</h1>' }
     const bridge = (value: unknown) => createInstalledWorkspacesBridge(async () => value).previewBoardFile!('board-a', 'report.html')
-    await expect(bridge({ ...page, rendered: '<svg></svg>' })).resolves.toEqual({ ...page, rendered: '<svg></svg>' })
-    for (const value of [
-      { ...page, kind: 'markdown', rendered: 'x' }, { ...page, rendered: 1 }, { ...page, rendered: 'x'.repeat(MAX_RENDERED_PAGE + 1) },
-    ]) await expect(bridge(value)).rejects.toThrow('denied')
+    await expect(bridge({ ...page, address: pageAddress })).resolves.toEqual({ ...page, address: pageAddress })
+    const wrong = [1, '', 'https://example.test/', 'report://page-1/', ' ' + pageAddress, pageAddress + 'a'.repeat(16_384)]
+    for (const value of [{ ...page, kind: 'markdown', address: pageAddress }, ...wrong.map(address => ({ ...page, address }))]) {
+      await expect(bridge(value)).rejects.toThrow('denied')
+    }
+    const show = (value: unknown, content = page.content) => createInstalledWorkspacesBridge(async () => value).showPage(content)
+    await expect(show(null)).resolves.toBeNull()
+    for (const value of wrong) await expect(show(value)).rejects.toThrow('denied')
+    await expect(show(pageAddress, 'a'.repeat(1024 * 1024 + 1))).rejects.toThrow('denied')
   })
 })

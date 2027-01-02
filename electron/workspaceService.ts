@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises'
@@ -77,6 +78,7 @@ export type WorkspaceService = Readonly<{
   preview(id: string, file: string, folderId: string): Promise<WorkspacePreview | null>
   boardFilesDirectory(ideaId: string): Promise<string | undefined>
   previewBoardFile(ideaId: string, file: string): Promise<WorkspacePreview | null>
+  showPage(content: string): Promise<string | null>
   locate(ideaId: string, target: string): Promise<WorkspaceFileReference | null>
   openFile(ideaId: string, file: WorkspaceFileReference, mode: WorkspaceOpenMode): Promise<boolean>
   skills(provider: LocalHarnessId, id?: string): Promise<readonly WorkspaceSkill[]>
@@ -90,7 +92,7 @@ export function createWorkspaceService(options: Readonly<{
   confirmEditing?(folder: string): Promise<boolean>
   beforeFolderChange?(ideaId: string, deleting: boolean): void | Promise<unknown>
   openFile?(file: string, mode: WorkspaceOpenMode): void | Promise<void>
-  renderPage?(html: string, source?: ReportPageSource): Promise<string | undefined>
+  showPage?(html: string, source?: ReportPageSource): Promise<string>
   homeDirectory?: string
   protectedDirectories?: readonly string[]
   diskLookupMs?: number
@@ -167,18 +169,21 @@ export function createWorkspaceService(options: Readonly<{
     return path.join(options.filesRoot, `board-${createHash('sha256').update(ideaId).digest('hex').slice(0, 12)}`)
   }
 
-  const drawn = Effect.fnUntraced(function* (preview: WorkspacePreview | null, root: string, file: string, ideaId: string) {
-    const { renderPage } = options
+  const shown = Effect.fnUntraced(function* (preview: WorkspacePreview | null, root: string, file: string, ideaId: string) {
+    const { showPage } = options
     const page = resolveWorkspacePreviewPath(root, file)
-    if (preview?.kind !== 'html' || !page || !renderPage || !needsDrawing(preview.content)) return preview
+    if (preview?.kind !== 'html' || !page || !showPage) return preview
     yield* load
     const allowed = boards.get(ideaId)
-    const current = () => !closed && boards.get(ideaId) === allowed
+    const current = () => {
+      const now = boards.get(ideaId)
+      return !closed && (now === allowed || (!!now && (allowed?.folders ?? []).every((folder) => now.folders.includes(folder))))
+    }
     const roots = [root, ...(yield* boardRoots(ideaId)).map((entry) => entry.root)]
     const read = async (asset: string, limit: number) => current()
       ? runRejectingUntagged(Effect.orElseSucceed(readAsset(roots, asset, limit), () => null)) : null
-    const rendered = yield* Effect.orElseSucceed(host(() => renderPage(preview.content, { path: page.absolute, read })), () => undefined)
-    return rendered && current() ? { ...preview, rendered } : preview
+    const address = yield* Effect.orElseSucceed(host(() => showPage(preview.content, { path: page.absolute, read })), () => undefined)
+    return address && current() ? { ...preview, address } : preview
   })
 
   const existingBoardFiles = Effect.fnUntraced(function* (ideaId: string) {
@@ -337,7 +342,7 @@ export function createWorkspaceService(options: Readonly<{
     if (closed || !selected || !folder) return null
     const root = yield* resolveBinding(folder)
     if (closed || sets.get(id) !== selected) return null
-    const result = yield* drawn(yield* previewFile(root, file), root, file, selected.ideaId)
+    const result = yield* shown(yield* previewFile(root, file), root, file, selected.ideaId)
     return !closed && sets.get(id) === selected ? result : null
   })
 
@@ -350,7 +355,7 @@ export function createWorkspaceService(options: Readonly<{
 
   const previewBoardFile = Effect.fnUntraced(function* (ideaId: string, file: string) {
     const root = yield* existingBoardFiles(ideaId)
-    return root ? yield* drawn(yield* previewFile(root, file), root, file, ideaId) : null
+    return root ? yield* shown(yield* previewFile(root, file), root, file, ideaId) : null
   })
 
   const locate = Effect.fnUntraced(function* (ideaId: string, target: string) {
@@ -422,6 +427,7 @@ export function createWorkspaceService(options: Readonly<{
     resolveWorkspaceRoots: (id, ideaId) => runRejectingUntagged(resolveWorkspaceRoots(id, ideaId)),
     preview: (id, file, folderId) => runRejectingUntagged(Effect.orElseSucceed(preview(id, file, folderId), () => null)),
     boardFilesDirectory: (ideaId) => runRejectingUntagged(boardFilesDirectory(ideaId)),
+    showPage: async (content) => closed ? null : await options.showPage?.(content).catch(() => null) ?? null,
     previewBoardFile: (ideaId, file) => runRejectingUntagged(Effect.orElseSucceed(previewBoardFile(ideaId, file), () => null)),
     locate: (ideaId, target) => runRejectingUntagged(Effect.orElseSucceed(locate(ideaId, target), () => null)),
     openFile: (ideaId, file, mode) => runRejectingUntagged(Effect.orElseSucceed(openFile(ideaId, file, mode), () => false)),
@@ -636,6 +642,8 @@ const ordinaryFile = Effect.fnUntraced(function* (root: string, absolute: string
   return sameWorkspacePath(yield* files(() => realpath(absolute)), absolute) ? absolute : null
 })
 
+const statesCharset = (page: Buffer) => /<meta\b[^>]*\bcharset\s*=/i.test(page.toString('latin1', 0, 1_024))
+
 const readAsset = Effect.fnUntraced(function* (roots: readonly string[], requested: string, limit: number): Effect.fn.Return<ReportAsset | null, WorkspaceFilesFailed> {
   const mime = ASSET_MIMES[path.extname(requested).toLowerCase()]
   if (!mime) return null
@@ -648,7 +656,7 @@ const readAsset = Effect.fnUntraced(function* (roots: readonly string[], request
       (handle) => readOrdinaryFile(handle, absolute, Math.min(limit, MAX_BINARY_BYTES)),
       (handle) => files(() => handle.close()),
     )
-    return bytes && { mime, bytes }
+    return bytes && { mime: mime === 'text/html' && isUtf8(bytes) && !statesCharset(bytes) ? mime + '; charset=utf-8' : mime, bytes }
   }
   return null
 })
@@ -700,15 +708,10 @@ const readPreview = Effect.fnUntraced(function* (
 })
 
 const ASSET_MIMES: Readonly<Record<string, string>> = {
-  '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
   '.avif': 'image/avif', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
-}
-
-function needsDrawing(html: string): boolean {
-  return /<script\b|<link\b|@import\b|\burl\(\s*["']?(?!data:|#|["')\s])/i.test(html)
-    || (/<(?:img|image)\b/i.test(html) && /[\s"'](?:src|srcset|href)\s*=\s*["']?(?!data:|#|["'>\s])/i.test(html))
 }
 
 type PreviewFormat = Readonly<{ kind: WorkspacePreview['kind']; mime: string }>

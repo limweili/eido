@@ -26,6 +26,13 @@ describe('how the desktop app starts', () => {
     expect(main.indexOf('} else { configurePrimaryBeforeReady()')).toBeLessThan(main.indexOf('runRejectingUntagged(startApplication('))
   })
 
+  it('lets a page view into the window only through the guard, and asks before a page opens a link', () => {
+    expect(main).toContain('livePages.guard(window.webContents)')
+    expect(main.indexOf('livePages.guard(window.webContents)')).toBeLessThan(main.indexOf('window.loadURL('))
+    expect(main).toContain('confirmOpenLink: (url) => confirmOpenLink(window, url),')
+    expect(main).toContain('session: session.fromPartition(LIVE_PAGE_PARTITION),')
+  })
+
   it('never lets the spelling checker download a dictionary', () => {
     expect(main.match(/setSpellCheckerEnabled\([^)]*\)/g)).toEqual(['setSpellCheckerEnabled(false)'])
     expect(main).toContain("if (process.platform !== 'darwin') session.defaultSession.setSpellCheckerEnabled(false)")

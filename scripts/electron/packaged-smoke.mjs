@@ -103,7 +103,6 @@ async function collectPackagedProof() {
   const packagedFiles = new Set(normalizedListing.split(/\r?\n/).filter(Boolean))
   for (const expectedFile of [
     '/dist/index.html',
-    '/dist/assets/cli-page-cleaner.js',
     '/dist-electron/main.cjs',
     '/dist-electron/profile-utility.cjs',
     '/dist-electron/preload.cjs',
@@ -1058,7 +1057,7 @@ function assertStampReport(report) {
     requireGlobal: 'undefined',
     permissionState: 'denied',
     popupDenied: true,
-    webviewCapability: 'undefined',
+    webviewCapability: 'function',
     connectSrc: "'self' https://openrouter.ai https://api.linkup.so",
   })
   return report

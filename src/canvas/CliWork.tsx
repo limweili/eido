@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { ChevronRight, FileText } from 'lucide-react'
-import { answerCliWork, captureCliWorkFiles, cliWorkActivityLabel, cliWorkDuration, cliWorkStep, getCliWork, locateCliWorkFile, openCliWorkFile, previewCliWorkFile, subscribeCliWork, validCliWorkFileReferences, type CliWorkEntry, type CliWorkFileReference, type CliWorkSnapshot } from '../brain/cliWork'
+import { answerCliWork, captureCliWorkFiles, cliWorkActivityLabel, cliWorkDuration, cliWorkStep, getCliWork, subscribeCliWork, validCliWorkFileReferences, type CliWorkEntry, type CliWorkFileReference, type CliWorkSnapshot } from '../brain/cliWork'
 import { stopRoomTurn } from '../brain/roomInput'
 import type { AiHarnessPermission } from '../../electron/aiHarnessBridgeContract'
 import { Button } from '../ui/primitives'
 import { renderMarkdown } from '../shared/markdown'
 import { words } from '../shared/words'
 import { followCardTextLink } from './cardLinks'
-import { CliWorkPreview } from './CliWorkPreview'
-import { cliWorkArtifacts, cliWorkFileName, type CliWorkDocument } from './cliWorkDocuments'
+import { cliWorkArtifacts, cliWorkFileName } from './cliWorkDocuments'
+import { openPreviewChoice, openPreviewLink, releaseSidePreview, updatePreviewSource, type PreviewChoice } from './sidePreview'
 import '../styles/127-cli-work.css'
-
-let activePreview: { owner: symbol; close: () => void } | undefined
 
 const linkOpeners = new Map<string, (target: string, opener: HTMLElement) => void>()
 
@@ -111,28 +109,14 @@ export function StopTurn({ workKey, name }: { workKey: string; name: string }) {
   </Button>
 }
 
-type PreviewState = {
-  id: number
-  choiceId: string
-  name: string
-  loading: boolean
-  document?: CliWorkDocument
-  reference?: CliWorkFileReference
-}
-
-type PreviewChoice = { id: string; name: string; document: CliWorkDocument } | { id: string; name: string; reference: CliWorkFileReference }
-
 export function CliWork({ workKey, text, ideaId, files, name, color, children }: { workKey: string; text: string; children?: ReactNode; name?: string; color?: string; ideaId?: string | null; files?: readonly CliWorkFileReference[] }) {
   const work = useWorkSnapshot(workKey)
   const running = work?.status === 'running'
   const [open, setOpen] = useState(false)
   const [now, setNow] = useState(Date.now)
-  const [preview, setPreview] = useState<PreviewState>()
   const [reportedFiles, setReportedFiles] = useState<CliWorkFileReference[]>([])
-  const previewOwner = useRef(Symbol())
-  const previewRequest = useRef(0)
-  const previewOpener = useRef<HTMLElement | null>(null)
   const trailId = useId()
+  const owner = trailId + workKey
   const artifacts = useMemo(() => running ? [] : cliWorkArtifacts(text), [running, text])
   const references = useMemo(() => validCliWorkFileReferences(files ?? reportedFiles), [files, reportedFiles])
   useEffect(() => {
@@ -153,11 +137,8 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
 
   const buttons = choices.filter(choice => !text.includes('](' + choice.name + ')'))
 
-  const closePreview = useCallback(() => {
-    previewRequest.current += 1
-    setPreview(undefined)
-    if (activePreview?.owner === previewOwner.current) activePreview = undefined
-  }, [])
+  const previewSource = useMemo(() => ({ owner, ideaId, choices }), [owner, ideaId, choices])
+  useEffect(() => updatePreviewSource(previewSource), [previewSource])
 
   useEffect(() => {
     if (!running) return
@@ -167,50 +148,16 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
   }, [running, work?.startedAt])
 
   useEffect(() => {
-    setPreview(undefined)
     setOpen(false)
-    const owner = previewOwner.current
-    return () => {
-      previewRequest.current += 1
-      if (activePreview?.owner === owner) activePreview = undefined
-    }
-  }, [workKey])
+    return () => releaseSidePreview(owner)
+  }, [owner])
 
-  const beginPreview = (opener?: HTMLElement | null) => {
-    if (activePreview?.owner !== previewOwner.current) activePreview?.close()
-    activePreview = { owner: previewOwner.current, close: closePreview }
-    if (opener) previewOpener.current = opener
-    return ++previewRequest.current
-  }
-  const openFile = async (reference: CliWorkFileReference, choiceId: string, opener?: HTMLElement | null) => {
-    const id = beginPreview(opener)
-    const name = cliWorkFileName(reference.path)
-    setPreview({ id, choiceId, name, reference, loading: true })
-    try {
-      const document = await previewCliWorkFile(ideaId, reference)
-      if (previewRequest.current === id) setPreview({ id, choiceId, name: document?.name ?? name, reference, document: document ?? undefined, loading: false })
-    } catch {
-      if (previewRequest.current === id) setPreview({ id, choiceId, name, reference, loading: false })
-    }
-  }
-  const openLink = async (target: string, opener: HTMLElement) => {
-    const id = beginPreview(opener)
-    setPreview({ id, choiceId: 'link', name: cliWorkFileName(target), loading: true })
-    const reference = await locateCliWorkFile(ideaId, target).catch(() => null)
-    if (previewRequest.current !== id) return
-    if (!reference) { setPreview({ id, choiceId: 'link', name: cliWorkFileName(target), loading: false }); return }
-    const listed = references.findIndex(file => file.folderId === reference.folderId && file.path === reference.path)
-    void openFile(reference, listed < 0 ? 'link' : `file:${listed}`)
-  }
   useEffect(() => {
+    const openLink = (target: string, opener: HTMLElement) => { void openPreviewLink(previewSource, target, opener) }
     linkOpeners.set(workKey, openLink)
     return () => { if (linkOpeners.get(workKey) === openLink) linkOpeners.delete(workKey) }
-  })
-  const choosePreview = (choice: PreviewChoice, opener?: HTMLElement) => {
-    if ('reference' in choice) { void openFile(choice.reference, choice.id, opener); return }
-    const id = beginPreview(opener)
-    setPreview({ id, choiceId: choice.id, name: choice.name, document: choice.document, loading: false })
-  }
+  }, [workKey, previewSource])
+  const choosePreview = (choice: PreviewChoice, opener: HTMLElement) => openPreviewChoice(previewSource, choice, opener)
 
   const current = work?.entries[work.entries.length - 1]
   const duration = work ? cliWorkDuration((work.finishedAt ?? now) - work.startedAt) : ''
@@ -246,10 +193,5 @@ export function CliWork({ workKey, text, ideaId, files, name, color, children }:
       {buttons.length > 2 && <Button variant="ghost" size="inline" className="cli-work__more"
         onClick={event => choosePreview(buttons[2], event.currentTarget)}>+{buttons.length - 2} more</Button>}
     </div>}
-    {preview && <CliWorkPreview name={preview.name} document={preview.document} loading={preview.loading} onClose={closePreview} returnFocusRef={previewOpener}
-      onOpenFile={preview.reference && (mode => openCliWorkFile(ideaId, preview.reference!, mode))}
-      onRetry={preview.reference ? () => { void openFile(preview.reference!, preview.choiceId) } : undefined}
-      choices={choices.map(choice => ({ id: choice.id, name: choice.name }))} activeId={preview.choiceId}
-      onSelect={id => { const choice = choices.find(item => item.id === id); if (choice) choosePreview(choice) }} />}
   </>
 }

@@ -20,11 +20,6 @@ if (javaScriptNames.length === 0) {
   process.exit(1)
 }
 
-if (!javaScriptNames.includes('cli-page-cleaner.js')) {
-  console.error('dist/assets/cli-page-cleaner.js is missing, so the side preview cannot show pages.')
-  process.exit(1)
-}
-
 const bundles = await Promise.all(
   javaScriptNames.map(async (name) => {
     const contents = await readFile(path.join(assetsDirectory, name))

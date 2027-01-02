@@ -1,21 +1,22 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useReactFlow } from '@xyflow/react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronLeft, ChevronRight, CodeXml, Copy, Download, FileText, FolderOpen, ImageOff, Minus, Plus, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CodeXml, Copy, Download, FileText, FolderOpen, ImageOff, Minus, Pin, PinOff, Plus, X } from 'lucide-react'
 import { writeTextToClipboard } from '../shared/clipboardText'
 import { useOverlayContract } from '../ui/overlays'
 import { words } from '../shared/words'
 import { PaneResizeHandle } from '../ui/PaneResizeHandle'
 import { Button, IconButton, Tooltip } from '../ui/primitives'
+import { focusQuietly } from '../ui/primitives/focus'
 import { SIDE_PREVIEW_METRICS } from '../ui/tokens'
 import { MarkdownPreview } from './MarkdownPreview'
-import { cleanCliPage } from './cleanCliPage'
+import { LivePage, useLivePage } from './LivePage'
 import { CliPreviewText, drawSelectedText, placeAfterScroll, returnToPlace, showTextPlace, textPlace, type TextPlace } from './CliPreviewText'
 import {
   cliPreviewState,
   cliWorkFileName,
+  pageNeedsInternet,
   saveCliWorkDocument,
-  type CleanedCliPage,
   type CliWorkDocument,
 } from './cliWorkDocuments'
 import { loadSidePreviewWidth, maximumSidePreviewWidth, saveSidePreviewWidth, sidePreviewWidth } from './sidePreviewWidth'
@@ -30,6 +31,8 @@ type PreviewProps = {
   choices?: readonly FileChoice[]
   activeId?: string
   onSelect?: (id: string) => void
+  kept?: boolean
+  onKeep?: (kept: boolean) => void
   onClose: () => void
   onRetry?: () => void
   onOpenFile?: (mode: WorkspaceOpenMode) => Promise<boolean>
@@ -202,7 +205,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   fileId: string
   positions: Map<string, ReadingPosition>
 }) {
-  const { kind, content, rendered } = file
+  const { kind, content } = file
   const body = useRef<HTMLDivElement>(null)
   const [place] = useState<ReadingPosition>(() => positions.get(fileId)
     ?? { source: false, zoom: 1, previewTop: 0, sourceTop: 0, left: 0 })
@@ -216,13 +219,12 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   const image = kind === 'image'
   const empty = !content.trim()
   const code = showSource || /^Code \d+$/.test(name) || /\.(?:[cm]?[jt]sx?|json|css|scss|py|rb|rs|go|sh|sql|ya?ml|toml|xml)$/i.test(name)
-  const page = useMemo(() => kind === 'html' && !empty ? { kind, name: '', content, rendered } : null, [kind, empty, content, rendered])
-  const [cleaned, setCleaned] = useState<{ page: CliWorkDocument; result: CleanedCliPage | null }>()
-  const opening = page !== null && cleaned?.page !== page
-  const result = opening ? undefined : cleaned?.result
-  const html = page && result?.html
-
-  useEffect(() => page ? cleanCliPage(page, result => setCleaned({ page, result })) : undefined, [page])
+  const address = useLivePage(file)
+  const [stopped, setStopped] = useState(false)
+  const stop = useCallback(() => setStopped(true), [])
+  const page = kind === 'html' && !empty && !stopped && (!!address || !window.eidoWorkspaces)
+  const opening = kind === 'html' && !empty && !page && !stopped && address === undefined
+  const needsInternet = useMemo(() => page && pageNeedsInternet(file), [page, file])
 
   useLayoutEffect(() => {
     const node = body.current
@@ -261,23 +263,6 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   }, [image, zoom])
 
   useEffect(() => {
-    if (!html || showSource) return
-    const frame = body.current?.querySelector('iframe')
-    if (!frame) return
-    let timer: number | undefined
-    const keepFocus = () => {
-      timer = window.setTimeout(() => {
-        if (document.activeElement === frame) body.current?.focus({ preventScroll: true })
-      }, 0)
-    }
-    window.addEventListener('blur', keepFocus)
-    return () => {
-      window.removeEventListener('blur', keepFocus)
-      window.clearTimeout(timer)
-    }
-  }, [html, showSource])
-
-  useEffect(() => {
     if (action !== 'copied') return
     const timer = window.setTimeout(() => setAction('idle'), 1600)
     return () => window.clearTimeout(timer)
@@ -302,7 +287,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
   return <>
     <div
       ref={body}
-      className={'cli-preview__body' + (image ? ' is-image' : '') + (html && !showSource ? ' is-page' : '')}
+      className={'cli-preview__body' + (image ? ' is-image' : '') + (page ? showSource ? ' has-page' : ' is-page' : '')}
       tabIndex={0} aria-label="File contents"
       onKeyDown={event => {
         const node = event.currentTarget
@@ -335,15 +320,19 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
           </div>
         )
         : opening ? <p className="cli-preview__empty t-hint" role="status">Opening…</p>
-        : page && result === null ? <p className="cli-preview__empty t-prose-s" role="status">
+        : stopped ? <div className="cli-preview__empty t-prose-s" role="status">
+          <p>This page stopped. It closed itself, its file is gone, or it did too much at once.</p>
+          <Button size="compact" onClick={() => setStopped(false)}>Start again</Button>
+        </div>
+        : kind === 'html' && !page ? <p className="cli-preview__empty t-prose-s" role="status">
           Eido can’t preview this page. {onOpenFile ? 'Open it in a browser instead.' : 'Save it, then open it in a browser.'}
         </p>
         : kind === 'pdf' ? <p className="cli-preview__empty t-prose-s">Save this PDF to open it in your PDF reader.</p>
         : null}
-      {html && <iframe className="cli-preview__frame" title={name} tabIndex={-1} hidden={showSource} sandbox="" referrerPolicy="no-referrer" srcDoc={html} />}
+      {page && <LivePage address={address} content={content} name={name} hidden={showSource} onStop={stop} />}
     </div>
-    {html && !showSource && !actionErrors[action] && result.needsBrowser && <p className="cli-preview__notice t-hint" role="status">
-      Parts of this page only show in a browser.{onOpenFile ? '' : ' Save it, then open it there.'}
+    {needsInternet && !showSource && !actionErrors[action] && <p className="cli-preview__notice t-hint" role="status">
+      Parts of this page need the internet. {onOpenFile ? 'Open it in a browser to see them.' : 'Save it, then open it in a browser to see them.'}
     </p>}
     {actionErrors[action] && <p className="cli-preview__notice t-hint" role="alert">{actionErrors[action]}</p>}
     <footer className="cli-preview__footer">
@@ -377,7 +366,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
 }
 
 export function CliWorkPreview({
-  name, document, loading, onClose, onRetry, onOpenFile, returnFocusRef, choices = [], activeId, onSelect,
+  name, document, loading, kept, onKeep, onClose, onRetry, onOpenFile, returnFocusRef, choices = [], activeId, onSelect,
 }: PreviewProps) {
   const panelId = useId()
   const [positions] = useState(() => new Map<string, ReadingPosition>())
@@ -385,7 +374,7 @@ export function CliWorkPreview({
   const label = cliWorkFileName(name)
   const fileId = activeId ?? name
   const tabs = onSelect && choices.length > 1 && choices.some(c => c.id === fileId)
-  return <BoardReadingPane label={label} onClose={onClose} returnFocusRef={returnFocusRef}
+  return <BoardReadingPane label={label} kept={kept} onKeep={onKeep} onClose={onClose} returnFocusRef={returnFocusRef}
     heading={tabs && onSelect && activeId && <FileTabs choices={choices} activeId={activeId} onSelect={onSelect} panelId={panelId} />}>
     <div id={panelId} role={tabs ? 'tabpanel' : undefined} aria-label={tabs ? label : undefined}
       className="cli-preview__panel" aria-busy={loading}>
@@ -396,17 +385,22 @@ export function CliWorkPreview({
   </BoardReadingPane>
 }
 
-export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, returnFocusRef, children, thread }: {
+export function BoardReadingPane({ label, heading, kept = false, onKeep, onClose, onEscape = onClose, returnFocusRef, children, thread }: {
   label: string
   heading?: ReactNode
   children: ReactNode
   thread?: boolean
+  kept?: boolean
+  onKeep?: (kept: boolean) => void
   onClose: () => void
   onEscape?: () => void
   returnFocusRef?: RefObject<HTMLElement | null>
 }) {
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(narrowQuery).matches ?? false)
+  const docked = kept && !narrow
   const closeRef = useRef<HTMLButtonElement>(null)
+  const keepRef = useRef<HTMLButtonElement>(null)
+  const [keepChanged, setKeepChanged] = useState(false)
   const restoreFocus = useRef(true)
   useEffect(() => {
     const media = window.matchMedia?.(narrowQuery)
@@ -417,17 +411,49 @@ export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, 
     return () => media.removeEventListener('change', update)
   }, [])
   const contract = useOverlayContract({
+    active: !docked,
     modal: narrow,
     dismissOnBackdrop: true,
-    initialFocusRef: closeRef,
+    initialFocusRef: keepChanged ? keepRef : closeRef,
     returnFocusRef,
-    shouldReturnFocus: () => restoreFocus.current,
+    shouldReturnFocus: () => restoreFocus.current && !docked,
     preventScroll: true,
     onDismiss: reason => reason === 'escape' ? onEscape() : onClose(),
   })
   const { isTopmost, surfaceRef } = contract
+  const covered = contract.isCoveredByModal || (docked && contract.hasActiveModal)
+  const closeDocked = () => {
+    onClose()
+    const opener = returnFocusRef?.current
+    if (opener?.isConnected) focusQuietly(opener, true)
+  }
+  const opened = useRef(false)
   useEffect(() => {
-    if (!isTopmost || narrow) return
+    if (opened.current || !closeRef.current) return
+    opened.current = true
+    if (docked) focusQuietly(closeRef.current, true)
+  }, [docked, contract.overlayRoot])
+  useEffect(() => {
+    if (!docked) return
+    const leaveToPage = (event: KeyboardEvent) => {
+      const active = document.activeElement
+      if (event.key === 'Escape' && active?.localName === 'webview' && contract.surfaceRef.current?.contains(active)) event.stopImmediatePropagation()
+    }
+    window.addEventListener('keydown', leaveToPage, true)
+    return () => window.removeEventListener('keydown', leaveToPage, true)
+  }, [docked, contract.surfaceRef])
+  useEffect(() => {
+    if (!docked) return
+    const leave = (event: PointerEvent) => {
+      const focused = window.document.activeElement
+      if (focused instanceof HTMLElement && surfaceRef.current?.contains(focused)
+        && event.target instanceof Node && !surfaceRef.current.contains(event.target)) focused.blur()
+    }
+    window.document.addEventListener('pointerdown', leave, true)
+    return () => window.document.removeEventListener('pointerdown', leave, true)
+  }, [docked, surfaceRef])
+  useEffect(() => {
+    if (!isTopmost || narrow || docked) return
     const outside = (event: MouseEvent) => {
       if (!(event.target instanceof Element) || surfaceRef.current?.contains(event.target)
         || event.target.contains(surfaceRef.current)
@@ -439,14 +465,14 @@ export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, 
     }
     window.document.addEventListener('click', outside, true)
     return () => window.document.removeEventListener('click', outside, true)
-  }, [isTopmost, narrow, onClose, surfaceRef, thread])
+  }, [isTopmost, narrow, docked, onClose, surfaceRef, thread])
 
   if (!contract.overlayRoot) return null
   const source = !narrow && returnFocusRef?.current?.closest('.react-flow__node')
   return createPortal(
     <div
       ref={element => { contract.scopeRef.current = element }}
-      className={'cli-preview-layer' + (narrow ? ' is-sheet' : '')}
+      className={'cli-preview-layer' + (narrow ? ' is-sheet' : docked ? ' is-docked' : '')}
       onPointerDown={contract.onBackdropPointerDown}
     >
       {source && <KeepSourceVisible node={source} />}
@@ -454,18 +480,26 @@ export function BoardReadingPane({ label, heading, onClose, onEscape = onClose, 
         className="cli-preview nodrag nopan nowheel"
         ref={element => { contract.surfaceRef.current = element }}
         role="dialog" aria-modal={narrow || undefined}
-        aria-label={label} aria-hidden={contract.isCoveredByModal || undefined}
-        {...(contract.isCoveredByModal ? { inert: true } : {})}
+        aria-label={label} aria-hidden={covered || undefined}
+        {...(covered ? { inert: true } : {})}
         tabIndex={-1}
         onPointerDown={event => event.stopPropagation()}
         onPointerUp={event => event.stopPropagation()}
         onClick={event => event.stopPropagation()}
+        onKeyDown={event => {
+          if (!docked || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+          event.stopPropagation()
+          closeDocked()
+        }}
       >
         {!narrow && <PreviewResizeHandle />}
         <header className="cli-preview__header">
           {heading || <Tooltip content={label}><h2 className="t-title">{label}</h2></Tooltip>}
+          {onKeep && !narrow && <IconButton ref={keepRef} variant="ghost" size="compact" label={words.sidePreviewKeep} pressed={kept}
+            tooltip={kept ? words.sidePreviewKept : words.sidePreviewKeep} icon={kept ? <PinOff /> : <Pin />}
+            onClick={() => { setKeepChanged(true); onKeep(!kept) }} />}
           <IconButton ref={closeRef} variant="ghost" size="compact" label={thread ? 'Close thread' : 'Close preview'}
-            icon={<X />} onClick={onClose} />
+            icon={<X />} onClick={docked ? closeDocked : onClose} />
         </header>
         {children}
       </aside>
