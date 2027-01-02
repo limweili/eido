@@ -174,6 +174,38 @@ describe('Markdown editor interaction readiness', () => {
     expect(pending.size).toBe(0)
   })
 
+  it('keeps the time limit when an editor was there and is gone', () => {
+    const editor = connectedEditor()
+    let current: HTMLElement | null = editor
+    let now = 0
+    let next: FrameRequestCallback | undefined
+    const failures: string[] = []
+    const coordinator = createBoundedEditorReadinessCoordinator({
+      currentEditor: () => current,
+      prepareEditor: () => true,
+      requestFrame: (callback) => { next = callback; return 1 },
+      cancelFrame: () => { next = undefined },
+      now: () => now,
+      maxDurationMs: 50,
+      onReady: () => { throw new Error('must not become ready') },
+      onFailure: (reason) => failures.push(reason),
+    })
+    const runFrame = () => {
+      const callback = next!
+      next = undefined
+      callback(now)
+    }
+
+    coordinator.start()
+    runFrame()
+    current = null
+    now = 100
+    runFrame()
+
+    expect(failures).toEqual(['timeout'])
+    expect(next).toBeUndefined()
+  })
+
   it.each([true, false])('bounds the final preparation after a delayed native paint, ready=%s', (becomesReady) => {
     const editor = connectedEditor()
     let now = 0

@@ -182,7 +182,7 @@ export function createBoundedEditorReadinessCoordinator({
       fail('timeout')
       return
     }
-    if (now() - startedAt >= maxDurationMs) {
+    if ((current || expectedEditor) && now() - startedAt >= maxDurationMs) {
       if (!current?.isConnected || (expectedEditor && current !== expectedEditor)) {
         fail('timeout')
         return
