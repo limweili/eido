@@ -35,6 +35,11 @@ const POLICY = [
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ')
+const LIMITS = {
+  'content-security-policy': POLICY,
+  'permissions-policy': 'usb=(), hid=(), serial=(), bluetooth=()',
+  'x-content-type-options': 'nosniff',
+}
 
 const SEALED = Object.freeze({
   partition: LIVE_PAGE_PARTITION,
@@ -138,7 +143,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
   session.webRequest.onBeforeRequest((request, callback) => {
     void allow(request).then(allowed => callback({ cancel: !allowed }), () => callback({ cancel: true }))
   })
-  session.protocol.handle('report', async ({ url }) => await respond(url) ?? new Response(null, { status: 404 }))
+  session.protocol.handle('report', async ({ url }) => await respond(url) ?? new Response(null, { status: 404, headers: LIMITS }))
   const sealed = session.setProxy({ mode: 'fixed_servers', proxyRules: '127.0.0.1:1', proxyBypassRules: '<-loopback>' })
 
   function viewOf(id: number): PageView {
@@ -214,12 +219,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
     const asset = isPage ? undefined : await page.assets.serve(url)
     if (!isPage && !asset) return undefined
     return new Response(asset ? new Uint8Array(asset.bytes) : page.html, {
-      headers: {
-        'content-type': asset?.mime ?? 'text/html; charset=utf-8',
-        'content-security-policy': POLICY,
-        'permissions-policy': 'usb=(), hid=(), serial=(), bluetooth=()',
-        'x-content-type-options': 'nosniff',
-      },
+      headers: { ...LIMITS, 'content-type': asset?.mime ?? 'text/html; charset=utf-8' },
     })
   }
 

@@ -82,7 +82,7 @@ function desk(files: Record<string, [mime: string, text: string]> = {}) {
     return {
       guest, steps, scripts, commands, startWorker: (sessionId: string) => debuggerEvents.emit('message', {}, 'Target.attachedToTarget', { sessionId }), emit: guestEvents.emit, detach: () => debuggerEvents.emit('detach'),
       key: (key: string, more = {}) => guestEvents.emit('before-input-event', {}, { type: 'keyDown', key, ...more }),
-      press: () => guestEvents.emit('input-event', {}, { type: 'mouseUp' }),
+      press: (type = 'mouseUp') => guestEvents.emit('input-event', {}, { type }),
       move: () => guestEvents.emit('input-event', {}, { type: 'mouseMove' }),
       follow: async (url: string) => {
         const event = prevented({ url })
@@ -145,13 +145,13 @@ describe('the sealed place where a page runs', () => {
     expect(shown).toHaveBeenCalledOnce()
   })
 
-  it('serves the page and its own files with a policy that names no web address', async () => {
+  it('serves the page, its own files and missing files with a policy that names no web address', async () => {
     const { show, source, get } = desk({ 'css/a.css': ['text/css', 'a{}'], 'two.html': ['text/html', '<h1>Two</h1>'] })
     const { address } = await show('<h1>One</h1>', source)
     const page = await get(address)
     expect(await page.text()).toBe('<h1>One</h1>')
     expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8')
-    for (const url of [address, new URL('css/a.css', address).href, new URL('two.html', address).href]) {
+    for (const url of [address, new URL('css/a.css', address).href, new URL('two.html', address).href, new URL('gone.html', address).href]) {
       const found = await get(url)
       const policy = found.headers.get('content-security-policy')!
       expect(found.headers.get('permissions-policy')).toBe('usb=(), hid=(), serial=(), bluetooth=()')
@@ -454,7 +454,13 @@ describe('links in a page', () => {
     await view.follow('https://example.test/?again')
     view.key('Enter')
     await view.follow('https://example.test/key')
-    expect(confirmOpenLink.mock.calls).toEqual([['https://example.test/'], ['https://example.test/key']])
+    for (const touch of ['touchEnd', 'gestureTap']) {
+      view.press(touch)
+      await view.follow('https://example.test/' + touch)
+    }
+    expect(confirmOpenLink.mock.calls).toEqual([
+      ['https://example.test/'], ['https://example.test/key'], ['https://example.test/touchEnd'], ['https://example.test/gestureTap'],
+    ])
   })
 
   it('asks one question at a time', async () => {

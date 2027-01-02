@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { closeSidePreview, openPreviewFile, openPreviewLink, useSidePreview, type PreviewSource } from './sidePreview'
+import { closeSidePreview, openPreviewFile, openPreviewLink, updatePreviewSource, useSidePreview, type PreviewSource } from './sidePreview'
 
 const work = vi.hoisted(() => ({ previewCliWorkFile: vi.fn(), locateCliWorkFile: vi.fn() }))
 vi.mock('../brain/cliWork', () => work)
@@ -35,6 +35,28 @@ it('stays closed when a file arrives after the panel was closed', async () => {
   slow.finish(document('first.txt'))
   await opening
   expect(shown()).toBeUndefined()
+})
+
+it('stays closed when a link is found after the panel was closed', async () => {
+  const slow = later<object>()
+  work.locateCliWorkFile.mockReturnValueOnce(slow.promise)
+  work.previewCliWorkFile.mockReset().mockResolvedValue(document('first.txt'))
+  const link = openPreviewLink(source, 'first.txt', window.document.body)
+  closeSidePreview()
+  slow.finish(file('first.txt'))
+  await link
+  expect(work.previewCliWorkFile).not.toHaveBeenCalled()
+  expect(shown()).toBeUndefined()
+})
+
+it('lists the new files of its own answer only', async () => {
+  work.previewCliWorkFile.mockReset().mockResolvedValue(document('first.txt'))
+  await openPreviewFile(source, file('first.txt'), 'file:0')
+  const newer = { ...source, choices: [{ id: 'file:0', name: 'first.txt', reference: file('first.txt') }] }
+  updatePreviewSource({ ...newer, owner: 'other answer' })
+  expect(shown()?.source).toBe(source)
+  updatePreviewSource(newer)
+  expect(shown()).toMatchObject({ source: newer, name: 'first.txt' })
 })
 
 it('drops a link that is found after another file was opened', async () => {

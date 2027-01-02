@@ -44,13 +44,16 @@ describe('keeping the side panel open', () => {
   const close = () => screen.queryByRole('button', { name: 'Close preview' })
   const keep = () => screen.getByRole('button', { name: 'Keep open' })
   const clickBoard = () => fireEvent.click(document.body.appendChild(document.createElement('main')))
-  const answer = (shown: boolean) => <OverlayProvider>{shown && <CliWork workKey="kept" ideaId="board" text="Done" files={[{ folderId, path: 'plan.md' }]} />}<SidePreviewHost /></OverlayProvider>
+  const answer = (shown: boolean, paths = ['plan.md']) => <OverlayProvider>{shown && <CliWork workKey="kept" ideaId="board" text="Done" files={paths.map(path => ({ folderId, path }))} />}<SidePreviewHost /></OverlayProvider>
 
   it('stays through clicks and Escape on the Board until the person closes it', async () => {
     await openPreview('plan.md', plan)
     expect(keep()).toHaveAttribute('aria-pressed', 'false')
     await act(async () => { fireEvent.click(keep()) })
     expect(keep()).toHaveAttribute('aria-pressed', 'true')
+    keep().focus()
+    fireEvent.pointerDown(document.body.appendChild(document.createElement('main')))
+    expect(document.body).toHaveFocus()
     clickBoard()
     fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(close()).toBeInTheDocument()
@@ -131,6 +134,20 @@ describe('keeping the side panel open', () => {
     rerender(answer(false))
     expect(screen.queryAllByRole('dialog')).toHaveLength(panels)
     expect(screen.queryAllByRole('heading', { name: 'Plan' })).toHaveLength(panels)
+  })
+
+  it('offers a file that the answer adds while the panel is open', async () => {
+    vi.stubGlobal('eidoWorkspaces', {
+      openFile: vi.fn(), preview: async () => plan,
+      boardFolders: async () => ({ workspaceId: 'current-set', folders: [{ id: folderId, name: 'Project' }] }),
+    })
+    const { rerender } = render(answer(true))
+    fireEvent.click(screen.getByRole('button', { name: 'plan.md' }))
+    await screen.findByRole('heading', { name: 'Plan' })
+    const panel = screen.getByRole('dialog')
+    expect(panel).not.toHaveTextContent('next.md')
+    rerender(answer(true, ['plan.md', 'next.md']))
+    await waitFor(() => expect(panel).toHaveTextContent('next.md'))
   })
 
   it('still closes like a sheet in a narrow window', async () => {
