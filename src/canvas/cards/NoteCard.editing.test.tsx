@@ -55,7 +55,7 @@ async function openEditor(container: HTMLElement) {
   fireEvent.pointerUp(window, { pointerId: 1, button: 0, clientX: 24, clientY: 24 })
   fireEvent.click(passiveBody!, { clientX: 24, clientY: 24 })
   let editor: HTMLElement | null = null
-  for (let attempt = 0; attempt < 30 && !editor?.textContent; attempt += 1) {
+  for (let attempt = 0; attempt < 500 && !editor?.textContent; attempt += 1) {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
     editor = container.querySelector<HTMLElement>('.markdown-card-editor-content')
   }

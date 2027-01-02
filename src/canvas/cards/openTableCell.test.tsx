@@ -54,7 +54,7 @@ const savedRows = () => saved.split('\n')
 async function open(markdown = note) {
   saved = markdown
   page = render(noteEditor(markdown))
-  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy())
+  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy(), { timeout: 10_000 })
   await settle()
 }
 

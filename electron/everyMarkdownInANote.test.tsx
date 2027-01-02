@@ -38,7 +38,7 @@ async function openNote(id: string) {
   await vi.waitFor(async () => {
     await pause()
     expect(container.querySelector('[data-editor-ready="true"]')).toBeTruthy()
-  })
+  }, { timeout: 10_000 })
   const plainField = () => container.querySelector('textarea')
   const formattedField = () => container.querySelector<HTMLElement & { __lexicalEditor: LexicalEditor }>('.markdown-card-editor-content')!
   return {

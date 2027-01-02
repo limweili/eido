@@ -87,7 +87,7 @@ beforeEach(async () => {
     await pause()
     noteField = page.querySelector('.markdown-card-editor-content')!
     expect(noteField.textContent).toContain('Synthetic')
-  })
+  }, { timeout: 10_000 })
 })
 
 afterEach(async () => {

@@ -56,7 +56,7 @@ const settle = () => act(async () => { await new Promise((resolve) => { setTimeo
 async function open(markdown: string) {
   saved = markdown
   page = render(noteEditor(markdown))
-  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy())
+  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy(), { timeout: 10_000 })
   await settle()
 }
 

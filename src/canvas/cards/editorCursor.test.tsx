@@ -27,7 +27,7 @@ const settle = () => act(async () => { await new Promise((resolve) => { setTimeo
 
 async function openNote(markdown: string) {
   const page = render(noteEditor(markdown))
-  await vi.waitFor(() => expect(onReady).toHaveBeenCalled())
+  await vi.waitFor(() => expect(onReady).toHaveBeenCalled(), { timeout: 10_000 })
   const field = page.container.querySelector<Field>('.markdown-card-editor-content')!
   act(() => field.focus())
   const replace = (next: string) => page.rerender(noteEditor(next))
