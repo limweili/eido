@@ -97,6 +97,40 @@ describe('desktop AI setup', () => {
     await expect(updating).resolves.toBe('cancelled')
   })
 
+  it.each(['ready', 'failed'] as const)('reads no models while the tool is updated, and reads them once after it (%s)', async (answer) => {
+    const { bridge, run, models } = fixture()
+    let end!: (result: CliSetupResult) => void
+    run.mockImplementationOnce(() => new Promise(resolve => { end = resolve }))
+    const updating = bridge.request('codex', 'update')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    const waiting = [bridge.models('codex'), bridge.models('codex')]
+    await expect(bridge.models('claude-code')).resolves.toHaveLength(1)
+    expect(models.mock.calls.map(call => call[0])).toEqual(['claude-code'])
+    end(answer)
+    await expect(updating).resolves.toBe(answer)
+    await expect(Promise.all(waiting)).resolves.toEqual([[{ id: 'opus', name: 'Opus' }], [{ id: 'opus', name: 'Opus' }]])
+    expect(models.mock.calls.map(call => call[0])).toEqual(['claude-code', 'codex'])
+  })
+
+  it('starts no tool for a waiting model menu when Eido closes during an update', async () => {
+    const { bridge, run, models, session } = fixture()
+    let end!: (result: CliSetupResult) => void
+    run.mockImplementationOnce(() => new Promise(resolve => { end = resolve }))
+    void bridge.request('codex', 'update')
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
+    const waiting = bridge.models('codex')
+    const closing = session.close()
+    end('ready')
+    await closing
+    await expect(waiting).resolves.toEqual([])
+    expect(models).not.toHaveBeenCalled()
+  })
+
+  it.each(['ready', 'signed-out', 'missing', 'unknown', 'failed', 'installed', 'cancelled', 'timeout', 'still-running', 'unchanged'] as const)('passes the answer %s to the screen', async (answer) => {
+    const bridge = createInstalledCliSetupBridge(async () => answer, () => undefined)
+    await expect(bridge.request('codex', 'update')).resolves.toBe(answer)
+  })
+
   it('keeps sharing the new model lookup when the one from before an update ends late', async () => {
     const { bridge, run, models } = fixture()
     const answers: ((list: { id: string; name: string }[]) => void)[] = []

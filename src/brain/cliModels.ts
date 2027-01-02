@@ -74,12 +74,21 @@ export type CliModelChoice = Readonly<{ value: string; label: string; variants: 
 const effort = /-(low|medium|high|xhigh)$/
 const withoutEffort = (name: string) => name.replace(/ \((?:Low|Medium|High|XHigh)\)$/i, '')
 const efforts = ['low', 'medium', 'high', 'xhigh']
+const hasLevel = (provider: LocalHarnessId, id: string) => provider === 'antigravity' && effort.test(id)
+const nameFromId = (id: string) => id.replace(effort, '').replace(/(\d)-(?=\d)/g, '$1.').split('-')
+  .map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+const levelsFromId = (id: string): readonly CliModel[] => efforts
+  .filter(level => level !== 'xhigh' || id.endsWith('-xhigh'))
+  .map(level => ({ id: id.replace(effort, '-' + level), name: nameFromId(id) }))
 
 export function cliModelChoices(provider: LocalHarnessId, selected: string, saved: readonly string[], live: readonly CliModel[]): CliModelChoice[] {
-  const listed = live.length ? live : namesThatFollowTheNewestModel(provider)
+  const listed = live.length ? live : [
+    ...namesThatFollowTheNewestModel(provider),
+    ...new Map([...saved, selected].filter(id => hasLevel(provider, id)).flatMap(levelsFromId).map(model => [model.id, model])).values(),
+  ]
   const rows = new Map<string, { label: string; ids: string[] }>()
   for (const { id, name } of [{ id: 'default', name: 'Default' }, ...listed.filter(({ id }) => id !== 'default')]) {
-    const family = provider === 'antigravity' && effort.test(id) ? id.replace(effort, '') : id
+    const family = hasLevel(provider, id) ? id.replace(effort, '') : id
     const row = rows.get(family)
     if (row) row.ids.push(id)
     else rows.set(family, { label: family === id ? name : withoutEffort(name), ids: [id] })
@@ -100,5 +109,5 @@ export function cliModelChoices(provider: LocalHarnessId, selected: string, save
 
 export function cliModelLabel(provider: LocalHarnessId, id: string, entries: Lists = lists): string {
   const name = (entries[provider]?.models.find(model => model.id === id) ?? namesThatFollowTheNewestModel(provider).find(model => model.id === id))?.name
-  return id === 'default' ? 'Default' : name ? withoutEffort(name) : modelLabel(id)
+  return id === 'default' ? 'Default' : name ? withoutEffort(name) : hasLevel(provider, id) ? nameFromId(id) : modelLabel(id)
 }

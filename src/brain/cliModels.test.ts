@@ -20,6 +20,17 @@ describe('model names from an installed tool', () => {
     expect(values(cliModelChoices('antigravity', 'default', ['default'], []))).toEqual(['default'])
   })
 
+  it('reads the name and levels of a saved Antigravity model from its id until the tool answers', () => {
+    expect(cliModelLabel('antigravity', 'gemini-4-carbon-low', {})).toBe('Gemini 4 Carbon')
+    expect(cliModelLabel('antigravity', 'claude-opus-5-5-high', {})).toBe('Claude Opus 5.5')
+    expect(cliModelChoices('antigravity', 'gemini-4-carbon-low', ['default', 'gemini-4-carbon-high'], [])).toEqual([
+      { label: 'Default', value: 'default', variants: [] },
+      { label: 'Gemini 4 Carbon', value: 'gemini-4-carbon-low', variants: ['gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high'] },
+    ])
+    expect(cliModelChoices('antigravity', 'gemini-4-neon-xhigh', [], [])[1].variants).toHaveLength(4)
+    expect(cliModelChoices('codex', 'gpt-x-high', [], [])[1]).toEqual({ label: 'GPT-X-High', value: 'gpt-x-high', variants: [] })
+  })
+
   it('shows one Antigravity row per model and keeps its reasoning levels together', () => {
     const live = ['high', 'low', 'medium'].map(level => ({ id: 'gemini-x-' + level, name: `Gemini X (${level[0].toUpperCase()}${level.slice(1)})` }))
     expect(cliModelChoices('antigravity', 'gemini-x-high', [], live)[1]).toEqual({

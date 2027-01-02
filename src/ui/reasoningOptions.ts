@@ -19,7 +19,8 @@ export function selectedReasoningOption(
   model?: string,
 ): ReasoningEffort {
   const nearest = nearestReasoningEffort(provider, effort, model)
-  return reasoningEffortsFor(provider, model).includes(nearest) ? nearest : 'xhigh'
+  const available = reasoningEffortsFor(provider, model)
+  return available.includes(nearest) ? nearest : available[available.length - 1]
 }
 
 export function reasoningOptionsFor(
@@ -31,9 +32,7 @@ export function reasoningOptionsFor(
     let label =
       provider === 'antigravity' && value === 'xhigh'
         ? words.reasoningDeep
-        : provider === 'codex' && value === 'xhigh'
-          ? words.reasoningVeryHigh
-          : REASONING_LABELS[value]
+        : REASONING_LABELS[value]
     if (compact && value === 'medium') label = 'Med'
     return { value, label }
   })

@@ -44,6 +44,16 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
     return tool
   }
 
+  function readModels(provider: LocalHarnessId): Promise<readonly CliModel[]> {
+    const current = listing.get(provider)
+    if (current) return current
+    const result: Promise<readonly CliModel[]> = track(models(provider, shutdown.signal)).catch(() => []).finally(() => {
+      if (listing.get(provider) === result) listing.delete(provider)
+    })
+    listing.set(provider, result)
+    return result
+  }
+
   async function perform(
     provider: LocalHarnessId, action: CliSetupAction, signal: AbortSignal,
   ): Promise<CliSetupResult> {
@@ -72,16 +82,12 @@ export function createInstalledCliSetupMainSession({ target, run, models, confir
         || !isTrustedAppUrl(event.senderFrame.url) || hasProfileReviewPolicyMarker(event.senderFrame.url)
         || args.length !== 1) throw new Error('AI setup request denied')
       const { provider, operation } = assertCliSetupRequest(args[0])
-      if (operation === 'models') {
-        const current = listing.get(provider)
-        if (current) return current
-        const result: Promise<readonly CliModel[]> = track(models(provider, shutdown.signal)).catch(() => []).finally(() => {
-          if (listing.get(provider) === result) listing.delete(provider)
-        })
-        listing.set(provider, result)
-        return result
-      }
       const active = pending.get(provider)
+      if (operation === 'models') {
+        return active?.action === 'update'
+          ? active.result.then(() => closed ? [] : readModels(provider))
+          : readModels(provider)
+      }
       if (operation === 'cancel') {
         active?.controller.abort()
         return 'cancelled'

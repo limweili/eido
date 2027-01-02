@@ -1130,6 +1130,10 @@ describe('SettingsModal', () => {
     expect(useGraph.getState().settings.reasoningEffort).toBe('veryHigh')
     await user.click(within(levels).getByRole('radio', { name: words.reasoningHigh }))
     expect(useGraph.getState().settings.reasoningEffort).toBe('high')
+    await user.click(within(levels).getByRole('radio', { name: words.reasoningVeryHigh }))
+    expect(useGraph.getState().settings.reasoningEffort).toBe('veryHigh')
+    await user.click(screen.getByRole('radio', { name: words.aiProviderClaudeCode }))
+    expect(within(screen.getByRole('radiogroup', { name: words.reasoningEffort })).getByRole('radio', { checked: true })).toHaveTextContent(words.reasoningVeryHigh)
   })
 
   it('stages provider changes, keeps each provider catalog, and offers the selected model reasoning ladder', async () => {

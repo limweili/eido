@@ -261,6 +261,7 @@ describe('ModelPicker', () => {
   })
 
   it.each([['codex', 'xhigh', 'XHigh'], ['codex', 'veryHigh', 'XHigh'], ['claude-code', 'veryHigh', 'XHigh'], ['claude-code', 'xhigh', 'Max'], ['openrouter', 'veryHigh', 'Max']] as const)('shows %s saved as %s as %s, and a click on it changes nothing', async (provider, reasoningEffort, label) => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
     const onReasoningEffortChange = vi.fn()
     render(<FloatingPortalScope className="test-scope">
       <ModelPicker provider={provider} ariaLabel={words.modelLabel} emptyLabel={words.none}

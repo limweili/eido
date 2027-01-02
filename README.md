@@ -32,7 +32,7 @@ Eido connects to the internet only in the cases below. See [SECURITY.md](SECURIT
 | AI providers | When you run an AI question. With an OpenRouter key, Eido also checks model limits. Opening the OpenRouter model picker loads the public model list even without a key. |
 | Linkup | When an AI searches or reads web pages using your Linkup key. |
 | Websites you link to | When you paste a link into a note, refresh its preview, or reopen a Board with link previews after restarting Eido. Preview images are not saved locally, and the linked site sees your IP address. |
-| AI tool installers | When you ask Eido to install or update Claude Code, Codex, or Antigravity. On Windows, Eido installs them through Microsoft WinGet. An update runs the updater of the tool, or Microsoft WinGet. |
+| AI tool installers | When you ask Eido to install or update Claude Code, Codex, or Antigravity. On Windows, Eido installs them through Microsoft WinGet. An update runs the updater of the tool. If WinGet installed Claude Code or Codex, the update can also use WinGet. |
 | `updates.eido.so` | Shortly after an installed copy of Eido starts, and every six hours while it stays open. |
 
 Local AI tools communicate directly with their own providers under your account with them.

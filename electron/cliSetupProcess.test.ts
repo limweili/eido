@@ -771,11 +771,22 @@ describe('updating an installed AI tool', () => {
     if (asks) expect(vi.mocked(crossSpawn).mock.calls[3]?.[1]).toEqual(['upgrade', '--id', CLI_SETUP_INSTALL_SOURCES[provider].win32, '--exact', '--source', 'winget', '--silent', '--disable-interactivity'])
   })
 
-  it('calls a tool updated when it answers only after the update', async () => {
+  it.each([[0, 'ready'], [1, 'failed']] as const)('believes the updater when the old version is unknown (exit %i)', async (code, answer) => {
+    completes(1)
+    completes(code)
+    completes(0, '2')
+    await expect(runCliSetup('codex', 'update', new AbortController().signal)).resolves.toBe(answer)
+  })
+
+  it.each([[0, 'ready'], [1, 'unchanged']] as const)('believes WinGet and not the updater when the old version is unknown (exit %i)', async (code, answer) => {
+    platform('win32')
+    vi.mocked(harnessEnvironment).mockReturnValue({ PATH: 'C:\\synthetic\\Microsoft\\WinGet\\Links', LOCALAPPDATA: syntheticEnvironment.LOCALAPPDATA })
+    vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>)
     completes(1)
     completes(0)
+    completes(code)
     completes(0, '2')
-    await expect(runCliSetup('codex', 'update', new AbortController().signal)).resolves.toBe('ready')
+    await expect(runCliSetup('codex', 'update', new AbortController().signal)).resolves.toBe(answer)
   })
 
   it('updates a tool that does not tell its version within 15 seconds', async () => {

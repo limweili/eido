@@ -148,24 +148,26 @@ function wingetProgram(environment: NodeJS.ProcessEnv): string | undefined {
     ? path.win32.join(localAppData, 'Microsoft', 'WindowsApps', 'winget.exe') : undefined
 }
 
+const succeeded = (result: ProcessResult) => result.kind === 'exited' && result.code === 0
+
 const update = Effect.fnUntraced(function* (provider: LocalHarnessId, directory: string, environment: NodeJS.ProcessEnv) {
   const command = yield* findDefaultCliCommand(provider, environment)
   if (!command) return 'missing'
   const before = yield* installedVersion(command, directory, environment)
   const updater = yield* runProcess(command, ['update'], directory, { ...environment, CODEX_NON_INTERACTIVE: '1' }, 'update')
-  const changed = Effect.gen(function* () {
+  const changed = (last: ProcessResult) => Effect.gen(function* () {
     const current = yield* findDefaultCliCommand(provider, environment)
     const after = current && (yield* installedVersion(current, directory, environment))
-    return Boolean(after && after !== before)
+    return Boolean(after && (before ? after !== before : succeeded(last)))
   })
-  if (yield* changed) return 'ready'
   const winget = process.platform === 'win32' && provider !== 'antigravity' && /\\Microsoft\\WinGet\\/i.test(command)
     ? wingetProgram(environment) : undefined
+  if ((before || !winget) && (yield* changed(updater))) return 'ready'
   if (winget) {
-    yield* runProcess(winget, ['upgrade', '--id', CLI_SETUP_INSTALL_SOURCES[provider].win32, '--exact', '--source', 'winget', '--silent', '--disable-interactivity'], directory, environment, 'update')
-    if (yield* changed) return 'ready'
+    const upgrade = yield* runProcess(winget, ['upgrade', '--id', CLI_SETUP_INSTALL_SOURCES[provider].win32, '--exact', '--source', 'winget', '--silent', '--disable-interactivity'], directory, environment, 'update')
+    if (yield* changed(upgrade)) return 'ready'
   }
-  return updater.kind === 'exited' && updater.code === 0 ? 'unchanged' : 'failed'
+  return succeeded(updater) ? 'unchanged' : 'failed'
 })
 
 const performSetup = Effect.fnUntraced(function* (provider: LocalHarnessId, action: CliSetupAction, directory: string) {

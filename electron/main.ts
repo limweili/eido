@@ -427,7 +427,7 @@ const startApplication = Effect.fnUntraced(function* (
       const tool = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }[provider]
       const source = CLI_SETUP_INSTALL_SOURCES[provider][process.platform]
       const verb = action === 'update' ? 'Update ' : 'Install '
-      const method = action === 'update' ? 'Eido will run the updater of ' + tool + (process.platform === 'win32' ? ', or Windows Package Manager,' : '')
+      const method = action === 'update' ? 'Eido will run the updater of ' + tool + (process.platform === 'win32' && provider !== 'antigravity' ? ', or Windows Package Manager if that installed it,' : '')
         : process.platform === 'win32'
         ? 'Eido will ask Windows Package Manager to install ' + source
         : 'Eido will download and run the official installer from ' + new URL(source).hostname
