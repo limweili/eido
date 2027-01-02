@@ -602,6 +602,7 @@ describe('registering Antigravity', () => {
     ['no settings file', null],
     ['an empty settings file', ''],
     ['no servers', '{}'],
+    ['an empty server list', '{"mcpServers":null}'],
     ['only other servers', '{"mcpServers":{"other":{"serverUrl":"https://example.test"}}}'],
   ])('offers to connect with %s', async (_, text) => {
     if (text !== null) await save(text)
@@ -611,6 +612,11 @@ describe('registering Antigravity', () => {
     })
     expect(parseEidoCliMcpSetupSnapshot(snapshot)).toEqual(snapshot)
     expect(runClient).not.toHaveBeenCalled()
+  })
+
+  it.each(['stdio', 'STDIO', ''])('recognizes the saved server with the type "%s"', async type => {
+    await saveServer({ command: eido, args: ['mcp'], type })
+    expect((await service().inspect()).clients.antigravity).toMatchObject({ connected: true, detail: null })
   })
 
   it('recognizes the saved server, also after a byte order mark', async () => {

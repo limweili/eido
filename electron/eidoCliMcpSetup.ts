@@ -550,7 +550,7 @@ function parseAntigravityConfig(text: string): Registration | null {
     || !Array.isArray(args) || !args.every(arg => typeof arg === 'string') || !Array.isArray(disabledtools)) {
     throw new Error('Invalid MCP registration')
   }
-  const stdio = type === 'stdio' && !('serverurl' in custom) && !('url' in custom)
+  const stdio = typeof type === 'string' && /^(?:stdio)?$/i.test(type) && !('serverurl' in custom) && !('url' in custom)
   const customized = [custom, env, disabledtools].some(value => Object.keys(value).length !== 0)
   const canRestore = !!command && stdio && !disabled && !customized
   return { command, args, scope: 'user', disabled, stdio, failed: false, canRestore }
