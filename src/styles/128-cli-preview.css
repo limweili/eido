@@ -36,6 +36,8 @@
   font-size: var(--e-fs-ui);
 }
 
+.cli-preview-layer.is-docked { z-index: var(--e-z-panel); }
+
 .cli-preview-layer.is-sheet {
   pointer-events: auto;
   background: var(--e-veil);
@@ -63,7 +65,7 @@
   pointer-events: none;
 }
 
-.cli-preview:has([data-resizing]) .cli-preview__frame { pointer-events: none; }
+.cli-preview__frame[data-press-elsewhere] { pointer-events: none; }
 
 .cli-preview__header,
 .cli-preview__footer,

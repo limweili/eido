@@ -28,6 +28,7 @@ function desk(files: Record<string, [mime: string, text: string]> = {}) {
     on: events.on,
     enableNetworkEmulation: vi.fn(),
     setProxy: vi.fn(async () => undefined),
+    clearStorageData: vi.fn(async (_options: { origin: string }) => undefined),
     setPermissionCheckHandler: vi.fn(),
     setPermissionRequestHandler: vi.fn(),
     protocol: { handle: (_scheme: string, handler: typeof serve.request) => { serve.request = handler } },
@@ -35,8 +36,8 @@ function desk(files: Record<string, [mime: string, text: string]> = {}) {
   }
   const confirmOpenLink = vi.fn(async (_url: string) => true)
   const openExternal = vi.fn(async (_url: string) => undefined)
-  const clock = { now: 10_000, memory: 100 }
-  const pages = createLivePages({ session, confirmOpenLink, openExternal, now: () => clock.now, memory: () => clock.memory * 1024 * 1024 })
+  const clock = { now: 10_000, memory: 100, processes: [] as { pid: number; memory: { workingSetSize: number; privateBytes?: number } }[] }
+  const pages = createLivePages({ session, confirmOpenLink, openExternal, processes: () => clock.processes, now: () => clock.now, memory: () => clock.memory * 1024 * 1024 })
   const host = Object.assign(emitter(), { sendInputEvent: vi.fn() })
   pages.guard(host)
   const source = {
@@ -72,7 +73,7 @@ function desk(files: Record<string, [mime: string, text: string]> = {}) {
           if (parameters?.source) scripts.push(parameters.source)
         },
       },
-      forcefullyCrashRenderer: vi.fn(), navigationHistory: { clear: vi.fn() },
+      forcefullyCrashRenderer: vi.fn(), getOSProcessId: () => 70, navigationHistory: { clear: vi.fn() },
       loadURL: vi.fn(async (url: string) => { steps.push(url) }), setWebRTCIPHandlingPolicy: vi.fn(),
       setWindowOpenHandler: (handler: typeof handlers.popup) => { handlers.popup = handler },
     }
@@ -135,7 +136,7 @@ describe('the sealed place where a page runs', () => {
     let close: (() => void) | undefined
     const { session } = desk()
     session.setProxy.mockReturnValue(new Promise(resolve => { close = () => resolve(undefined) }))
-    const pages = createLivePages({ session, confirmOpenLink: async () => true, openExternal: async () => undefined })
+    const pages = createLivePages({ session, confirmOpenLink: async () => true, openExternal: async () => undefined, processes: () => [] })
     const shown = vi.fn()
     const showing = pages.show('<h1>A</h1>').then(shown)
     await new Promise(resolve => setTimeout(resolve, 5))
@@ -161,6 +162,7 @@ describe('the sealed place where a page runs', () => {
         "font-src 'self' data:", 'media-src data: blob:', 'worker-src blob:', "frame-src 'self'", "base-uri 'none'", "form-action 'none'",
       ])
       expect(found.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(found.headers.get('connection-allowlist')).toBe('(response-origin)')
     }
     expect(await (await get(new URL('css/a.css', address).href)).text()).toBe('a{}')
     expect((await get(new URL('gone.css', address).href)).status).toBe(404)
@@ -248,7 +250,7 @@ describe('what is in place before a page runs', () => {
     const { pages, open } = desk()
     const { scripts } = await open(await pages.show('<h1>A</h1>'))
     const log = vi.fn()
-    const page = createContext({ console: { log, warn: log, memory: 1 }, RTCPeerConnection: class {}, webkitRTCPeerConnection: class {}, RTCDataChannel: class {}, SharedWorker: class {}, AbortController })
+    const page = createContext({ console: { log, warn: log, memory: 1 }, RTCPeerConnection: class {}, webkitRTCPeerConnection: class {}, RTCDataChannel: class {}, SharedWorker: class {}, showOpenFilePicker: log, showSaveFilePicker: log, showDirectoryPicker: log, AbortController })
     for (const script of scripts) runInContext(script, page)
     runInContext('console.log("a"); console.warn("b")', page)
     expect(log).not.toHaveBeenCalled()
@@ -302,6 +304,41 @@ describe('what is in place before a page runs', () => {
     expect(starting.guest.forcefullyCrashRenderer).toHaveBeenCalled()
   })
 
+  it.each([
+    ['memory of its own', (used: number) => ({ workingSetSize: 1, privateBytes: used })],
+    ['memory in use, where its own is not known', (used: number) => ({ workingSetSize: used })],
+  ])('stops a page that holds over 1 GB of %s, and no other page', async (_, memory) => {
+    const { pages, open, clock } = desk()
+    const { guest } = await open(await pages.show('<h1>A</h1>'))
+    const wait = () => new Promise(resolve => setTimeout(resolve, 120))
+    clock.processes = [{ pid: 71, memory: memory(9_000_000) }, { pid: 70, memory: memory(1024 * 1024) }]
+    await wait()
+    expect(guest.forcefullyCrashRenderer).not.toHaveBeenCalled()
+    clock.processes = [{ pid: 70, memory: memory(1024 * 1024 + 1) }]
+    await wait()
+    expect(guest.forcefullyCrashRenderer).toHaveBeenCalled()
+  })
+
+  it('throws away what a page stored once nothing shows it, before the page can open again', async () => {
+    const { pages, open, settle, session } = desk()
+    const address = await pages.show('<h1>A</h1>')
+    const [first, second] = [await open(address), await open(address)]
+    first.emit('destroyed')
+    expect(session.clearStorageData).not.toHaveBeenCalled()
+    let empty: (() => void) | undefined
+    session.clearStorageData.mockReturnValueOnce(new Promise(resolve => { empty = () => resolve(undefined) }))
+    second.emit('destroyed')
+    expect(session.clearStorageData.mock.calls).toEqual([[{ origin: address.slice(0, -1) }]])
+    const again = await open(address)
+    expect(again.guest.loadURL).not.toHaveBeenCalled()
+    empty!()
+    await settle()
+    expect(again.guest.loadURL).toHaveBeenCalledWith(address)
+    session.clearStorageData.mockRejectedValueOnce(new Error('closed'))
+    again.emit('destroyed')
+    expect((await open(address)).guest.loadURL).toHaveBeenCalledWith(address)
+  })
+
   it('stops a page when one of its frames runs in another process, where its protection does not reach', async () => {
     const { pages, open } = desk()
     const { emit, guest } = await open(await pages.show('<h1>A</h1>'))
@@ -310,6 +347,23 @@ describe('what is in place before a page runs', () => {
     expect(guest.forcefullyCrashRenderer).not.toHaveBeenCalled()
     emit('did-frame-navigate', {}, 'about:srcdoc', 200, '', false, 8)
     expect(guest.forcefullyCrashRenderer).toHaveBeenCalledOnce()
+  })
+
+  it('stops a page that goes back to a file that is gone, so a person can start again', async () => {
+    const { pages, open } = desk()
+    const { emit, guest } = await open(await pages.show('<h1>A</h1>'))
+    emit('did-frame-navigate', {}, 'report://page/gone.html', 404, '', false, 7)
+    expect(guest.forcefullyCrashRenderer).not.toHaveBeenCalled()
+    emit('did-frame-navigate', {}, 'report://page/gone.html', 404, '', true, 7)
+    expect(guest.forcefullyCrashRenderer).toHaveBeenCalledOnce()
+  })
+
+  it('stops a page that moves to its own address with huge texts behind it', async () => {
+    const { pages, open } = desk()
+    const address = await pages.show('<h1>A</h1>')
+    const view = await open(address)
+    for (let index = 0; index < 51; index += 1) expect(await view.follow(address + '#' + 'x'.repeat(200_000))).toBe(false)
+    expect(view.guest.forcefullyCrashRenderer).toHaveBeenCalled()
   })
 
   it('stops a page that keeps Eido late, but not for one pause such as sleep', async () => {
@@ -380,6 +434,16 @@ describe('what is in place before a page runs', () => {
     }
   })
 
+  it('stops a page that Chromium refused to let go to another address, so that it can start again', async () => {
+    const { pages, open } = desk()
+    const { emit, guest } = await open(await pages.show('<h1>A</h1>'))
+    emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://example.test/', true)
+    emit('did-fail-load', {}, -33, 'ERR_NETWORK_ACCESS_REVOKED', 'https://example.test/', false)
+    expect(guest.forcefullyCrashRenderer).not.toHaveBeenCalled()
+    emit('did-fail-load', {}, -33, 'ERR_NETWORK_ACCESS_REVOKED', 'https://example.test/', true)
+    expect(guest.forcefullyCrashRenderer).toHaveBeenCalledOnce()
+  })
+
   it('hands Escape to the window, so that it can close the panel', async () => {
     const { pages, open, host } = desk()
     const view = await open(await pages.show('<h1>A</h1>'))
@@ -418,6 +482,38 @@ describe('which page views Eido lets in', () => {
 })
 
 describe('links in a page', () => {
+  it('sends a web address to the question before Chromium can refuse it, and leaves its own addresses alone', async () => {
+    const { pages, open } = desk()
+    const { scripts } = await open(await pages.show('<h1>A</h1>'))
+    const asked = vi.fn()
+    let go: Listener = () => undefined
+    let press: Listener = () => undefined
+    const place = createContext({ console: {}, open: asked, addEventListener: (_event: string, listener: Listener) => { press = listener }, navigation: { addEventListener: (_event: string, listener: Listener) => { go = listener } } })
+    runInContext('globalThis.top = globalThis', place)
+    runInContext(scripts[0], place)
+    for (const url of ['https://example.test/a', 'mailto:a@example.test']) {
+      const event = prevented({ destination: { url } })
+      go(event)
+      expect(event.preventDefault).toHaveBeenCalledOnce()
+      expect(asked).toHaveBeenLastCalledWith(url)
+    }
+    for (const url of ['report://page-1/b.html', 'about:srcdoc', 'blob:report://page-1/2', 'data:text/html,a']) {
+      const event = prevented({ destination: { url } })
+      go(event)
+      expect(event.preventDefault, url).not.toHaveBeenCalled()
+    }
+    expect(asked).toHaveBeenCalledTimes(2)
+    runInContext('globalThis.top = {}', place)
+    for (const [isTrusted, pressed, timeStamp, asks] of [[true, 0, 1_001, false], [false, 2_000, 2_000, false], [true, 2_000, 2_900, true]] as const) {
+      press({ isTrusted, timeStamp: pressed })
+      const event = prevented({ destination: { url: 'https://example.test/video' }, userInitiated: false, timeStamp })
+      go(event)
+      expect(event.preventDefault).toHaveBeenCalledTimes(asks ? 1 : 0)
+    }
+    go(prevented({ destination: { url: 'https://example.test/link' }, userInitiated: true }))
+    expect(asked.mock.calls.slice(2)).toEqual([['https://example.test/video'], ['https://example.test/link']])
+  })
+
   it('keeps calls from showing the address of this computer', async () => {
     const { pages, open } = desk()
     expect((await open(await pages.show('<h1>A</h1>'))).guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp')
@@ -486,7 +582,7 @@ describe('links in a page', () => {
     expect(openExternal).not.toHaveBeenCalled()
   })
 
-  it('opens a linked page from the same folder, and stays put when it is missing, not a page, or from another preview', async () => {
+  it('opens a linked page from the same folder, lets the page go back to it, and stays put when it is missing, not a page, or from another preview', async () => {
     const { source, show } = desk({ 'two.html': ['text/html', '<h1>Two</h1>'], 'a.css': ['text/css', 'a{}'] })
     const { address: other } = await show('<h1>Other</h1>', source)
     const { address, view } = await show('<h1>One</h1>', source)
@@ -495,5 +591,8 @@ describe('links in a page', () => {
     expect(view.guest.loadURL).toHaveBeenCalledOnce()
     expect(await view.follow(near('two.html'))).toBe(true)
     expect(view.guest.loadURL.mock.calls).toEqual([[address], [near('two.html')]])
+    for (const url of [address, near('two.html'), near('two.html') + '#part', near('two.html') + '?a#part', near('.//two.html'), near('%74wo.html')]) expect(await view.follow(url), url).toBe(false)
+    for (const url of [near('gone.html'), near('two.html', other)]) expect(await view.follow(url), url).toBe(true)
+    expect(view.guest.loadURL).toHaveBeenCalledTimes(2)
   })
 })

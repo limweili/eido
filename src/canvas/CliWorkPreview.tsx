@@ -321,7 +321,7 @@ function DocumentView({ file, name, fileId, positions, onRetry, onOpenFile }: Pi
         )
         : opening ? <p className="cli-preview__empty t-hint" role="status">Opening…</p>
         : stopped ? <div className="cli-preview__empty t-prose-s" role="status">
-          <p>This page stopped. It closed itself, or it did too much at once.</p>
+          <p>This page stopped. It closed itself, its file is gone, or it did too much at once.</p>
           <Button size="compact" onClick={() => setStopped(false)}>Start again</Button>
         </div>
         : kind === 'html' && !page ? <p className="cli-preview__empty t-prose-s" role="status">
@@ -472,7 +472,7 @@ export function BoardReadingPane({ label, heading, kept = false, onKeep, onClose
   return createPortal(
     <div
       ref={element => { contract.scopeRef.current = element }}
-      className={'cli-preview-layer' + (narrow ? ' is-sheet' : '')}
+      className={'cli-preview-layer' + (narrow ? ' is-sheet' : docked ? ' is-docked' : '')}
       onPointerDown={contract.onBackdropPointerDown}
     >
       {source && <KeepSourceVisible node={source} />}

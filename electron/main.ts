@@ -397,6 +397,7 @@ const startApplication = Effect.fnUntraced(function* (
     session: session.fromPartition(LIVE_PAGE_PARTITION),
     confirmOpenLink: (url) => confirmOpenLink(window, url),
     openExternal: (url) => shell.openExternal(url),
+    processes: () => app.getAppMetrics(),
   })
   livePages.guard(window.webContents)
   const workspaces = createWorkspaceService({

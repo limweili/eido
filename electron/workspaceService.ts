@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises'
@@ -641,6 +642,8 @@ const ordinaryFile = Effect.fnUntraced(function* (root: string, absolute: string
   return sameWorkspacePath(yield* files(() => realpath(absolute)), absolute) ? absolute : null
 })
 
+const statesCharset = (page: Buffer) => /<meta\b[^>]*\bcharset\s*=/i.test(page.toString('latin1', 0, 1_024))
+
 const readAsset = Effect.fnUntraced(function* (roots: readonly string[], requested: string, limit: number): Effect.fn.Return<ReportAsset | null, WorkspaceFilesFailed> {
   const mime = ASSET_MIMES[path.extname(requested).toLowerCase()]
   if (!mime) return null
@@ -653,7 +656,7 @@ const readAsset = Effect.fnUntraced(function* (roots: readonly string[], request
       (handle) => readOrdinaryFile(handle, absolute, Math.min(limit, MAX_BINARY_BYTES)),
       (handle) => files(() => handle.close()),
     )
-    return bytes && { mime, bytes }
+    return bytes && { mime: mime === 'text/html' && isUtf8(bytes) && !statesCharset(bytes) ? mime + '; charset=utf-8' : mime, bytes }
   }
   return null
 })

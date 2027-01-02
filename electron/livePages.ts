@@ -15,12 +15,24 @@ const CHECK_EVERY_MS = 50
 const LATE_MS = 250
 const LATE_TWICE_WITHIN_MS = 2_000
 const MAX_MEMORY_GROWTH = 700 * 1024 * 1024
-const BEFORE_EACH_PAGE = `
+const MAX_PAGE_MEMORY = 1024 * 1024 * 1024
+const ADDRESS_REFUSED = -33
+const BEFORE_EACH_PAGE = `(() => {
   for (const name of Object.getOwnPropertyNames(globalThis)) if (/^(?:webkit)?RTC/.test(name)) delete globalThis[name];
   for (const name of Object.keys(console)) if (typeof console[name] === 'function') console[name] = () => {};
-  delete globalThis.SharedWorker;
+  for (const name of ['SharedWorker', 'showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker']) delete globalThis[name];
   for (const name of ['Navigator', 'WorkerNavigator']) if (globalThis[name]) delete globalThis[name].prototype.locks;
-`
+  const ask = globalThis.open;
+  let pressedAt = -Infinity;
+  for (const press of ['pointerup', 'click', 'keydown']) globalThis.addEventListener?.(press, event => { if (event.isTrusted) pressedAt = event.timeStamp }, true);
+  globalThis.navigation?.addEventListener('navigate', event => {
+    const { url } = event.destination;
+    if (/^(?:about|blob|data|report):/i.test(url)) return;
+    if (globalThis.top !== globalThis && !event.userInitiated && event.timeStamp - pressedAt > ${LINK_AFTER_INPUT_MS}) return;
+    event.preventDefault();
+    ask(url);
+  });
+})()`
 const ATTACH_WORKERS = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
 const POLICY = [
   'sandbox allow-scripts allow-forms allow-popups allow-same-origin',
@@ -37,6 +49,7 @@ const POLICY = [
 ].join('; ')
 const LIMITS = {
   'content-security-policy': POLICY,
+  'connection-allowlist': '(response-origin)',
   'permissions-policy': 'usb=(), hid=(), serial=(), bluetooth=()',
   'x-content-type-options': 'nosniff',
 }
@@ -64,6 +77,7 @@ type PageRequest = { url: string; webContentsId?: number }
 type PageSession = Readonly<{
   enableNetworkEmulation(options: { offline: boolean }): void
   setProxy(config: { mode: 'fixed_servers'; proxyRules: string; proxyBypassRules: string }): Promise<void>
+  clearStorageData(options: { origin: string }): Promise<void>
   setPermissionCheckHandler(handler: (contents: { id: number } | null) => boolean): void
   setPermissionRequestHandler(handler: (contents: { id: number } | null, permission: string, callback: (allowed: boolean) => void) => void): void
   on(event: 'will-download', listener: (event: Preventable) => void): unknown
@@ -85,6 +99,7 @@ type PageGuest = Readonly<{
     on(event: 'detach', listener: () => void): unknown
   }>
   forcefullyCrashRenderer(): void
+  getOSProcessId(): number
   navigationHistory: Readonly<{ clear(): void }>
   getURL(): string
   loadURL(url: string): Promise<void>
@@ -100,6 +115,7 @@ type PageGuest = Readonly<{
   on(event: 'did-frame-navigate', listener: (
     event: unknown, url: string, status: number, statusText: string, isMainFrame: boolean, processId: number,
   ) => void): unknown
+  on(event: 'did-fail-load', listener: (event: unknown, error: number, text: string, url: string, isMainFrame: boolean) => void): unknown
   on(event: 'did-start-navigation' | 'did-start-loading' | 'did-change-theme-color' | 'destroyed', listener: () => void): unknown
 }>
 
@@ -115,14 +131,18 @@ type LivePage = {
   assets: ReturnType<typeof createReportPageAssets>
   renewedAt: number
   safe: boolean
+  emptied?: Promise<void>
 }
+
+type ProcessMemory = Readonly<{ pid: number; memory: Readonly<{ workingSetSize: number; privateBytes?: number }> }>
 
 type PageView = { origin: string; ready: Promise<boolean>; settle(safe: boolean): void; stop?(): void; countedAt: number; work: number }
 
-export function createLivePages({ session, confirmOpenLink, openExternal, now = Date.now, memory = () => process.memoryUsage.rss() }: Readonly<{
+export function createLivePages({ session, confirmOpenLink, openExternal, processes, now = Date.now, memory = () => process.memoryUsage.rss() }: Readonly<{
   session: PageSession
   confirmOpenLink(url: string): Promise<boolean>
   openExternal(url: string): Promise<void>
+  processes(): readonly ProcessMemory[]
   now?: () => number
   memory?: () => number
 }>) {
@@ -168,7 +188,14 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
     if (view) count(view)
   }
 
-  function stopWhenEidoSuffers(stop: () => void) {
+  function pageMemory(guest: PageGuest) {
+    if (guest.isDestroyed()) return 0
+    const id = guest.getOSProcessId()
+    const used = processes().find(({ pid }) => pid === id)?.memory
+    return used ? (used.privateBytes ?? used.workingSetSize) * 1024 : 0
+  }
+
+  function stopWhenTooHeavy(guest: PageGuest, stop: () => void) {
     let checkedAt = now()
     let lateAt = -Infinity
     const memoryBefore = memory()
@@ -176,7 +203,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
       const late = now() - checkedAt - CHECK_EVERY_MS > LATE_MS
       const again = checkedAt - lateAt < LATE_TWICE_WITHIN_MS
       checkedAt = now()
-      if (memory() - memoryBefore > MAX_MEMORY_GROWTH) stop()
+      if (memory() - memoryBefore > MAX_MEMORY_GROWTH || pageMemory(guest) > MAX_PAGE_MEMORY) stop()
       if (!late) return
       if (again) stop()
       lateAt = checkedAt
@@ -227,13 +254,15 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
     let touchedAt = -Infinity
     let asking = false
     const view = viewOf(guest.id)
+    const fileOf = (url: string) => originOf(url) + ' ' + (reportPageFile(url) ?? url.replace(/[?#].*/s, ''))
+    const opened = new Set([fileOf(address)])
     view.origin = originOf(address)
     const stop = () => {
       view.settle(false)
       if (!guest.isDestroyed()) guest.forcefullyCrashRenderer()
     }
     view.stop = stop
-    const endCheck = stopWhenEidoSuffers(stop)
+    const endCheck = stopWhenTooHeavy(guest, stop)
     const sealWorker = async (worker: string) => {
       try {
         await guest.debugger.sendCommand('Runtime.evaluate', { expression: BEFORE_EACH_PAGE }, worker)
@@ -253,6 +282,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
       await guest.debugger.sendCommand('Page.enable')
       await guest.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: BEFORE_EACH_PAGE })
       await guest.debugger.sendCommand('Target.setAutoAttach', ATTACH_WORKERS)
+      await pages.get(view.origin)?.emptied
       view.settle(true)
       await guest.loadURL(address).catch(() => undefined)
       if (!guest.isDestroyed()) guest.navigationHistory.clear()
@@ -265,13 +295,15 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
       const page = pages.get(view.origin)
       if (!page || [...views.values()].some(({ origin }) => origin === view.origin)) return
       renew(page)
+      page.emptied = session.clearStorageData({ origin: view.origin }).catch(() => undefined)
       pages.delete(view.origin)
       pages.set(view.origin, page)
       forgetOldPages()
     })
-    guest.on('did-frame-navigate', (_event, _url, _status, _statusText, isMainFrame, processId) => {
-      if (!isMainFrame && processId !== guest.mainFrame.processId) stop()
+    guest.on('did-frame-navigate', (_event, _url, status, _statusText, isMainFrame, processId) => {
+      if (isMainFrame ? status === 404 : processId !== guest.mainFrame.processId) stop()
     })
+    guest.on('did-fail-load', (_event, error, _text, _url, isMainFrame) => { if (isMainFrame && error === ADDRESS_REFUSED) stop() })
     guest.on('console-message', ({ message }) => count(view, message.length))
     for (const event of ['page-title-updated', 'update-target-url'] as const) guest.on(event, (_event, text) => count(view, text.length))
     guest.on('page-favicon-updated', (_event, icons) => count(view, icons.join('').length))
@@ -280,8 +312,9 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
       if (originOf(url)) {
         if (originOf(url) !== originOf(guest.getURL())) return
         const found = await respond(url)
-        if (found?.headers.get('content-type')?.startsWith('text/html') && !guest.isDestroyed()) await guest.loadURL(url)
-        return
+        if (!found?.headers.get('content-type')?.startsWith('text/html') || guest.isDestroyed()) return
+        opened.add(fileOf(url))
+        return guest.loadURL(url)
       }
       const link = externalUrlForWindowOpen(url)
       if (!link || asking || now() - touchedAt > LINK_AFTER_INPUT_MS) return
@@ -305,6 +338,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, now = 
       if (key === 'Escape') for (const type of ['keyDown', 'keyUp'] as const) host.sendInputEvent({ type, keyCode: 'Escape' })
     })
     guest.on('will-navigate', event => {
+      if (opened.has(fileOf(event.url))) return count(view, event.url.length)
       event.preventDefault()
       open(event.url)
     })

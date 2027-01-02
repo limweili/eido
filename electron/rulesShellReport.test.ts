@@ -4,10 +4,10 @@ import { createLivePages } from './livePages'
 it('runs a report where its scripts cannot show a message to the person', async () => {
   const pages = createLivePages({
     session: {
-      on: vi.fn(), enableNetworkEmulation: vi.fn(), setProxy: async () => undefined, setPermissionCheckHandler: vi.fn(),
+      on: vi.fn(), enableNetworkEmulation: vi.fn(), setProxy: async () => undefined, clearStorageData: async () => undefined, setPermissionCheckHandler: vi.fn(),
       setPermissionRequestHandler: vi.fn(), protocol: { handle: vi.fn() }, webRequest: { onBeforeRequest: vi.fn() },
     },
-    confirmOpenLink: async () => false, openExternal: async () => undefined,
+    confirmOpenLink: async () => false, openExternal: async () => undefined, processes: () => [],
   })
   const on = vi.fn()
   pages.guard({ on, sendInputEvent: vi.fn() })

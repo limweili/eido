@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OverlayProvider, useOverlayContract } from '../ui/overlays'
 import { CliWork } from './CliWork'
+import { CliWorkPreview } from './CliWorkPreview'
 import { closeSidePreview, keepSidePreview } from './sidePreview'
 import { SidePreviewHost } from './SidePreviewHost'
 
@@ -90,6 +91,21 @@ describe('keeping the side panel open', () => {
     await act(async () => { fireEvent.click(keep()) })
     pressInPage()
     expect(close()).toBeNull()
+  })
+
+  it('takes the focus when it opens already kept, and keeps it on the pin when that is let go', async () => {
+    keepSidePreview(true)
+    await openPreview('plan.md', plan)
+    await waitFor(() => expect(close()).toHaveFocus())
+    await act(async () => { fireEvent.click(keep()) })
+    await waitFor(() => expect(keep()).toHaveFocus())
+  })
+
+  it('stays when Escape only ends the composition of a word', async () => {
+    await openPreview('plan.md', plan)
+    await act(async () => { fireEvent.click(keep()) })
+    fireEvent.keyDown(keep(), { key: 'Escape', isComposing: true })
+    expect(close()).toBeInTheDocument()
   })
 
   it('cannot be used while a question covers it', async () => {
@@ -216,10 +232,71 @@ describe('opening a previewed file outside Eido', () => {
     expect(screen.getByText(content)).toBeInTheDocument()
   })
 
+  it('says so when a page cannot be started at all', async () => {
+    await openPreview('heavy.html', page, undefined, vi.fn(async () => { throw new Error('closed') }))
+    expect(await screen.findByText('Eido can’t preview this page. Open it in a browser instead.')).toBeInTheDocument()
+  })
+
+  it('never shows an older page that is ready late, and starts a new view for each page', async () => {
+    const answers: Record<string, (address: string) => void> = {}
+    vi.stubGlobal('eidoWorkspaces', { showPage: (html: string) => new Promise<string>(resolve => { answers[html] = resolve }) })
+    const shown = (html: string, address?: string) => <OverlayProvider><CliWorkPreview name="page.html" loading={false} onClose={() => undefined}
+      document={{ kind: 'html', name: 'page.html', content: html, address }} /></OverlayProvider>
+    const { rerender } = render(shown('<p>One</p>'))
+    rerender(shown('<p>Two</p>'))
+    await act(async () => answers['<p>Two</p>'](pageAddress + 'two'))
+    const second = view()
+    expect(second).toHaveAttribute('src', pageAddress + 'two')
+    await act(async () => answers['<p>One</p>'](pageAddress + 'one'))
+    expect(view()).toBe(second)
+    rerender(shown('<p>Three</p>'))
+    expect(view()).toBeNull()
+    await act(async () => answers['<p>Three</p>'](pageAddress + 'three'))
+    expect(view()).toHaveAttribute('src', pageAddress + 'three')
+    rerender(shown('<p>Four</p>', pageAddress + 'four'))
+    const fourth = view()
+    rerender(shown('<p>Four</p>', pageAddress + 'five'))
+    expect(view()).toHaveAttribute('src', pageAddress + 'five')
+    expect(view()).not.toBe(fourth)
+  })
+
+  it('leaves the pointer to Eido when the page appears during a press', async () => {
+    let answer: ((address: string) => void) | undefined
+    await openPreview('sales.html', page, undefined, vi.fn(() => new Promise<string>(resolve => { answer = resolve })))
+    fireEvent.pointerDown(document.body, { buttons: 1 })
+    await act(async () => answer?.(pageAddress))
+    expect(view()).toHaveAttribute('data-press-elsewhere')
+    fireEvent.pointerUp(document.body, { buttons: 0 })
+    expect(view()).not.toHaveAttribute('data-press-elsewhere')
+  })
+
+  it('stays live when a press that began inside the page comes back to it', async () => {
+    await openPreview('sales.html', { ...page, address: pageAddress })
+    fireEvent.pointerMove(document.body, { buttons: 1 })
+    expect(view()).not.toHaveAttribute('data-press-elsewhere')
+  })
+
+  it('leaves the pointer to Eido while a press that began outside the page is held', async () => {
+    await openPreview('sales.html', { ...page, address: pageAddress })
+    const held = () => view()!.hasAttribute('data-press-elsewhere')
+    for (const end of ['pointerup', 'pointercancel', 'blur']) {
+      fireEvent.pointerDown(document.body, { buttons: 1 })
+      expect(held()).toBe(true)
+      fireEvent.pointerMove(document.body, { buttons: 1 })
+      fireEvent.blur(screen.getByRole('button', { name: 'Keep open' }))
+      expect(held()).toBe(true)
+      fireEvent(window, new Event(end))
+      expect(held(), end).toBe(false)
+    }
+    fireEvent.pointerDown(document.body, { buttons: 1 })
+    fireEvent.pointerMove(document.body, { buttons: 0 })
+    expect(held()).toBe(false)
+  })
+
   it.each(['render-process-gone', 'close'])('says when a page ended (%s), and starts it again', async end => {
     await openPreview('sales.html', { ...page, address: pageAddress })
     fireEvent(view()!, new Event(end))
-    expect(screen.getByText('This page stopped. It closed itself, or it did too much at once.')).toBeInTheDocument()
+    expect(screen.getByText('This page stopped. It closed itself, its file is gone, or it did too much at once.')).toBeInTheDocument()
     expect(view()).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Start again' }))
     expect(view()).toHaveAttribute('src', pageAddress)

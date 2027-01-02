@@ -722,7 +722,7 @@ describe('native workspace binding and preview', () => {
       const showPage = vi.fn(async (_html: string, source?: ReportPageSource) => {
         const folder = path.dirname(source!.path)
         for (const file of [
-          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(folder, 'next.html'), path.join(linked, 'app.js'),
+          path.join(folder, 'logo.png'), path.join(folder, 'tokens.css'), path.join(folder, 'next.html'), path.join(folder, 'stated.html'), path.join(folder, 'script.html'), path.join(folder, 'old.html'), path.join(linked, 'app.js'),
           path.join(folder, 'gone.png'), path.join(folder, 'notes.md'), path.join(folder, '.hidden.png'),
           path.join(folder, 'credentials.js'), path.join(folder, 'folder.png'), path.join(folder, 'large.png'), outside,
         ]) {
@@ -739,13 +739,18 @@ describe('native workspace binding and preview', () => {
       const own = (await current.boardFilesDirectory('a'))!
       await writeFile(path.join(own, 'page.html'), '<img src="logo.png">')
       for (const file of ['logo.png', 'tokens.css', 'next.html', '.hidden.png', 'credentials.js', 'notes.md']) await writeFile(path.join(own, file), file)
+      await writeFile(path.join(own, 'stated.html'), '<meta charset="utf-16">')
+      await writeFile(path.join(own, 'script.html'), '<script charset="utf-8"></script>')
+      await writeFile(path.join(own, 'old.html'), Buffer.from([0xe9, 0x21]))
       await writeFile(path.join(own, 'large.png'), Buffer.alloc(8 * 1024 * 1024 + 1))
       await mkdir(path.join(own, 'folder.png'))
       await writeFile(path.join(workspace, 'app.js'), 'app.js')
       await writeFile(outside, 'outside')
       await expect(current.previewBoardFile('a', 'page.html')).resolves.toMatchObject({ address: 'report://page' })
       expect(seen).toEqual({
-        'logo.png': 'image/png logo.png', 'tokens.css': 'text/css tokens.css', 'next.html': 'text/html next.html', 'app.js': 'text/javascript app.js',
+        'logo.png': 'image/png logo.png', 'tokens.css': 'text/css tokens.css', 'next.html': 'text/html; charset=utf-8 next.html',
+        'script.html': 'text/html; charset=utf-8 <script charset="utf-8"></script>',
+        'stated.html': 'text/html <meta charset="utf-16">', 'old.html': 'text/html \ufffd!', 'app.js': 'text/javascript app.js',
         'gone.png': null, 'notes.md': null, '.hidden.png': null, 'credentials.js': null, 'folder.png': null, 'large.png': null, 'outside.png': null,
       })
     })
