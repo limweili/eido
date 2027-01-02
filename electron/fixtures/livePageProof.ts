@@ -113,14 +113,15 @@ async function prove() {
   }
 
   const site: Record<string, string> = {
-    'one.html': '<input id=typed><a id=link href=two.html#part>Two</a><a id=odd href=//odd.localhost/x>Odd</a>', 'two.html': '<a id=link href=gone.html>Gone</a>', 'gone.html': '<a id=link href=one.html>One</a>',
+    'one.html': '<input id=typed><a id=link href=two.html#part>Two</a><a id=odd href=//odd.localhost/x>Odd</a>', 'two.html': '<link rel=stylesheet href=look.css><script src=look.js></script><a id=link href=gone.html>Gone</a>',
+    'look.css': 'body { color: rgb(1, 1, 1) }', 'look.js': "window.look = 'old'", 'gone.html': '<a id=link href=one.html>One</a>',
     'video.html': 'Video',
   }
   const from = (file: string) => ({
     path: path.join(folder, file),
     read: async (wanted: string) => {
       const text = site[path.basename(wanted)]
-      return text === undefined ? null : { mime: 'text/html', bytes: Buffer.from(text) }
+      return text === undefined ? null : { mime: { '.css': 'text/css', '.js': 'text/javascript' }[path.extname(wanted)] ?? 'text/html', bytes: Buffer.from(text) }
     },
   })
 
@@ -154,9 +155,9 @@ async function prove() {
   await walk('history.back()', 'two.html')
   later = 10_000
   await pause(2_500)
-  site['two.html'] = 'Two again' + site['two.html']
+  Object.assign(site, { 'two.html': 'Two again' + site['two.html'], 'look.css': 'body { color: rgb(2, 2, 2) }', 'look.js': "window.look = 'new'" })
   await walk('location.reload()', 'two.html')
-  const reread = await walker.executeJavaScript('document.body.innerText')
+  const reread = await walker.executeJavaScript('[document.body.innerText.slice(0, 9), getComputedStyle(document.body).color, window.look]')
   later = 20_000
   await pause(2_500)
   await walk('history.back()', 'one.html')

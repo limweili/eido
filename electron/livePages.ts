@@ -130,6 +130,7 @@ type LivePage = {
   readonly html: string
   readonly source?: ReportPageSource
   assets: ReturnType<typeof createReportPageAssets>
+  olderAssets?: ReturnType<typeof createReportPageAssets>
   renewedAt: number
   safe: boolean
   emptied?: Promise<void>
@@ -225,11 +226,21 @@ export function createLivePages({ session, confirmOpenLink, openExternal, proces
     return true
   }
 
-  function renewWhenOld(page: LivePage | undefined) {
-    if (page && now() - page.renewedAt > RENEW_FILES_AFTER_MS) renew(page)
+  function renewWhenOld(page: LivePage | undefined): boolean {
+    if (!page || now() - page.renewedAt <= RENEW_FILES_AFTER_MS) return false
+    renew(page)
+    return true
+  }
+
+  function closeFiles(page: LivePage) {
+    page.assets.close()
+    page.olderAssets?.close()
+    page.renewedAt = -Infinity
   }
 
   function renew(page: LivePage) {
+    page.olderAssets?.close()
+    page.olderAssets = page.assets
     page.assets = createReportPageAssets(page.source)
     page.renewedAt = now()
   }
@@ -237,7 +248,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, proces
   function forgetOldPages() {
     const shown = new Set([...views.values()].map(view => view.origin))
     for (const [origin, page] of [...pages].filter(([origin]) => !shown.has(origin)).slice(0, -KEPT_PAGES)) {
-      page.assets.close()
+      closeFiles(page)
       pages.delete(origin)
     }
   }
@@ -265,6 +276,12 @@ export function createLivePages({ session, confirmOpenLink, openExternal, proces
       if (!guest.isDestroyed()) guest.forcefullyCrashRenderer()
     }
     view.stop = stop
+    renewWhenOld(pages.get(view.origin))
+    const freshen = () => {
+      const renewed = renewWhenOld(pages.get(view.origin))
+      if (renewed) for (const cacheDisabled of [true, false]) void guest.debugger.sendCommand('Network.setCacheDisabled', { cacheDisabled }).catch(() => undefined)
+      return renewed
+    }
     const endCheck = stopWhenTooHeavy(guest, stop)
     const sealWorker = async (worker: string) => {
       try {
@@ -297,8 +314,7 @@ export function createLivePages({ session, confirmOpenLink, openExternal, proces
       views.delete(guest.id)
       const page = pages.get(view.origin)
       if (!page || [...views.values()].some(({ origin }) => origin === view.origin)) return
-      page.assets.close()
-      renew(page)
+      closeFiles(page)
       page.emptied = session.clearStorageData({ origin: view.origin }).catch(() => undefined)
       pages.delete(view.origin)
       pages.set(view.origin, page)
@@ -313,14 +329,16 @@ export function createLivePages({ session, confirmOpenLink, openExternal, proces
     guest.on('page-favicon-updated', (_event, icons) => count(view, icons.join('').length))
     guest.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
       count(view)
-      if (isMainFrame && !isSameDocument) renewWhenOld(pages.get(view.origin))
+      if (isMainFrame && !isSameDocument) freshen()
     })
     for (const event of ['did-start-loading', 'did-change-theme-color'] as const) guest.on(event, () => count(view))
     const follow = async (url: string) => {
       if (originOf(url)) {
         if (originOf(url) !== originOf(guest.getURL())) return
-        renewWhenOld(pages.get(view.origin))
+        const page = pages.get(view.origin)
+        const renewed = freshen()
         const found = await respond(url)
+        if (page && renewed && !guest.isDestroyed()) page.renewedAt = now()
         if (!found?.headers.get('content-type')?.startsWith('text/html') || guest.isDestroyed()) return
         opened.add(fileOf(url))
         return guest.loadURL(url)

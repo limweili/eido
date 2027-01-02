@@ -20,6 +20,8 @@ function prevented(values: object = {}) {
   return { ...values, preventDefault: vi.fn() }
 }
 
+const settle = () => new Promise(resolve => setTimeout(resolve, 5))
+
 function desk(files: Record<string, [mime: string, text: string]> = {}) {
   const events = emitter()
   const serve = { request: undefined as unknown as (request: { url: string }) => Promise<Response> }
@@ -52,7 +54,6 @@ function desk(files: Record<string, [mime: string, text: string]> = {}) {
     host.emit('will-attach-webview', event, preferences, params)
     return { refused: event.preventDefault.mock.calls.length > 0, preferences }
   }
-  const settle = () => new Promise(resolve => setTimeout(resolve, 5))
   let views = 0
   const open = async (address: string, sendCommand = async (_method: string, _parameters?: { source?: string }, _worker?: string): Promise<unknown> => undefined) => {
     const guestEvents = emitter()
@@ -183,7 +184,7 @@ describe('the sealed place where a page runs', () => {
     await more(20)
     expect((await get(style)).status).toBe(200)
     first.view.emit('destroyed')
-    expect((await get(style)).status).toBe(200)
+    expect((await get(style)).status).toBe(404)
     await more(7)
     expect(attach({ partition: 'report-page', src: first.address }).refused).toBe(false)
     await more(1)
@@ -219,6 +220,88 @@ describe('the sealed place where a page runs', () => {
     expect(await style()).toBe('old')
     load(true, false)
     expect(await style()).toBe('new')
+  })
+
+  it('makes Chromium forget its own copies of the files, but only when they are read anew', async () => {
+    const { show, source, clock } = desk({ 'two.html': ['text/html', '<h1>Two</h1>'] })
+    const { address, view } = await show('<h1>A</h1>', source)
+    const forgotten = () => view.commands.filter(([method]) => method === 'Network.setCacheDisabled').map(([, parameters]) => parameters)
+    const reload = () => view.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    reload()
+    await settle()
+    expect(forgotten()).toEqual([])
+    clock.now += 5_001
+    reload()
+    reload()
+    await settle()
+    expect(forgotten()).toEqual([{ cacheDisabled: true }, { cacheDisabled: false }])
+    clock.now += 5_001
+    await view.follow(new URL('two.html', address).href)
+    reload()
+    await settle()
+    expect(forgotten()).toHaveLength(4)
+  })
+
+  it('reads a linked page once, also when that takes longer than files stay fresh', async () => {
+    const { show, get, clock } = desk()
+    const read = vi.fn(async () => {
+      clock.now += 6_000
+      return { mime: 'text/html', bytes: Buffer.from('<h1>Two</h1>') }
+    })
+    const { address, view } = await show('<h1>A</h1>', { path: path.join(folder, 'page.html'), read })
+    const two = new URL('two.html', address).href
+    clock.now += 5_001
+    await view.follow(two)
+    view.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect((await get(two)).status).toBe(200)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it('starts no more reads once its page is closed, and reads again when that page opens again', async () => {
+    const { show, open, get, clock } = desk()
+    const waiting: (() => void)[] = []
+    const read = vi.fn(() => new Promise<{ mime: string; bytes: Buffer }>(resolve => { waiting.push(() => resolve({ mime: 'image/png', bytes: Buffer.from('png') })) }))
+    const { address, view } = await show('<h1>A</h1>', { path: path.join(folder, 'page.html'), read })
+    const ask = (set: number) => Array.from({ length: 30 }, (_, index) => get(new URL(`${set}-${index}.png`, address).href))
+    const asked = [...ask(0)]
+    for (let set = 1; set < 5; set += 1) {
+      clock.now += 5_001
+      view.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      asked.push(...ask(set))
+    }
+    await settle()
+    view.emit('destroyed')
+    const started = read.mock.calls.length
+    expect(started).toBeGreaterThan(8)
+    asked.push(...ask(5))
+    for (let round = 0; round < 40; round += 1) {
+      for (const arrive of waiting.splice(0)) arrive()
+      await settle()
+    }
+    expect(read).toHaveBeenCalledTimes(started)
+    expect((await Promise.all(asked)).every(({ status }) => status === 404)).toBe(true)
+    await open(address)
+    const again = get(new URL('again.png', address).href)
+    await settle()
+    for (const arrive of waiting.splice(0)) arrive()
+    expect((await again).status).toBe(200)
+  })
+
+  it('opens again with its files when it was closed while a link was still being read', async () => {
+    const { show, open, get, clock } = desk()
+    let arrive: (() => void) | undefined
+    const read = (file: string) => file.endsWith('.html')
+      ? new Promise<null>(resolve => { arrive = () => resolve(null) })
+      : Promise.resolve({ mime: 'image/png', bytes: Buffer.from('png') })
+    const { address, view } = await show('<h1>A</h1>', { path: path.join(folder, 'page.html'), read })
+    clock.now += 5_001
+    await view.follow(new URL('slow.html', address).href)
+    Object.assign(view.guest, { isDestroyed: () => true })
+    view.emit('destroyed')
+    arrive!()
+    await settle()
+    await open(address)
+    expect((await get(new URL('a.png', address).href)).status).toBe(200)
   })
 
   it('still hands over a file that it was reading when a link led nowhere', async () => {
@@ -523,7 +606,7 @@ describe('links in a page', () => {
     const place = createContext({ console: {}, open: asked, addEventListener: (_event: string, listener: Listener) => { press = listener }, navigation: { addEventListener: (_event: string, listener: Listener) => { go = listener } } })
     runInContext('globalThis.top = globalThis', place)
     runInContext(scripts[0], place)
-    for (const url of ['https://example.test/a', 'mailto:a@example.test', 'report://example.test/a', 'report://page-' + 'a'.repeat(32) + '/b.html']) {
+    for (const url of ['https://example.test/a', 'mailto:a@example.test', 'report://example.test/a', 'report://page-' + 'a'.repeat(32) + '/b.html', address.slice(0, -1) + ':81/']) {
       const event = prevented({ destination: { url } })
       go(event)
       expect(event.preventDefault).toHaveBeenCalledOnce()
@@ -534,7 +617,7 @@ describe('links in a page', () => {
       go(event)
       expect(event.preventDefault, url).not.toHaveBeenCalled()
     }
-    expect(asked).toHaveBeenCalledTimes(4)
+    expect(asked).toHaveBeenCalledTimes(5)
     runInContext('globalThis.top = {}', place)
     for (const [isTrusted, pressed, timeStamp, asks] of [[true, 0, 1_001, false], [false, 2_000, 2_000, false], [true, 2_000, 2_900, true]] as const) {
       press({ isTrusted, timeStamp: pressed })
@@ -543,7 +626,7 @@ describe('links in a page', () => {
       expect(event.preventDefault).toHaveBeenCalledTimes(asks ? 1 : 0)
     }
     go(prevented({ destination: { url: 'https://example.test/link' }, userInitiated: true }))
-    expect(asked.mock.calls.slice(4)).toEqual([['https://example.test/video'], ['https://example.test/link']])
+    expect(asked.mock.calls.slice(5)).toEqual([['https://example.test/video'], ['https://example.test/link']])
   })
 
   it('keeps calls from showing the address of this computer', async () => {
