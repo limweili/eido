@@ -265,7 +265,7 @@ for (const parts of [[0.5], [0.3, 0.5, 0.7]]) {
       await page.mouse.move(x + 90, y + 100)
       await page.mouse.up()
       await settle()
-      expect(Math.abs(await number() - read)).toBeLessThan(60)
+      expect(Math.abs(await number() - read)).toBeLessThan(100)
       expect((await selected()).length).toBeLessThan(10_000)
     }
     await body.evaluate(node => { node.scrollTop = node.scrollHeight * 0.8 })

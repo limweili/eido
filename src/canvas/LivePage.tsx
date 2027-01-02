@@ -35,7 +35,6 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', () => setPressedElsewhere(true), true)
   window.addEventListener('pointermove', event => { if (!event.buttons) release() }, true)
   for (const end of ['pointerup', 'pointercancel']) window.addEventListener(end, release, true)
-  window.addEventListener('blur', release)
 }
 
 export function LivePage({ address, content, name, hidden, onStop }: { address?: string | null; content: string; name: string; hidden: boolean; onStop: () => void }) {

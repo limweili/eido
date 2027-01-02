@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { build } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-type Found = { error?: string; frames: string[]; hovered: { guarded: string[]; open: string[] }; asked: string[]; kept: unknown[]; framed: { asked: string[]; swapped: string }; visited: string[]; missing: string; pickers: string[]; stored: number[] }
+type Found = { error?: string; frames: string[]; hovered: { guarded: string[]; open: string[] }; asked: string[]; kept: unknown[]; framed: { asked: string[]; swapped: string }; visited: string[]; reread: string[]; missing: string; pickers: string[]; stored: number[] }
 
 const FAIL_WITHOUT_A_WINDOW = `process.on('uncaughtException', error => { process.stderr.write(String(error?.stack)); process.exit(1) });`
 
@@ -60,8 +60,12 @@ describe.skipIf(process.platform === 'linux')('a live page in Electron itself', 
     expect(found.framed).toEqual({ asked: ['https://inside.localhost/'], swapped: 'Swapped' })
   })
 
-  it('goes back and forward between its own files, with what was typed', () => {
-    expect(found.visited).toEqual(['two.html#part ', 'one.html kept', 'two.html#part ', 'gone.html ', 'two.html#part ', 'one.html kept'])
+  it('goes back and forward between its own files, and stays put on an address that is not one, with what was typed', () => {
+    expect(found.visited).toEqual(['one.html kept', 'two.html#part ', 'one.html kept', 'two.html#part ', 'gone.html ', 'two.html#part ', 'two.html#part ', 'one.html kept'])
+  })
+
+  it('shows what a page, its style and its script say now when it is loaded again', () => {
+    expect(found.reread).toEqual(['Two again', 'rgb(2, 2, 2)', 'new'])
   })
 
   it('stops, and is not blank, when it goes to a file that is gone since', () => {

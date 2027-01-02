@@ -279,11 +279,11 @@ describe('opening a previewed file outside Eido', () => {
   it('leaves the pointer to Eido while a press that began outside the page is held', async () => {
     await openPreview('sales.html', { ...page, address: pageAddress })
     const held = () => view()!.hasAttribute('data-press-elsewhere')
-    for (const end of ['pointerup', 'pointercancel', 'blur']) {
+    for (const end of ['pointerup', 'pointercancel']) {
       fireEvent.pointerDown(document.body, { buttons: 1 })
       expect(held()).toBe(true)
       fireEvent.pointerMove(document.body, { buttons: 1 })
-      fireEvent.blur(screen.getByRole('button', { name: 'Keep open' }))
+      fireEvent(window, new Event('blur'))
       expect(held()).toBe(true)
       fireEvent(window, new Event(end))
       expect(held(), end).toBe(false)
