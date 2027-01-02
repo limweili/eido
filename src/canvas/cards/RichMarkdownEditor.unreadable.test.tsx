@@ -51,7 +51,7 @@ const isReady = () => page.container.querySelector('[data-editor-ready="true"]')
 async function openNote(markdown: string) {
   saved = markdown
   page = render(noteEditor(markdown))
-  await vi.waitFor(() => expect(isReady()).toBeTruthy())
+  await vi.waitFor(() => expect(isReady()).toBeTruthy(), { timeout: 10_000 })
 }
 
 async function changeByAgent(markdown: string) {

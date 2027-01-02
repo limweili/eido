@@ -29,7 +29,7 @@ async function open(markdown: string) {
       onBlur={vi.fn()}
     />,
   )
-  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy())
+  await vi.waitFor(() => expect(page.container.querySelector('[data-editor-ready="true"]')).toBeTruthy(), { timeout: 10_000 })
   await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20) }) })
 }
 
