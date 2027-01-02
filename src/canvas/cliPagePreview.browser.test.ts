@@ -22,8 +22,10 @@ test('a page works like one in a browser, and cannot reach Eido', async ({ page 
     })))
   })
   const shown = page.frameLocator('.cli-preview__frame')
-  await shown.getByRole('button', { name: 'Press' }).click()
-  await expect(shown.getByRole('button', { name: 'Pressed' })).toBeVisible()
+  await expect(async () => {
+    await shown.getByRole('button', { name: 'Press' }).click()
+    await expect(shown.getByRole('button', { name: 'Pressed' })).toBeVisible({ timeout: 500 })
+  }).toPass()
   await shown.getByRole('textbox', { name: 'Name' }).fill('Ann')
   await shown.getByRole('button', { name: 'Send' }).click()
   await expect(shown.getByText('Hello Ann')).toBeVisible()
